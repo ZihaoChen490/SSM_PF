@@ -6,8 +6,10 @@ import torch.nn.functional as F
 #import RNN
 
 class Blade_NoiseScheduler(nn.Module):
+    # Here k is the kersize, k=num_tokens-1
     def __init__(self,
                  num_timesteps=1000,
+                 k=3,
                  beta_start=0.0,
                  beta_end=1,
                  beta_schedule="random"):
@@ -29,9 +31,9 @@ class Blade_NoiseScheduler(nn.Module):
 
         # required for self.add_noise
         sqrt_alphas_l_t_k_cumprod = self.alphas_cumprod ** 0.5
-        sqrt_one_minus_alphas_cumprod = (1 - self.alphas_cumprod) ** 0.5
+        sqrt_one_minus_alphas_l_t_k_cumprod = (1 - self.alphas_cumprod) ** 0.5
         self.register_buffer("sqrt_alphas_l_t_k_cumprod", sqrt_alphas_l_t_k_cumprod)
-        self.register_buffer("sqrt_one_minus_alphas_cumprod", sqrt_one_minus_alphas_cumprod)
+        self.register_buffer("sqrt_one_minus_alphas_l_t_k_cumprod", sqrt_one_minus_alphas_l_t_k_cumprod)
 
         # required for reconstruct_x0
         sqrt_inv_alphas_cumprod = torch.sqrt(1 / self.alphas_cumprod)
@@ -100,7 +102,7 @@ class Blade_NoiseScheduler(nn.Module):
     def add_noise(self, z_tilde_t_k, noise_t_k, timesteps):
         #k is the kernel size, number_tokens-1
         s1 = self.sqrt_alphas_l_t_k_cumprod[timesteps]
-        s2 = self.sqrt_one_minus_alphas_cumprod[timesteps]
+        s2 = self.sqrt_inv_alphas_cumprod_minus_one[timesteps]
 
         s1 = s1.reshape(-1, 1, 1)
         s2 = s2.reshape(-1, 1, 1)

@@ -40,7 +40,7 @@ weight_decay: 1e-4
 num_workers: 4
 
 eval_epochs: 1
-epochs: 10
+epochs: 200
 num_sanity_val_steps: 0
 log_dir: "./logs"
 
