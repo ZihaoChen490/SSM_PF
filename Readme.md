@@ -1,0 +1,1 @@
+This is the repo for the test platform for neuron latent diffusion, which implements the BLaDE scheduler (See:https://openreview.net/pdf?id=cLijWz05L2) and PatchTST (See:https://github.com/yuqinie98/PatchTST?tab=readme-ov-file). For energy-based model like Myow (See: https://nerdslab.github.io/myow/). 
