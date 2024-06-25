@@ -47,7 +47,6 @@ class DiffusionBYOL(torch.nn.Module):
         target_y = rearrange(target_y[:, 1:], "b n c -> b c n ()")
         unfolded_future = torch.nn.functional.unfold(target_y, kernel_size=(kernel_size, 1))
         unfolded_future = rearrange(unfolded_future, "b (c k) n -> (b n) k c", k=kernel_size)
-
         # add noise
         noise = torch.randn(unfolded_future.shape, device=unfolded_future.device)
         timesteps = torch.randint(0, self.noise_scheduler.num_timesteps, (unfolded_future.shape[0],), device=unfolded_future.device).long()

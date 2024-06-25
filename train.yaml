@@ -24,7 +24,7 @@ denoiser:
 noise_scheduler:
   beta_start: 0.
   beta_end: 1.
-  k: 3
+  k: 4
   beta_schedule: "random"
 
 dataset:
@@ -48,6 +48,6 @@ wandb:
   enable: true
   name: null
   project: "diffbyol"
-  entity: "neuro-galaxy"
+  entity: "956646192"
 
 ckpt_path: null

@@ -14,14 +14,14 @@ class Blade_NoiseScheduler(nn.Module):
                  beta_schedule="random"):
         super().__init__()
 
-        self.num_timesteps = num_timesteps+k
+        self.num_timesteps = num_timesteps
         if beta_schedule == "linear":
             self.betas = torch.linspace(
                 beta_start, beta_end, num_timesteps, dtype=torch.float32)
         elif beta_schedule == "quadratic":
             self.betas = torch.linspace(
                 beta_start ** 0.5, beta_end ** 0.5, num_timesteps, dtype=torch.float32) ** 2
-        elif self.beta_schedule == "random":
+        elif beta_schedule == "random":
             self.betas = torch.rand(num_timesteps) * (beta_end - beta_start) + beta_start
         self.alphas = 1.0 - self.betas
         self.alphas_cumprod = torch.cumprod(self.alphas, axis=0)
@@ -29,9 +29,9 @@ class Blade_NoiseScheduler(nn.Module):
             self.alphas_cumprod[:-1], (1, 0), value=1.)
 
         # required for self.add_noise
-        sqrt_alphas_cumprod = self.alphas_cumprod ** 0.5
+        sqrt_alphas_l_t_k_cumprod = self.alphas_cumprod ** 0.5
         sqrt_one_minus_alphas_cumprod = (1 - self.alphas_cumprod) ** 0.5
-        self.register_buffer("sqrt_alphas_cumprod", sqrt_alphas_cumprod)
+        self.register_buffer("sqrt_alphas_l_t_k_cumprod", sqrt_alphas_l_t_k_cumprod)
         self.register_buffer("sqrt_one_minus_alphas_cumprod", sqrt_one_minus_alphas_cumprod)
 
         # required for reconstruct_x0
@@ -55,15 +55,15 @@ class Blade_NoiseScheduler(nn.Module):
     #     return s1 * x_t - s2 * noise
 
     def reconstruct_z_hat_t_k(self, z_tilde_t_k, t,k, noise_hat_t_k):
-        s1 = self.sqrt_inv_alphas_cumprod[t:t+k]
-        s2 = self.sqrt_inv_alphas_cumprod_minus_one[t:t+k]
+        s1 = self.sqrt_inv_alphas_cumprod[t]
+        s2 = self.sqrt_inv_alphas_cumprod_minus_one[t]
         s1 = s1.reshape(-1, 1)
         s2 = s2.reshape(-1, 1)
         return s1 * z_tilde_t_k - s2 * noise_hat_t_k
 
     def reconstruct_z_hat(self, z_tilde_t_k, t, k, noise_hat_t_k):
-        s1 = self.sqrt_inv_alphas_cumprod[t:t+k]
-        s2 = self.sqrt_inv_alphas_cumprod_minus_one[t:t+k]
+        s1 = self.sqrt_inv_alphas_cumprod[t]
+        s2 = self.sqrt_inv_alphas_cumprod_minus_one[t]
         s1 = s1.reshape(-1, 1)
         s2 = s2.reshape(-1, 1)
         return s1 * z_tilde_t_k - s2 * noise_hat_t_k
@@ -98,9 +98,10 @@ class Blade_NoiseScheduler(nn.Module):
 
     #     return pred_prev_sample
 
-    def add_noise(self, z_tilde_t_k, noise_t_k, timesteps, k):
-        s1 = self.sqrt_alphas_l_t_k_cumprod[timesteps:timesteps+k]
-        s2 = self.sqrt_one_minus_alphas_l_t_k_cumprod[timesteps:timesteps+k]
+    def add_noise(self, z_tilde_t_k, noise_t_k, timesteps, k=3):
+        #k is the kernel size, number_tokens-1
+        s1 = self.sqrt_alphas_l_t_k_cumprod[timesteps]
+        s2 = self.sqrt_one_minus_alphas_cumprod[timesteps]
 
         s1 = s1.reshape(-1, 1, 1)
         s2 = s2.reshape(-1, 1, 1)
