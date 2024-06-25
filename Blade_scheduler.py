@@ -98,7 +98,7 @@ class Blade_NoiseScheduler(nn.Module):
 
     #     return pred_prev_sample
 
-    def add_noise(self, z_tilde_t_k, noise_t_k, timesteps,k):
+    def add_noise(self, z_tilde_t_k, noise_t_k, timesteps, k):
         s1 = self.sqrt_alphas_l_t_k_cumprod[timesteps:timesteps+k]
         s2 = self.sqrt_one_minus_alphas_l_t_k_cumprod[timesteps:timesteps+k]
 
