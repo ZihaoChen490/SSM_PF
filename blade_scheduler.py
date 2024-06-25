@@ -8,7 +8,6 @@ import torch.nn.functional as F
 class Blade_NoiseScheduler(nn.Module):
     def __init__(self,
                  num_timesteps=1000,
-                 k=3,
                  beta_start=0.0,
                  beta_end=1,
                  beta_schedule="random"):
@@ -54,14 +53,14 @@ class Blade_NoiseScheduler(nn.Module):
     #     s2 = s2.reshape(-1, 1)
     #     return s1 * x_t - s2 * noise
 
-    def reconstruct_z_hat_t_k(self, z_tilde_t_k, t,k, noise_hat_t_k):
+    def reconstruct_z_hat_t_k(self, z_tilde_t_k, t, noise_hat_t_k):
         s1 = self.sqrt_inv_alphas_cumprod[t]
         s2 = self.sqrt_inv_alphas_cumprod_minus_one[t]
         s1 = s1.reshape(-1, 1)
         s2 = s2.reshape(-1, 1)
         return s1 * z_tilde_t_k - s2 * noise_hat_t_k
 
-    def reconstruct_z_hat(self, z_tilde_t_k, t, k, noise_hat_t_k):
+    def reconstruct_z_hat(self, z_tilde_t_k, t, noise_hat_t_k):
         s1 = self.sqrt_inv_alphas_cumprod[t]
         s2 = self.sqrt_inv_alphas_cumprod_minus_one[t]
         s1 = s1.reshape(-1, 1)
@@ -98,7 +97,7 @@ class Blade_NoiseScheduler(nn.Module):
 
     #     return pred_prev_sample
 
-    def add_noise(self, z_tilde_t_k, noise_t_k, timesteps, k=3):
+    def add_noise(self, z_tilde_t_k, noise_t_k, timesteps):
         #k is the kernel size, number_tokens-1
         s1 = self.sqrt_alphas_l_t_k_cumprod[timesteps]
         s2 = self.sqrt_one_minus_alphas_cumprod[timesteps]
