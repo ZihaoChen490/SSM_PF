@@ -12,7 +12,7 @@ class Blade_NoiseScheduler(nn.Module):
                  k=3,
                  beta_start=0.0,
                  beta_end=1,
-                 beta_schedule="random"):
+                 beta_schedule="linear"):
         super().__init__()
 
         self.num_timesteps = num_timesteps
@@ -30,10 +30,10 @@ class Blade_NoiseScheduler(nn.Module):
             self.alphas_cumprod[:-1], (1, 0), value=1.)
 
         # required for self.add_noise
-        sqrt_alphas_l_t_k_cumprod = self.alphas_cumprod ** 0.5
-        sqrt_one_minus_alphas_l_t_k_cumprod = (1 - self.alphas_cumprod) ** 0.5
-        self.register_buffer("sqrt_alphas_l_t_k_cumprod", sqrt_alphas_l_t_k_cumprod)
-        self.register_buffer("sqrt_one_minus_alphas_l_t_k_cumprod", sqrt_one_minus_alphas_l_t_k_cumprod)
+        sqrt_alphas_cumprod = self.alphas_cumprod ** 0.5
+        sqrt_one_minus_alphas_cumprod = (1 - self.alphas_cumprod) ** 0.5
+        self.register_buffer("sqrt_alphas_cumprod", sqrt_alphas_cumprod)
+        self.register_buffer("sqrt_one_minus_alphas_cumprod", sqrt_one_minus_alphas_cumprod)
 
         # required for reconstruct_x0
         sqrt_inv_alphas_cumprod = torch.sqrt(1 / self.alphas_cumprod)
@@ -48,13 +48,6 @@ class Blade_NoiseScheduler(nn.Module):
         posterior_mean_coef2 = (1. - self.alphas_cumprod_prev) * torch.sqrt(self.alphas) / (1. - self.alphas_cumprod)
         self.register_buffer("posterior_mean_coef2", posterior_mean_coef2)
 
-    # def reconstruct_x0(self, x_t, t, noise):
-    #     s1 = self.sqrt_inv_alphas_cumprod[t]
-    #     s2 = self.sqrt_inv_alphas_cumprod_minus_one[t]
-    #     s1 = s1.reshape(-1, 1)
-    #     s2 = s2.reshape(-1, 1)
-    #     return s1 * x_t - s2 * noise
-
     def reconstruct_z_hat_t_k(self, z_tilde_t_k, t, noise_hat_t_k):
         s1 = self.sqrt_inv_alphas_cumprod[t]
         s2 = self.sqrt_inv_alphas_cumprod_minus_one[t]
@@ -62,52 +55,44 @@ class Blade_NoiseScheduler(nn.Module):
         s2 = s2.reshape(-1, 1)
         return s1 * z_tilde_t_k - s2 * noise_hat_t_k
 
-    def reconstruct_z_hat(self, z_tilde_t_k, t, noise_hat_t_k):
-        s1 = self.sqrt_inv_alphas_cumprod[t]
-        s2 = self.sqrt_inv_alphas_cumprod_minus_one[t]
+
+    def q_posterior(self, x_0, x_t, t):
+        s1 = self.posterior_mean_coef1[t]
+        s2 = self.posterior_mean_coef2[t]
         s1 = s1.reshape(-1, 1)
         s2 = s2.reshape(-1, 1)
-        return s1 * z_tilde_t_k - s2 * noise_hat_t_k
+        mu = s1 * x_0 + s2 * x_t
+        return mu
+    def get_variance(self, t):
+        if t == 0:
+            return 0
 
-    # def q_posterior(self, x_0, x_t, t):
-    #     s1 = self.posterior_mean_coef1[t]
-    #     s2 = self.posterior_mean_coef2[t]
-    #     s1 = s1.reshape(-1, 1)
-    #     s2 = s2.reshape(-1, 1)
-    #     mu = s1 * x_0 + s2 * x_t
-    #     return mu
+        variance = self.betas[t] * (1. - self.alphas_cumprod_prev[t]) / (1. - self.alphas_cumprod[t])
+        variance = variance.clip(1e-20)
+        return variance
 
-    # def get_variance(self, t):
-    #     if t == 0:
-    #         return 0
+    def step(self, model_output, timestep, sample):
+        t = timestep
+        pred_original_sample = self.reconstruct_z_hat_t_k(sample, t, model_output)
+        pred_prev_sample = self.q_posterior(pred_original_sample, sample, t)
 
-    #     variance = self.betas[t] * (1. - self.alphas_cumprod_prev[t]) / (1. - self.alphas_cumprod[t])
-    #     variance = variance.clip(1e-20)
-    #     return variance
+        variance = 0
+        if t > 0:
+            noise = torch.randn_like(model_output, device=model_output.device)
+            variance = (self.get_variance(t) ** 0.5) * noise
 
-    # def step(self, model_output, timestep, sample):
-    #     t = timestep
-    #     pred_original_sample = self.reconstruct_x0(sample, t, model_output)
-    #     pred_prev_sample = self.q_posterior(pred_original_sample, sample, t)
+        pred_prev_sample = pred_prev_sample + variance
 
-    #     variance = 0
-    #     if t > 0:
-    #         noise = torch.randn_like(model_output, device=model_output.device)
-    #         variance = (self.get_variance(t) ** 0.5) * noise
+        return pred_prev_sample
 
-    #     pred_prev_sample = pred_prev_sample + variance
-
-    #     return pred_prev_sample
-
-    def add_noise(self, z_tilde_t_k, noise_t_k, timesteps):
-        #k is the kernel size, number_tokens-1
-        s1 = self.sqrt_alphas_l_t_k_cumprod[timesteps]
-        s2 = self.sqrt_inv_alphas_cumprod_minus_one[timesteps]
+    def add_noise(self, x_start, x_noise, timesteps):
+        s1 = self.sqrt_alphas_cumprod[timesteps]
+        s2 = self.sqrt_one_minus_alphas_cumprod[timesteps]
 
         s1 = s1.reshape(-1, 1, 1)
         s2 = s2.reshape(-1, 1, 1)
 
-        return s1 * z_tilde_t_k + s2 * noise_t_k
+        return s1 * x_start + s2 * x_noise
 
     def __len__(self):
         return self.num_timesteps

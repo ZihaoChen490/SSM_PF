@@ -25,7 +25,7 @@ noise_scheduler:
   beta_start: 0.
   beta_end: 1.
   k: 4
-  beta_schedule: "random"
+  beta_schedule: "quadratic"
 
 dataset:
   root: "./data"
@@ -40,7 +40,7 @@ weight_decay: 1e-4
 num_workers: 4
 
 eval_epochs: 1
-epochs: 200
+epochs: 120
 num_sanity_val_steps: 0
 log_dir: "./logs"
 
