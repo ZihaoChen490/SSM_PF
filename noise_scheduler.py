@@ -24,7 +24,7 @@ class NoiseScheduler(nn.Module):
         self.alphas_cumprod_prev = F.pad(
             self.alphas_cumprod[:-1], (1, 0), value=1.)
 
-        # required for self.add_noise
+        # required for self.add_noise 
         sqrt_alphas_cumprod = self.alphas_cumprod ** 0.5
         sqrt_one_minus_alphas_cumprod = (1 - self.alphas_cumprod) ** 0.5
         self.register_buffer("sqrt_alphas_cumprod", sqrt_alphas_cumprod)

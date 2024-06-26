@@ -1,6 +1,7 @@
 import copy
-
+import utils
 import torch
+import numpy as np
 from einops import rearrange
 
 
@@ -11,7 +12,7 @@ class DiffusionBYOL(torch.nn.Module):
         self.online_encoder = encoder
         self.denoiser = denoiser
         self.noise_scheduler = noise_scheduler
-
+        self.global_step = 0
         # target network
         self.target_encoder = copy.deepcopy(encoder)
 
@@ -50,6 +51,7 @@ class DiffusionBYOL(torch.nn.Module):
         unfolded_future = rearrange(unfolded_future, "b (c k) n -> (b n) k c", k=kernel_size)
         # add noise
         noise = torch.randn(unfolded_future.shape, device=unfolded_future.device)
+        #print('noise', noise.shape)
         timesteps = torch.randint(0, self.noise_scheduler.num_timesteps, (unfolded_future.shape[0],), device=unfolded_future.device).long()
         noisy_future = self.noise_scheduler.add_noise(unfolded_future, noise, timesteps)
 
@@ -60,6 +62,7 @@ class DiffusionBYOL(torch.nn.Module):
 
         # loss
         loss = torch.nn.functional.mse_loss(pred_noise[:, 1:], noise)
+        
 
         if label is not None:
             loss_linear_eval = torch.nn.functional.cross_entropy(pred, label)

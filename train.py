@@ -14,19 +14,26 @@ import numpy as np
 from data import Dataset, Compose, RandomCrop, Normalize
 from transformer import CausalTransformer, LatentDiffusionTransformer
 from blade_scheduler import Blade_NoiseScheduler as NoiseScheduler
+import utils
 from byol import DiffusionBYOL
+from einops import rearrange
+from sklearn.decomposition import PCA
 
 class Trainer(LightningModule):
-    def __init__(self, model, optimizer, cfg):
+    def __init__(self, model, noise_scheduler,optimizer, cfg):
         super().__init__()
         self.save_hyperparameters(ignore=["model", "optimizer"])
         self.model = model
         self.optimizer = optimizer
         self.cfg = cfg
+
         self.train_acc_sum = []
         self.train_acc_len = []
         self.val_acc_sum = []
         self.val_acc_len = []
+
+        self.noise_scheduler=noise_scheduler
+
 
     def configure_optimizers(self):
         return self.optimizer
@@ -36,6 +43,62 @@ class Trainer(LightningModule):
 
         loss, linear_eval_loss, pred = self.model(X, X, label=y)
 
+  
+        
+        if self.global_step % 3 == 0 and self.local_rank == 0:
+            with torch.inference_mode():
+                # generate data with the model to later visualize the learning process
+                # forward online network
+                    #print('X',X.shape)
+                    online_y = self.model.online_encoder(X)
+                    target_y = self.model.target_encoder(X).detach()
+                    b, n, c = target_y.shape
+                    #print('target_y',target_y.shape)
+                    kernel_size = self.model.denoiser.num_tokens - 1
+                    target_y = rearrange(target_y[:, 1:], "b n c -> b c n ()")
+                    #print('target_y1',target_y.shape)
+
+                    unfolded_future = torch.nn.functional.unfold(target_y, kernel_size=(kernel_size,    1))
+                    unfolded_future = rearrange(unfolded_future, "b (c k) n -> (b n) k c",  k=kernel_size)
+                    # add noise
+                    noise = torch.randn(unfolded_future.shape, device=unfolded_future.device)
+                    timesteps = torch.randint(0, self.noise_scheduler.num_timesteps, (unfolded_future.  shape[0],), device=unfolded_future.device).long()
+                    noisy_future = self.noise_scheduler.add_noise(unfolded_future, noise, timesteps)
+
+                    # prepare input
+                    #print('online_y_init',online_y.shape)
+                    #print('kernel_size',kernel_size)
+                    reshape_online_y = rearrange(online_y[:, :-kernel_size], "b n c -> (b n) () c")
+                    #print('reshape_online_y',reshape_online_y.shape)
+
+                    denoiser_input = torch.cat((reshape_online_y, noisy_future), dim=1)
+                    pred_noise = self.model.denoiser(denoiser_input, timesteps)
+                    timesteps = list(range(len(self.noise_scheduler)))[::-1]
+                    frames = []
+                    #print('pred_noise', pred_noise.shape)
+                    for i, t in enumerate(timesteps):
+                        t = torch.from_numpy(np.repeat(t, pred_noise.shape[0])).long()
+                        residual = self.model.denoiser(pred_noise, t.to(self.device))
+                        #print('residual is ', residual.shape) 3712, 5, 256
+                        sample = self.noise_scheduler.step(residual, t[0].to(self.device), reshape_online_y)
+                        #print('sample is ', sample.shape) 3712, 5, 256
+                        frames.append(sample.detach().cpu().numpy())
+                    # Check for NaN values
+                    frames = np.stack(frames, axis=0) # (steps, batch, features)
+                    # nan_indices = np.isnan(frames)
+                    # frames[nan_indices] = 0  # Replace NaN with 0 (adjust as needed)
+                    #print('frames', frames.shape)
+                    for i in range(2):
+                        imgs = []
+                        for j in range(frames.shape[0]):
+                            traj = frames[j, :, i, :]
+                            image = utils.trajectory_to_image(traj)
+                            imgs.append(image)
+                        imgs = np.stack(imgs, axis=0)
+                        video = utils.images_to_video(imgs)
+                        self.logger.experiment.log({
+                            f"reconstruct_trajectory_{i}": video,
+                            "step": self.global_step})
         self.log("loss", loss, prog_bar=True)
         self.log("linear_eval_loss", linear_eval_loss, prog_bar=True)
 
@@ -49,6 +112,7 @@ class Trainer(LightningModule):
         self.log("train_acc", acc, prog_bar=True)
         self.train_acc_sum = []
         self.train_acc_len = []
+
 
     def validation_step(self, batch, batch_idx):
         X, y = batch
@@ -128,6 +192,7 @@ def run_training(cfg: DictConfig):
 
     wrapper = Trainer(
         model=model,
+        noise_scheduler=noise_scheduler,
         optimizer=optimizer,
         cfg=OmegaConf.to_container(cfg),
     )
