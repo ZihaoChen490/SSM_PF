@@ -23,6 +23,10 @@ class Trainer(LightningModule):
         self.model = model
         self.optimizer = optimizer
         self.cfg = cfg
+        self.train_acc_sum = []
+        self.train_acc_len = []
+        self.val_acc_sum = []
+        self.val_acc_len = []
 
     def configure_optimizers(self):
         return self.optimizer
@@ -30,16 +34,36 @@ class Trainer(LightningModule):
     def training_step(self, batch, batch_idx):
         X, y = batch
 
-        loss = self.model(X, X)
+        loss, linear_eval_loss, pred = self.model(X, X, label=y)
 
         self.log("loss", loss, prog_bar=True)
-        return loss
+        self.log("linear_eval_loss", linear_eval_loss, prog_bar=True)
+
+        acc = (pred.argmax(1) == y).float().sum()
+        self.train_acc_sum.append(acc)
+        self.train_acc_len.append(len(y))
+        return loss + linear_eval_loss
+    
+    def on_train_epoch_end(self):
+        acc = sum(self.train_acc_sum) / sum(self.train_acc_len)
+        self.log("train_acc", acc, prog_bar=True)
+        self.train_acc_sum = []
+        self.train_acc_len = []
 
     def validation_step(self, batch, batch_idx):
-        pass
+        X, y = batch
+
+        loss, linear_eval_loss, pred = self.model(X, X, label=y)
+        acc = (pred.argmax(1) == y).float().sum()
+        self.val_acc_sum.append(acc)
+        self.val_acc_len.append(len(y))
 
     def on_validation_epoch_end(self):
-        pass
+        acc = sum(self.val_acc_sum) / sum(self.val_acc_len)
+        self.log("val_acc", acc, prog_bar=True)
+        self.val_acc_sum = []
+        self.val_acc_len = []
+
 
 def run_training(cfg: DictConfig):
     torch.manual_seed(cfg.seed)
@@ -85,6 +109,7 @@ def run_training(cfg: DictConfig):
         batch_size=cfg.batch_size,
         num_workers=cfg.num_workers,
         drop_last=True,
+        persistent_workers=True,
     )
 
     log.info(f"Training on {len(train_loader) * cfg.batch_size} samples")
@@ -94,7 +119,8 @@ def run_training(cfg: DictConfig):
         drop_last=False,
         shuffle=False,
         batch_size=cfg.get("eval_batch_size", cfg.batch_size), 
-        num_workers=0,
+        num_workers=2,
+        persistent_workers=True,
     )
 
     lr = cfg.base_lr * cfg.batch_size * torch.cuda.device_count()
@@ -132,9 +158,9 @@ def run_training(cfg: DictConfig):
         callbacks=callbacks,
         num_sanity_val_steps=cfg.num_sanity_val_steps,
         fast_dev_run=cfg.fast_dev_run,
-        accelerator="cpu",
+        accelerator="gpu",
         gradient_clip_val=1.0,
-        log_every_n_steps=10,
+        log_every_n_steps=1,
     )
 
     for logger in trainer.loggers:

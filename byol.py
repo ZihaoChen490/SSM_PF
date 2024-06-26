@@ -34,13 +34,14 @@ class DiffusionBYOL(torch.nn.Module):
         for param_q, param_k in zip(self.online_encoder.parameters(), self.target_encoder.parameters()):
             param_k.data.mul_(mm).add_(param_q.data, alpha=1. - mm)
 
-    def forward(self, online_x, target_x):
+    def forward(self, online_x, target_x, label=None):
         # forward online network
-        online_y = self.online_encoder(online_x)
+        online_y, pred = self.online_encoder(online_x)
 
         # forward target network
         with torch.no_grad():
-            target_y = self.target_encoder(target_x).detach()
+            target_y, _ = self.target_encoder(target_x)
+            target_y = target_y.detach()
 
         b, n, c = target_y.shape
         kernel_size = self.denoiser.num_tokens - 1
@@ -59,5 +60,9 @@ class DiffusionBYOL(torch.nn.Module):
 
         # loss
         loss = torch.nn.functional.mse_loss(pred_noise[:, 1:], noise)
+
+        if label is not None:
+            loss_linear_eval = torch.nn.functional.cross_entropy(pred, label)
+            return loss, loss_linear_eval, pred
 
         return loss

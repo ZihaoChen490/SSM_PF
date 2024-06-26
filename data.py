@@ -29,7 +29,7 @@ class Dataset:
 
     def __getitem__(self, idx):
         X, y = self.X[idx], self.y[idx]
-        y = int(y)
+        y = int(y) - 1 # labels start at 1
         if self.transform:
             X = self.transform(X)
         return X, y

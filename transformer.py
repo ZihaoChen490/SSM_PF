@@ -149,11 +149,12 @@ class CausalTransformer(nn.Module):
 
         x = self.transformer(x)
 
-        return x
-        # x = x.mean(dim=1) if self.pool == "mean" else x[:, 0]
+        
+        cls_token = x.mean(dim=1) if self.pool == "mean" else x[:, 0]
+        cls_token = cls_token.detach()
 
-        # x = self.to_latent(x)
-        # return self.mlp_head(x)
+        cls_token = self.to_latent(cls_token)
+        return x, self.mlp_head(cls_token)
 
 
 
