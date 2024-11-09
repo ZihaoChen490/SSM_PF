@@ -8,10 +8,9 @@ import torch.nn.functional as F
 class Blade_NoiseScheduler(nn.Module):
     # Here k is the kersize, k=num_tokens-1
     def __init__(self,
-                 num_timesteps=1000,
-                 k=3,
-                 beta_start=0.0,
-                 beta_end=1,
+                 num_timesteps=600,
+                 beta_start=0.8,
+                 beta_end=0.002,
                  beta_schedule="linear"):
         super().__init__()
 
@@ -28,13 +27,11 @@ class Blade_NoiseScheduler(nn.Module):
         self.alphas_cumprod = torch.cumprod(self.alphas, axis=0)
         self.alphas_cumprod_prev = F.pad(
             self.alphas_cumprod[:-1], (1, 0), value=1.)
-
         # required for self.add_noise
         sqrt_alphas_cumprod = self.alphas_cumprod ** 0.5
         sqrt_one_minus_alphas_cumprod = (1 - self.alphas_cumprod) ** 0.5
         self.register_buffer("sqrt_alphas_cumprod", sqrt_alphas_cumprod)
         self.register_buffer("sqrt_one_minus_alphas_cumprod", sqrt_one_minus_alphas_cumprod)
-
         # required for reconstruct_x0
         sqrt_inv_alphas_cumprod = torch.sqrt(1 / self.alphas_cumprod)
         self.register_buffer("sqrt_inv_alphas_cumprod", sqrt_inv_alphas_cumprod)
@@ -47,6 +44,16 @@ class Blade_NoiseScheduler(nn.Module):
         self.register_buffer("posterior_mean_coef1", posterior_mean_coef1)
         posterior_mean_coef2 = (1. - self.alphas_cumprod_prev) * torch.sqrt(self.alphas) / (1. - self.alphas_cumprod)
         self.register_buffer("posterior_mean_coef2", posterior_mean_coef2)
+
+        #print('self.betas', self.betas)
+
+        # print('self.alphas_cumprod_prev', self.alphas_cumprod_prev)
+        # print('s1 sqrt_alphas_cumprod', sqrt_alphas_cumprod)
+        # print('s2 sqrt_one_minus_alphas_cumprod', sqrt_one_minus_alphas_cumprod)
+        # print('sqrt_inv_alphas_cumprod', sqrt_inv_alphas_cumprod)
+        # print('posterior_mean_coef1', posterior_mean_coef1)
+        # print('posterior_mean_coef2', posterior_mean_coef2)
+
 
     def reconstruct_z_hat_t_k(self, z_tilde_t_k, t, noise_hat_t_k):
         s1 = self.sqrt_inv_alphas_cumprod[t]
@@ -91,7 +98,6 @@ class Blade_NoiseScheduler(nn.Module):
 
         s1 = s1.reshape(-1, 1, 1)
         s2 = s2.reshape(-1, 1, 1)
-
         return s1 * x_start + s2 * x_noise
 
     def __len__(self):

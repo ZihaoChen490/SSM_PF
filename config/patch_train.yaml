@@ -1,0 +1,111 @@
+encoder:
+    sequence_len: 512 #512
+    patch_size: 16
+    dim: 256
+    depth: 6
+    heads: 4
+    mlp_dim: 256
+    pool: "mean"
+    dim_head: 64
+    dropout: 0.0
+    emb_dropout: 0.0
+
+denoiser:
+    num_tokens: 5
+    dim: 256
+    depth: 6
+    heads: 4
+    mlp_dim: 5122
+    dim_head: 64
+    dropout: 0.2
+    emb_dropout: 0.2
+    steps: 50
+
+decoder:
+    sequence_len: 512  # The same as the encoder's sequence_len
+    patch_size: 16    # The same as the encoder's patch_size
+    dim: 256          # The same dimensionality used in the encoder
+    depth: 6          # The same number of layers as in the encoder
+    heads: 4          # The same number of attention heads as in the encoder
+    mlp_dim: 512      # The same MLP dimension used in the encoder
+    dim_head: 64      # The same dimension per head as in the encoder
+    dropout: 0.0      # The same dropout rate as in the encoder
+    emb_dropout: 0.0  # The same embedding dropout rate as in the encoder
+
+noise_scheduler:
+  beta_start: 0.08
+  beta_end: 0.002
+  beta_schedule: "quadratic"
+
+
+
+fast_dev_run: false
+
+seed: 42
+base_lr:   1.5625e-5
+weight_decay: 1e-4
+num_workers: 4
+noise_ratio: 0.1
+
+
+eval_epochs: 1
+epochs: 300
+num_sanity_val_steps: 0
+log_dir: "./logs"
+
+wandb:
+  enable: true
+  name: null
+  project: "diffbyol"
+  entity: "956646192"
+
+ckpt_path: null
+lr_decay_epochs: 30
+lr_decay_rate: 0.1
+
+# dataset:
+#   root: "./data"
+#   name:   TrafficFlowForecasting #EigenWorms
+dset: 'ettm1'
+dset_pretrain: 'ettm1'
+dset_finetune: 'ettm1'
+context_points: 512
+target_points: 96
+batch_size: 64
+scaler: 'standard'
+features: 'M'
+use_time_features: 0
+
+# Patch
+patch_len: 16
+stride: 16
+
+# RevIN
+revin: 1
+
+# Model args
+n_layers: 3
+n_heads: 16
+d_model: 128
+d_ff: 512
+dropout: 0.2
+head_dropout: 0.2
+
+# Pretrain mask
+mask_ratio: 0.4
+
+# Optimization args
+n_epochs_pretrain: 100
+lr: 1e-4
+
+# model id to keep track of the number of models saved
+pretrained_model_id: 1
+pretrained_model: "diff_diffusion_pretrained_cw512_patch12_stride12_epochs-pretrain10_mask0.4_model1"
+save_pretrained_model: "patch_pretrained_model"
+save_path: null
+save_finetuned_model: 'finetune1'
+n_epochs_finetune: 20
+is_finetune: true
+is_linear_probe: false
+model_type: 'based_model'
+finetuned_model_id: 1

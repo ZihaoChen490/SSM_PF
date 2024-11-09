@@ -7,3 +7,7 @@ python3 -m venv venv
 source venv/bin/activate
 pip install aeon torch einops omegaconf wandb lightning hydra-core
 ```
+
+
+# Running Summary:
+We find that use a good pre-trained methods to obtain the model is important, so we go to the patchTST.

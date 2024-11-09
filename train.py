@@ -1,113 +1,120 @@
-import logging
-import copy
-from omegaconf import DictConfig, OmegaConf
-import torch
-import torch.nn as nn
-from torch.utils.data import DataLoader
-from torch.optim import Adam
-import lightning
+
+
+
+from torch.optim.lr_scheduler import StepLR, OneCycleLR
 from lightning import LightningModule
-import hydra
-from lightning.pytorch.callbacks import ModelCheckpoint, ModelSummary
+from pytorch_lightning.callbacks import Callback
+from datautils import *
+from utils import take_per_row
 import numpy as np
 
-from data import Dataset, Compose, RandomCrop, Normalize
-from transformer import CausalTransformer, LatentDiffusionTransformer
-from blade_scheduler import Blade_NoiseScheduler as NoiseScheduler
-import utils
-from byol import DiffusionBYOL
-from einops import rearrange
-from sklearn.decomposition import PCA
+
+class TransposeDataset(Dataset):
+    def __init__(self, original_dataset):
+        self.original_dataset = original_dataset
+
+    def __len__(self):
+        return len(self.original_dataset)
+
+    def __getitem__(self, idx):
+        sample = self.original_dataset[idx]
+        # Assuming each sample is a tuple (data, label)
+        # and you want to transpose the data part
+        data, label = sample
+        
+        # Transpose the last two dimensions of the data tensor
+        data = data.transpose(-1, -2)
+        try:
+            label = label.transpose(-1, -2)
+        except:
+            pass
+        return data, label
 
 class Trainer(LightningModule):
-    def __init__(self, model, noise_scheduler,optimizer, cfg):
+    def __init__(self, model,optimizer,lr_scheduler, cfg):
         super().__init__()
         self.save_hyperparameters(ignore=["model", "optimizer"])
         self.model = model
         self.optimizer = optimizer
         self.cfg = cfg
-
         self.train_acc_sum = []
         self.train_acc_len = []
         self.val_acc_sum = []
         self.val_acc_len = []
-
-        self.noise_scheduler=noise_scheduler
+        self.lr_scheduler=lr_scheduler
+        self.vqvae_pretraining =False
+        self.vqvae_pretrain_steps = 500
+        self.loss_log = []
+        self.cum_loss = 0
+        #print('hell cfg:',cfg)
+        self.max_train_length = cfg['max_train_length']
+        self.temporal_unit = 0
 
 
     def configure_optimizers(self):
-        return self.optimizer
+        
+        self.scheduler = {
+            'scheduler': OneCycleLR(self.optimizer, max_lr=1e-2, steps_per_epoch=530, epochs=3000),#StepLR(self.optimizer,  step_size=30, gamma=0.1),
+            'interval': 'step'
+        }
+        return [self.optimizer],[self.scheduler]
     
     def training_step(self, batch, batch_idx):
-        X, y = batch
-
-        loss, linear_eval_loss, pred = self.model(X, X, label=y)
-
-  
+        x = batch[0] # Now the X is B,parirs[1,2],step_len,dim
+        show=True if self.global_step % 200 == 0 and self.local_rank == 0 else False 
+        current_lr = self.optimizer.param_groups[0]["lr"]
+        self.log("lr", current_lr, prog_bar=True)
         
-        if self.global_step % 3 == 0 and self.local_rank == 0:
-            with torch.inference_mode():
-                # generate data with the model to later visualize the learning process
-                # forward online network
-                    #print('X',X.shape)
-                    online_y = self.model.online_encoder(X)
-                    target_y = self.model.target_encoder(X).detach()
-                    b, n, c = target_y.shape
-                    #print('target_y',target_y.shape)
-                    kernel_size = self.model.denoiser.num_tokens - 1
-                    target_y = rearrange(target_y[:, 1:], "b n c -> b c n ()")
-                    #print('target_y1',target_y.shape)
+        print('x:',x.shape)
+        #x,x2=X[:,0,:,:], X[:,1,:,:]
+        if self.max_train_length is not None and x.size(1) > self.max_train_length:
+            window_offset = np.random.randint(x.size(1) - self.max_train_length + 1)
+            x = x[:, window_offset : window_offset + self.max_train_length]
+        ts_l = x.size(1)
+        crop_l = np.random.randint(low=2 ** (self.temporal_unit + 1), high=ts_l + 1)
+        crop_left = np.random.randint(ts_l - crop_l + 1)
+        crop_right = crop_left + crop_l
+        crop_eleft = np.random.randint(crop_left + 1)
+        crop_eright = np.random.randint(low=crop_right, high=ts_l + 1)
+        crop_offset = np.random.randint(low=-crop_eleft, high=ts_l - crop_eright + 1, size=x.size(0))
+        #print('X:',X.shape, 'y:',y.shape)
+        x1=take_per_row(x, crop_offset + crop_eleft, crop_right - crop_eleft)
+        x2=take_per_row(x, crop_offset + crop_left, crop_eright - crop_left)
+        
+        print('x1:',x1.shape, 'x2:',x2.shape)
+        # Forward pass for the two augmented views
+        # out1 = self._net()
+        # out1 = out1[:, -crop_l:]
+        # out2 = self._net(take_per_row(x, crop_offset + crop_left, crop_eright - crop_left))
+        # out2 = out2[:, :crop_l]
+        # Compute contrastive loss
+        #loss = hierarchical_contrastive_loss(out1, out2,         temporal_unit=self.temporal_unit   )
 
-                    unfolded_future = torch.nn.functional.unfold(target_y, kernel_size=(kernel_size,    1))
-                    unfolded_future = rearrange(unfolded_future, "b (c k) n -> (b n) k c",  k=kernel_size)
-                    # add noise
-                    noise = torch.randn(unfolded_future.shape, device=unfolded_future.device)
-                    timesteps = torch.randint(0, self.noise_scheduler.num_timesteps, (unfolded_future.  shape[0],), device=unfolded_future.device).long()
-                    noisy_future = self.noise_scheduler.add_noise(unfolded_future, noise, timesteps)
-
-                    # prepare input
-                    #print('online_y_init',online_y.shape)
-                    #print('kernel_size',kernel_size)
-                    reshape_online_y = rearrange(online_y[:, :-kernel_size], "b n c -> (b n) () c")
-                    #print('reshape_online_y',reshape_online_y.shape)
-
-                    denoiser_input = torch.cat((reshape_online_y, noisy_future), dim=1)
-                    pred_noise = self.model.denoiser(denoiser_input, timesteps)
-                    timesteps = list(range(len(self.noise_scheduler)))[::-1]
-                    frames = []
-                    #print('pred_noise', pred_noise.shape)
-                    for i, t in enumerate(timesteps):
-                        t = torch.from_numpy(np.repeat(t, pred_noise.shape[0])).long()
-                        residual = self.model.denoiser(pred_noise, t.to(self.device))
-                        #print('residual is ', residual.shape) 3712, 5, 256
-                        sample = self.noise_scheduler.step(residual, t[0].to(self.device), reshape_online_y)
-                        #print('sample is ', sample.shape) 3712, 5, 256
-                        frames.append(sample.detach().cpu().numpy())
-                    # Check for NaN values
-                    frames = np.stack(frames, axis=0) # (steps, batch, features)
-                    # nan_indices = np.isnan(frames)
-                    # frames[nan_indices] = 0  # Replace NaN with 0 (adjust as needed)
-                    #print('frames', frames.shape)
-                    for i in range(2):
-                        imgs = []
-                        for j in range(frames.shape[0]):
-                            traj = frames[j, :, i, :]
-                            image = utils.trajectory_to_image(traj)
-                            imgs.append(image)
-                        imgs = np.stack(imgs, axis=0)
-                        video = utils.images_to_video(imgs)
-                        self.logger.experiment.log({
-                            f"reconstruct_trajectory_{i}": video,
-                            "step": self.global_step})
-        self.log("loss", loss, prog_bar=True)
+        loss, linear_eval_loss, pred, decoder_loss = self.model(x1.transpose(0,2,1),x2.transpose(0,2,1), noise_ratio=10, label=y,show=show, logger=self.trainer.logger)
+        self.log("diffusion_loss", loss, prog_bar=True)
+        self.log("decoder_loss",decoder_loss, prog_bar=True)
         self.log("linear_eval_loss", linear_eval_loss, prog_bar=True)
-
+        #acc = torch.nn.functional.mse_loss(pred, y, reduction='mean')
+        print('pred:',pred.shape, 'y:',y.shape)
         acc = (pred.argmax(1) == y).float().sum()
         self.train_acc_sum.append(acc)
         self.train_acc_len.append(len(y))
-        return loss + linear_eval_loss
+        self.model.update_target_network(0.9996)
+        # loss.backward()
+        # self.optimizer.step()
+        # self.lr_scheduler.step()ßß
+        return loss +  linear_eval_loss + decoder_loss
+    
+   
+
+
+
+        
+       # return loss_log
     
     def on_train_epoch_end(self):
+        # if self.vqvae_pretraining:
+        #     return 
         acc = sum(self.train_acc_sum) / sum(self.train_acc_len)
         self.log("train_acc", acc, prog_bar=True)
         self.train_acc_sum = []
@@ -116,133 +123,19 @@ class Trainer(LightningModule):
 
     def validation_step(self, batch, batch_idx):
         X, y = batch
-
-        loss, linear_eval_loss, pred = self.model(X, X, label=y)
+        loss, linear_eval_loss, pred,_ = self.model(X, X, label=y,show=False, logger=self.trainer.logger)
         acc = (pred.argmax(1) == y).float().sum()
+        
+        #acc = torch.nn.functional.mse_loss(pred, y, reduction='mean')
         self.val_acc_sum.append(acc)
         self.val_acc_len.append(len(y))
 
     def on_validation_epoch_end(self):
+        # if not self.vqvae_pretraining:
         acc = sum(self.val_acc_sum) / sum(self.val_acc_len)
         self.log("val_acc", acc, prog_bar=True)
         self.val_acc_sum = []
         self.val_acc_len = []
 
 
-def run_training(cfg: DictConfig):
-    torch.manual_seed(cfg.seed)
-    
-    log = logging.getLogger(__name__)
 
-    print(cfg)
-
-    # prepare dataset
-    train_dataset = Dataset(
-        **cfg.dataset,
-        split="train",
-    )
-
-    test_dataset = Dataset(
-        **cfg.dataset,
-        split="test",
-    )
-
-    mean, std = train_dataset.get_mean_std()
-    transform = Compose([
-        RandomCrop(cfg.encoder.sequence_len),
-        Normalize(mean, std),
-    ])
-
-    train_dataset.transform = transform
-    test_dataset.transform = transform
-
-    num_classes = len(train_dataset.metadata["class_values"])
-    channels = train_dataset.X.shape[1]
-
-    encoder = CausalTransformer(**cfg.encoder, num_classes=num_classes, channels=channels)
-    denoiser = LatentDiffusionTransformer(**cfg.denoiser)
-    noise_scheduler = NoiseScheduler(
-        num_timesteps=cfg.denoiser.steps,
-        **cfg.noise_scheduler,
-        )
-    model = DiffusionBYOL(encoder, denoiser, noise_scheduler)
-
-    train_loader = DataLoader(
-        train_dataset,
-        shuffle=True,
-        batch_size=cfg.batch_size,
-        num_workers=cfg.num_workers,
-        drop_last=True,
-        persistent_workers=True,
-    )
-
-    log.info(f"Training on {len(train_loader) * cfg.batch_size} samples")
-
-    val_loader = DataLoader(
-        test_dataset,
-        drop_last=False,
-        shuffle=False,
-        batch_size=cfg.get("eval_batch_size", cfg.batch_size), 
-        num_workers=2,
-        persistent_workers=True,
-    )
-
-    lr = cfg.base_lr * cfg.batch_size * torch.cuda.device_count()
-    optimizer = Adam(model.trainable_parameters(), lr=lr, weight_decay=cfg.weight_decay)
-
-    wrapper = Trainer(
-        model=model,
-        noise_scheduler=noise_scheduler,
-        optimizer=optimizer,
-        cfg=OmegaConf.to_container(cfg),
-    )
-
-    wandb = None
-    if cfg.wandb.enable and not cfg.fast_dev_run:
-        wandb = lightning.pytorch.loggers.WandbLogger(
-            entity=cfg.wandb.entity,
-            name=cfg.wandb.name,
-            project=cfg.wandb.project,
-            log_model=False,
-        )
-        print(f"Wandb ID: {wandb.version}")
-
-    callbacks = [
-        ModelCheckpoint(
-            save_last=True,
-            every_n_epochs=cfg.eval_epochs,
-        ),
-        ModelSummary(max_depth=3),
-    ]
-
-    trainer = lightning.Trainer(
-        logger=wandb,
-        default_root_dir=cfg.log_dir,
-        check_val_every_n_epoch=cfg.eval_epochs,
-        max_epochs=cfg.epochs,
-        callbacks=callbacks,
-        num_sanity_val_steps=cfg.num_sanity_val_steps,
-        fast_dev_run=cfg.fast_dev_run,
-        accelerator="gpu",
-        gradient_clip_val=1.0,
-        log_every_n_steps=1,
-    )
-
-    for logger in trainer.loggers:
-        logger.log_hyperparams(OmegaConf.to_container(cfg))
-
-    # To resume from a checkpoint rather than training from scratch,
-    # set ckpt_path on the command line.
-    trainer.fit(
-        wrapper,
-        train_loader,
-        val_loader,
-        ckpt_path=cfg.ckpt_path,
-    )
-
-@hydra.main(version_base="1.3", config_path="./", config_name="train.yaml")
-def main(cfg: DictConfig):
-    run_training(cfg)
-
-if __name__ == "__main__":
-    main()

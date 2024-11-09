@@ -2,7 +2,7 @@
 
 import torch
 from torch import nn
-
+import numpy as np
 from einops import rearrange, repeat
 from einops.layers.torch import Rearrange
 
@@ -115,6 +115,7 @@ class CausalTransformer(nn.Module):
 
         num_patches = sequence_len // patch_size
         patch_dim = channels * patch_size
+        self.channels = channels
         assert pool in {
             "cls",
             "mean",
@@ -126,7 +127,7 @@ class CausalTransformer(nn.Module):
             nn.Linear(patch_dim, dim),
             nn.LayerNorm(dim),
         )
-
+        
         self.pos_embedding = nn.Parameter(torch.randn(1, num_patches + 1, dim))
         self.cls_token = nn.Parameter(torch.randn(1, 1, dim))
         self.dropout = nn.Dropout(emb_dropout)
@@ -135,29 +136,144 @@ class CausalTransformer(nn.Module):
 
         self.pool = pool
         self.to_latent = nn.Identity()
-
         self.mlp_head = nn.Linear(dim, num_classes)
 
-    def forward(self, seq):
-        x = self.to_patch_embedding(seq)
+    def forward(self, x,mask=None):
+
+        nan_mask = ~x.isnan().any(axis=-1)
+        x[~nan_mask] = 0
+        #x = self.input_fc(x)  # B x T x Ch
+        # generate & apply mask
+        if mask is None:
+            if self.training:
+                mask = self.mask_mode
+            else:
+                mask = 'all_true'
+        #print('mask', mask)
+        print('x', x.shape)
+        x = self.to_patch_embedding(x)
+        #print('x0', x.shape)
+        if mask == 'binomial':
+            mask = generate_binomial_mask(x.size(0), x.size(1)).to(x.device)
+        elif mask == 'continuous':
+            mask = generate_continuous_mask(x.size(0), x.size(1)).to(x.device)
+        elif mask == 'all_true':
+            mask = x.new_full((x.size(0), x.size(1)), True, dtype=torch.bool)
+        elif mask == 'all_false':
+            mask = x.new_full((x.size(0), x.size(1)), False, dtype=torch.bool)
+        elif mask == 'mask_last':
+            mask = x.new_full((x.size(0), x.size(1)), True, dtype=torch.bool)
+            mask[:, -1] = False
+        
+        mask &= nan_mask
+        x[~mask] = 0        
         b, n, _ = x.shape
 
         cls_tokens = repeat(self.cls_token, "1 1 d -> b 1 d", b=b)
         x = torch.cat((cls_tokens, x), dim=1)
+        # print('x1', x.shape)
+        # print('pos_embedding', self.pos_embedding[:, : (n + 1)].shape)
+        # print('cls_tokens', cls_tokens.shape)
         x += self.pos_embedding[:, : (n + 1)]
         x = self.dropout(x)
 
-        x = self.transformer(x)
+        x  = self.transformer(x)
 
         
         cls_token = x.mean(dim=1) if self.pool == "mean" else x[:, 0]
         cls_token = cls_token.detach()
 
         cls_token = self.to_latent(cls_token)
+        # print('cls_token', cls_token.shape)
+        # cls= self.mlp_head(cls_token)
+        # print('cls_final', cls.shape)
         return x, self.mlp_head(cls_token)
 
+def generate_binomial_mask(B, T, p=0.5):
+    return torch.from_numpy(np.random.binomial(1, p, size=(B, T))).to(torch.bool)
 
 
+def generate_continuous_mask(B, T, n=5, l=0.1):
+    res = torch.full((B, T), True, dtype=torch.bool)
+    if isinstance(n, float):
+        n = int(n * T)
+    n = max(min(n, T // 2), 1)
+    
+    if isinstance(l, float):
+        l = int(l * T)
+    l = max(l, 1)
+    
+    for i in range(B):
+        for _ in range(n):
+            t = np.random.randint(T-l+1)
+            res[i, t:t+l] = False
+    return res
+
+class CausalTransformerDecoder(nn.Module):
+    def __init__(
+        self,
+        *,
+        sequence_len,
+        patch_size,
+        dim,
+        depth,
+        heads,
+        mlp_dim,
+        latent_dim=256,
+        channels=6,
+        dim_head=64,
+        dropout=0.0,
+        emb_dropout=0.0
+    ):
+        super().__init__()
+
+        self.num_patches = sequence_len // patch_size
+        # print('num_patches', self.num_patches)
+        # print('sequence_len', sequence_len)
+        # print('patch_size', patch_size)
+        patch_dim = channels * patch_size
+        # print('patch_dim', patch_dim)
+        # Latent-to-Transformer input projection
+        self.latent_to_transformer_input = nn.Sequential(
+            nn.Linear(latent_dim, dim),
+            nn.LayerNorm(dim))
+        # Positional embedding and cls token (optional, can be reused from the encoder or omitted)
+        self.pos_embedding = nn.Parameter(torch.randn(1, self.num_patches + 1, dim))
+        self.cls_token = nn.Parameter(torch.randn(1, 1, dim))
+        self.dropout = nn.Dropout(emb_dropout)
+        # Transformer decoder
+        self.transformer = Transformer(dim, depth, heads, dim_head, mlp_dim, dropout, causal=False)
+        # Projection to input space
+        self.to_patch_dim = nn.Sequential(
+            nn.LayerNorm(dim),
+            nn.Linear(dim, patch_dim),
+            nn.LayerNorm(patch_dim),
+        )
+        self.to_input = Rearrange("b h (p c) -> b c (h p)", p=patch_size)
+
+    def forward(self, x):
+
+        # Project the latent space back to the transformer input dimension
+        latent_seq = self.latent_to_transformer_input(x)
+        b, n, _ = latent_seq.shape
+        latent_seq += self.pos_embedding[:, :n]
+        latent_seq = self.dropout(latent_seq)
+        #print('latent_seq', latent_seq.shape)
+        # Transformer Decoder
+        decoded_seq = self.transformer(latent_seq)
+        # Project back to patches
+        #print('decoded_seq', decoded_seq.shape)
+        decoded_seq = decoded_seq[:, :self.num_patches]  # Ensure it matches num_patches
+        #print('decoded_seq2', decoded_seq.shape)
+        decoded_seq = self.to_patch_dim(decoded_seq)
+        #print('decoded_seq3', decoded_seq.shape)
+        reconstructed_seq = self.to_input(decoded_seq)
+        # layer_norm = nn.LayerNorm(reconstructed_seq.size()[1:]).to(latent_z.device)
+        # reconstructed_seq=layer_norm(reconstructed_seq)
+        #print('reconstructed_seq', reconstructed_seq.shape)
+        return reconstructed_seq
+    
+    
 class LatentDiffusionTransformer(nn.Module):
     def __init__(
         self,
@@ -187,13 +303,57 @@ class LatentDiffusionTransformer(nn.Module):
 
     def forward(self, x, step_idx):
         b, n, _ = x.shape
-
         x += self.pos_embedding[:, :n]
+        #print('self.step_idx',step_idx.shape)
         x = torch.cat((self.step_emb(step_idx)[:, None, :], x), dim=1)
+
         x = self.dropout(x)
         x = self.transformer(x)
-        
-        # remove step embedding
         x = x[:, 1:]
-
         return x
+
+
+class LatentConsistencyModel:
+    def __init__(self, denoiser, noise_scheduler, encoder, mu=0.999):
+        self.denoiser = denoiser
+        self.noise_scheduler = noise_scheduler
+        self.encoder = encoder
+        self.mu = mu
+        self.theta = denoiser.parameters()
+        self.theta_ema = {k: v.clone().detach() for k, v in denoiser.state_dict().items()}
+
+    def update_ema(self):
+        with torch.no_grad():
+            for key, param in self.denoiser.named_parameters():
+                ema_param = self.theta_ema[key]
+                ema_param.mul_(self.mu).add_(param, alpha=1 - self.mu)
+                self.theta_ema[key] = ema_param
+
+    def step(self, online_y, target_y, guidance_scale):
+        kernel_size = self.denoiser.num_tokens - 1
+        target_y = rearrange(target_y[:, 1:], "b n c -> b c n ()")
+        unfolded_future = F.unfold(target_y, kernel_size=(kernel_size, 1))
+        unfolded_future = rearrange(unfolded_future, "b (c k) n -> (b n) k c", k=kernel_size)
+
+        # Sample noise and time steps
+        noise = torch.randn(unfolded_future.shape, device=unfolded_future.device)
+        timesteps = torch.randint(0, self.noise_scheduler.num_timesteps, (unfolded_future.shape[0],), device=unfolded_future.device).long()
+        noisy_future = self.noise_scheduler.add_noise(unfolded_future, noise, timesteps)
+
+        # ODE Solver and Consistency Step
+        z_tn_k = noisy_future
+        z_tn = z_tn_k + (1 + guidance_scale) * self.denoiser(z_tn_k, timesteps)
+        z_hat_tn = z_tn_k + (1 + guidance_scale) * self.denoiser(z_tn, timesteps)
+        
+        # Compute loss
+        consistency_loss = F.mse_loss(z_hat_tn, z_tn)
+
+        # Apply gradients and update model
+        loss = consistency_loss
+        loss.backward()
+        optimizer.step()
+
+        # Update EMA of parameters
+        self.update_ema()
+
+        return loss.item()
