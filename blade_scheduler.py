@@ -24,6 +24,7 @@ class Blade_NoiseScheduler(nn.Module):
         elif beta_schedule == "random":
             self.betas = torch.rand(num_timesteps) * (beta_end - beta_start) + beta_start
         self.alphas = 1.0 - self.betas
+        self.sqrt_recip_alphas = torch.sqrt(1.0 / self.alphas)
         self.alphas_cumprod = torch.cumprod(self.alphas, axis=0)
         self.alphas_cumprod_prev = F.pad(
             self.alphas_cumprod[:-1], (1, 0), value=1.)
@@ -44,6 +45,12 @@ class Blade_NoiseScheduler(nn.Module):
         self.register_buffer("posterior_mean_coef1", posterior_mean_coef1)
         posterior_mean_coef2 = (1. - self.alphas_cumprod_prev) * torch.sqrt(self.alphas) / (1. - self.alphas_cumprod)
         self.register_buffer("posterior_mean_coef2", posterior_mean_coef2)
+        posterior_variance = (
+            self.betas
+            * (1.0 - self.alphas_cumprod_prev)
+            / (1.0 - self.alphas_cumprod)
+        )
+        self.register_buffer("posterior_variance", posterior_variance)
 
         #print('self.betas', self.betas)
 

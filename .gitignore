@@ -158,3 +158,9 @@ smux*
 data/processed
 data/raw
 data/
+
+temp/
+diffbyol/
+outputs/
+
+

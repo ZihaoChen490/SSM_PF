@@ -7,32 +7,435 @@ import wandb
 from sklearn.decomposition import PCA
 import torch.nn as nn
 import torch.nn.functional as F
-from src.models.layers.revin import RevIN
 from torch.utils.data import TensorDataset, DataLoader
-from utils import  torch_pad_nan
+
+import pytorch_lightning as pl
+from torch.optim.lr_scheduler import ReduceLROnPlateau
+from blade_scheduler import Blade_NoiseScheduler as NoiseScheduler
+from gluonts.torch.util import lagged_sequence_values
+from gluonts.time_feature import time_features_from_frequency_str
+from utils import get_lags_for_freq, extract
+from gluonts.torch.modules.scaler import MeanScaler, NOPScaler
+from gluonts.torch.modules.feature import FeatureEmbedder
+from arch.StateSpaceModel import BackboneModel
+from typing import Optional
+
+import pandas as pd
 
 
-class DiffusionBYOL(torch.nn.Module):
-    def __init__(self, encoder, decoder, denoiser, noise_scheduler):
+
+class BasedFrame(pl.LightningModule):
+    def __init__(
+        self,
+        backbone_parameters,
+        timesteps,
+        diffusion_scheduler,
+        context_length,
+        prediction_length,
+        num_feat_dynamic_real: int = 0,
+        num_feat_static_cat: int = 0,
+        num_feat_static_real: int = 0,
+        cardinalities=None,
+        freq=None,
+        normalization="none",
+        use_features=False,
+        use_lags=True,
+        lr: float = 1e-3,
+    ):
         super().__init__()
+        self.save_hyperparameters()
+        self.timesteps = timesteps
+        self.betas = diffusion_scheduler(timesteps)
+        self.sqrt_one_minus_beta = torch.sqrt(1.0 - self.betas)
+        self.alphas = 1 - self.betas
+        self.alphas_cumprod = torch.cumprod(self.alphas, axis=0)
+        self.alphas_cumprod_prev = F.pad(
+            self.alphas_cumprod[:-1], (1, 0), value=1.0
+        )
+        self.sqrt_recip_alphas = torch.sqrt(1.0 / self.alphas)
+        self.sqrt_alphas_cumprod = torch.sqrt(self.alphas_cumprod)
+        self.sqrt_one_minus_alphas_cumprod = torch.sqrt(
+            1.0 - self.alphas_cumprod
+        )
+        self.posterior_variance = (
+            self.betas
+            * (1.0 - self.alphas_cumprod_prev)
+            / (1.0 - self.alphas_cumprod)
+        )
+        self.logs = {}
+        self.normalization = normalization
+        if normalization == "mean":
+            self.scaler = MeanScaler(dim=1, keepdim=True)
+        else:
+            self.scaler = NOPScaler(dim=1, keepdim=True)
+        if cardinalities is None:
+            cardinalities = [1]
+        self.embedder = FeatureEmbedder(
+            cardinalities=cardinalities,
+            embedding_dims=[min(50, (cat + 1) // 2) for cat in cardinalities],
+        )
+        self.time_features = (
+            time_features_from_frequency_str(freq) if freq is not None else []
+        )
+
+        self.num_feat_dynamic_real = (
+            1 + num_feat_dynamic_real + len(self.time_features)
+        )
+        self.num_feat_static_cat = max(num_feat_static_cat, 1)
+        self.num_feat_static_real = max(num_feat_static_real, 1)
+
+        self.use_features = use_features
+        self.use_lags = use_lags
+
+        self.context_length = context_length
+        self.prediction_length = prediction_length
+        self.losses_running_mean = torch.ones(timesteps, requires_grad=False)
+        self.lr = lr
+        self.best_crps = np.inf
+
+    def _extract_features(self, data):
+        raise NotImplementedError()
+
+    def configure_optimizers(self):
+        optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
+        scheduler = ReduceLROnPlateau(
+            optimizer, mode="min", factor=0.5, patience=int(1e12)
+        )
+        return [optimizer], {"scheduler": scheduler, "monitor": "train_loss"}
+
+    def log(self, name, value, **kwargs):
+        super().log(name, value, **kwargs)
+        if isinstance(value, torch.Tensor):
+            value = value.detach().cpu().item()
+        if name not in self.logs:
+            self.logs[name] = [value]
+        else:
+            self.logs[name].append(value)
+
+    def get_logs(self):
+        logs = self.logs
+        logs["epochs"] = list(range(self.current_epoch))
+        return pd.DataFrame.from_dict(logs)
+
+    def q_sample(self, x_start, t, noise=None):
+        device = next(self.backbone.parameters()).device
+        if noise is None:
+            noise = torch.randn_like(x_start, device=device)
+        sqrt_alphas_cumprod_t = extract(
+            self.sqrt_alphas_cumprod, t, x_start.shape
+        )
+        sqrt_one_minus_alphas_cumprod_t = extract(
+            self.sqrt_one_minus_alphas_cumprod, t, x_start.shape
+        )
+
+        return (
+            sqrt_alphas_cumprod_t * x_start
+            + sqrt_one_minus_alphas_cumprod_t * noise
+        )
+
+    def p_losses(
+        self,
+        x_start,
+        t,
+        features=None,
+        noise=None,
+        loss_type="l2",
+        reduction="mean",
+    ):
+        device = next(self.backbone.parameters()).device
+        if noise is None:
+            noise = torch.randn_like(x_start, device=device)
+
+        x_noisy = self.q_sample(x_start=x_start, t=t, noise=noise)
+        predicted_noise = self.backbone(x_noisy, t, features)
+
+        if loss_type == "l1":
+            loss = F.l1_loss(noise, predicted_noise, reduction=reduction)
+        elif loss_type == "l2":
+            loss = F.mse_loss(noise, predicted_noise, reduction=reduction)
+        elif loss_type == "huber":
+            loss = F.smooth_l1_loss(
+                noise, predicted_noise, reduction=reduction
+            )
+        else:
+            raise NotImplementedError()
+
+        return loss, x_noisy, predicted_noise
+
+    @torch.no_grad()
+    def p_sample(self, x, t, t_index, features=None):
+        betas_t = extract(self.betas, t, x.shape)
+        sqrt_one_minus_alphas_cumprod_t = extract(
+            self.sqrt_one_minus_alphas_cumprod, t, x.shape
+        )
+        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, x.shape)
+        predicted_noise = self.backbone(x, t, features)
+
+        model_mean = sqrt_recip_alphas_t * (
+            x - betas_t * predicted_noise / sqrt_one_minus_alphas_cumprod_t
+        )
+
+        if t_index == 0:
+            return model_mean
+        else:
+            posterior_variance_t = extract(self.posterior_variance, t, x.shape)
+            noise = torch.randn_like(x)
+            return model_mean + torch.sqrt(posterior_variance_t) * noise
+
+    @torch.no_grad()
+    def p_sample_ddim(self, x, t, features=None, noise=None):
+        if noise is None:
+            noise = self.backbone(x, t, features)
+        sqrt_alphas_cumprod_prev_t = extract(
+            self.alphas_cumprod_prev, t, x.shape
+        ).sqrt()
+        sqrt_one_minus_alphas_cumprod_prev_t = extract(
+            1 - self.alphas_cumprod_prev, t, x.shape
+        ).sqrt()
+        sqrt_one_minus_alphas_cumprod_t = extract(
+            self.sqrt_one_minus_alphas_cumprod, t, x.shape
+        )
+        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, x.shape)
+        x0pointer = (
+            sqrt_alphas_cumprod_prev_t
+            * (x - sqrt_one_minus_alphas_cumprod_t * noise)
+            / sqrt_alphas_cumprod_t
+        )
+        xtpointer = sqrt_one_minus_alphas_cumprod_prev_t * noise
+        return x0pointer + xtpointer
+
+    @torch.no_grad()
+    def p_sample_genddim(
+        self,
+        x: torch.Tensor,
+        t: torch.Tensor,
+        t_index: int,
+        t_prev: Optional[torch.Tensor] = None,
+        eta: float = 0.0,
+        features=None,
+        noise: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Generalized DDIM step that interpolates between
+        DDPM (eta=1) and DDIM (eta=0).
+
+        Args:
+            x (torch.Tensor): _description_
+            t (torch.Tensor): _description_
+            features (_type_, optional): _description_. Defaults to None.
+            noise (Optional[torch.Tensor], optional): _description_. Defaults to None.
+
+        Returns:
+            torch.Tensor: _description_
+        """
+        if noise is None:
+            noise = self.backbone(x, t, features)
+        if t_prev is None:
+            t_prev = t - 1
+
+        alphas_cumprod_t = extract(self.alphas_cumprod, t, x.shape)
+        alphas_cumprod_prev_t = (
+            extract(self.alphas_cumprod, t_prev, x.shape)
+            if t_index > 0
+            else torch.ones_like(alphas_cumprod_t)
+        )
+        sqrt_alphas_cumprod_prev_t = alphas_cumprod_prev_t.sqrt()
+
+        sqrt_one_minus_alphas_cumprod_t = extract(
+            self.sqrt_one_minus_alphas_cumprod, t, x.shape
+        )
+        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, x.shape)
+
+        x0pointer = (
+            sqrt_alphas_cumprod_prev_t
+            * (x - sqrt_one_minus_alphas_cumprod_t * noise)
+            / sqrt_alphas_cumprod_t
+        )
+        c1 = (
+            eta
+            * (
+                (1 - alphas_cumprod_t / alphas_cumprod_prev_t)
+                * (1 - alphas_cumprod_prev_t)
+                / (1 - alphas_cumprod_t)
+            ).sqrt()
+        )
+        c2 = ((1 - alphas_cumprod_prev_t) - c1**2).sqrt()
+        return x0pointer + c1 * torch.randn_like(x) + c2 * noise
+
+    @torch.no_grad()
+    def sample(self, noise, features=None):
+        device = next(self.backbone.parameters()).device
+        batch_size, length, ch = noise.shape
+        seq = noise
+        seqs = [seq.cpu()]
+
+        for i in reversed(range(0, self.timesteps)):
+            seq = self.p_sample(
+                seq,
+                torch.full((batch_size,), i, device=device, dtype=torch.long),
+                i,
+                features,
+            )
+            seqs.append(seq.cpu().numpy())
+
+        return np.stack(seqs, axis=0)
+
+    def fast_denoise(self, xt, t, features=None, noise=None):
+        if noise is None:
+            noise = self.backbone(xt, t, features)
+        sqrt_one_minus_alphas_cumprod_t = extract(
+            self.sqrt_one_minus_alphas_cumprod, t, xt.shape
+        )
+        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, xt.shape)
+        return (
+            xt - sqrt_one_minus_alphas_cumprod_t * noise
+        ) / sqrt_alphas_cumprod_t
+
+    def forward(self, x, mask):
+        raise NotImplementedError()
+
+    def training_step(self, data, idx):
+        assert self.training is True
+        device = next(self.backbone.parameters()).device
+        if isinstance(data, dict):
+            x, _, features = self._extract_features(data)
+        else:
+            x, _ = self.scaler(data, torch.ones_like(data))
+
+        t = torch.randint(
+            0, self.timesteps, (x.shape[0],), device=device
+        ).long()
+        elbo_loss, xt, noise = self.p_losses(x, t, features, loss_type="l2")
+        return {
+            "loss": elbo_loss,
+            "elbo_loss": elbo_loss,
+        }
+
+    def training_epoch_end(self, outputs):
+        epoch_loss = sum(x["loss"] for x in outputs) / len(outputs)
+        elbo_loss = sum(x["elbo_loss"] for x in outputs) / len(outputs)
+        self.log("train_loss", epoch_loss)
+        self.log("train_elbo_loss", elbo_loss)
+
+    def validation_step(self, data, idx):
+        device = next(self.backbone.parameters()).device
+        if isinstance(data, dict):
+            x, _, features = self._extract_features(data)
+        else:
+            x, features = data, None
+        t = torch.randint(
+            0, self.timesteps, (x.shape[0],), device=device
+        ).long()
+        elbo_loss, xt, noise = self.p_losses(x, t, features, loss_type="l2")
+        return {
+            "loss": elbo_loss,
+            "elbo_loss": elbo_loss,
+        }
+
+    def validation_epoch_end(self, outputs):
+        epoch_loss = sum(x["loss"] for x in outputs) / len(outputs)
+        elbo_loss = sum(x["elbo_loss"] for x in outputs) / len(outputs)
+        self.log("valid_loss", epoch_loss)
+        self.log("valid_elbo_loss", elbo_loss)
+    
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+class TSDiffBYOL(BasedFrame):
+    def __init__(self, 
+                 encoder, 
+                 decoder, 
+                 denoiser, 
+                backbone_parameters,
+                beta_start,
+                beta_end,
+                beta_schedule,
+                timesteps,
+                diffusion_scheduler,
+                context_length,
+                prediction_length,
+                num_feat_dynamic_real: int = 0,
+                num_feat_static_cat: int = 0,
+                num_feat_static_real: int = 0,
+                cardinalities=None,
+                freq=None,
+                normalization="none",
+                use_features=False,
+                use_lags=True,
+                init_skip=True,
+                noise_observed=True,
+                lr: float = 1e-3,):
+        super().__init__(
+                backbone_parameters,
+                timesteps=timesteps,
+                diffusion_scheduler=diffusion_scheduler,
+                context_length=context_length,
+                prediction_length=prediction_length,
+                num_feat_dynamic_real=num_feat_dynamic_real,
+                num_feat_static_cat=num_feat_static_cat,
+                num_feat_static_real=num_feat_static_real,
+                cardinalities=cardinalities,
+                freq=freq,
+                normalization=normalization,
+                use_features=use_features,
+                use_lags=use_lags,
+                lr=lr,
+            )
+        self.save_hyperparameters()
         # online network
         self.online_encoder = encoder
         self.denoiser = denoiser
-        self.noise_scheduler = noise_scheduler
-        self.decoder = decoder
-        self.global_step = 0
+        self.noise_scheduler = NoiseScheduler(timesteps,beta_start, beta_end, beta_schedule)
+        self.noise_scheduler =self.noise_scheduler.to(next(self.online_encoder.parameters()).device)
+        self.decoder = decoder   
 
-        self.revin = RevIN(num_features=encoder.channels) 
+        ##############################
+        self.freq = freq
+        if use_lags:
+            self.lags_seq = get_lags_for_freq(freq)
+            backbone_parameters = backbone_parameters.copy()
+            backbone_parameters["input_dim"] += len(self.lags_seq)
+            backbone_parameters["output_dim"] += len(self.lags_seq)
+        else:
+            self.lags_seq = [0]
+        self.input_dim = backbone_parameters["input_dim"]
+        self.backbone = BackboneModel(
+            **backbone_parameters,
+            num_features=(
+                self.num_feat_static_real
+                + self.num_feat_static_cat
+                + self.num_feat_dynamic_real
+                + 1  # log_scale
+            ),
+            init_skip=init_skip,
+        )
+        self.ema_rate = []  # [0.9999]
+        self.ema_state_dicts = [
+            copy.deepcopy(self.backbone.state_dict())
+            for _ in range(len(self.ema_rate))
+        ]
 
-        # target network
-        self.target_encoder = copy.deepcopy(encoder)
-        # stop gradient
-        for param in self.target_encoder.parameters():
-            param.requires_grad = False
 
-    def trainable_parameters(self):
-        r"""Returns the parameters that will be updated via an optimizer."""
-        return list(self.online_encoder.parameters()) + list(self.denoiser.parameters())
+
+    def configure_optimizers(self):
+        #lr = cfg.base_lr * cfg.batch_size * torch.cuda.device_count()
+        #lr_scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=cfg.lr_decay_epochs, gamma=cfg.lr_decay_rate)
+        optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
+        scheduler = ReduceLROnPlateau(
+            optimizer, mode="min", factor=0.5, patience=int(1e12)
+        )
+        return [optimizer], {"scheduler": scheduler, "monitor": "train_loss"}
+
 
     @torch.no_grad()
     def update_target_network(self, mm):
@@ -46,18 +449,88 @@ class DiffusionBYOL(torch.nn.Module):
             param_k.data.mul_(mm).add_(param_q.data, alpha=1. - mm)
 
 
+    # def step(self, x, t, features, loss_mask):
+    #     noise = torch.randn_like(x)
+    #     if not self.noise_observed:
+    #         noise = (1 - loss_mask) * x + noise * loss_mask
+
+    #     num_eval = loss_mask.sum()
+    #     sq_err, _, _ = self.p_losses(
+    #         x,
+    #         t,
+    #         features,
+    #         loss_type="l2",
+    #         reduction="none",
+    #         noise=noise,
+    #     )
+
+    #     if self.noise_observed:
+    #         elbo_loss = sq_err.mean()
+    #     else:
+    #         sq_err = sq_err * loss_mask
+    #         elbo_loss = sq_err.sum() / (num_eval if num_eval else 1)
+    #     return elbo_loss
+    
+    # def training_step(self, data, idx,features=None):
+    #     assert self.training is True
+    #     print(data.keys())
+
+    #     device = next(self.parameters()).device
+
+    #     if isinstance(data, dict):
+    #         x, _, features = self._extract_features(data)
+    #     else:
+    #         x, _ = self.scaler(data, torch.ones_like(data))
+
+    #     # Last dim of features has the observation mask
+    #     observation_mask = features[..., -1:]
+    #     loss_mask = 1 - observation_mask
+
+    #     t = torch.randint(
+    #         0, self.timesteps, (x.shape[0],), device=device
+    #     ).long()
+    #     elbo_loss = self.step(x, t, features, loss_mask)
+    #     return {
+    #         "loss": elbo_loss,
+    #         "elbo_loss": elbo_loss,
+    #     }
+
+    def training_epoch_end(self, outputs):
+        epoch_loss = sum(x["loss"] for x in outputs) / len(outputs)
+        elbo_loss = sum(x["elbo_loss"] for x in outputs) / len(outputs)
+        self.log("train_loss", epoch_loss)
+        self.log("train_elbo_loss", elbo_loss)
+
+    def validation_step(self, data, idx):
+        device = next(self.backbone.parameters()).device
+        if isinstance(data, dict):
+            x, _, features = self._extract_features(data)
+        else:
+            x, features = data, None
+        t = torch.randint(
+            0, self.timesteps, (x.shape[0],), device=device
+        ).long()
+        elbo_loss, xt, noise = self.p_losses(x, t, features, loss_type="l2")
+        return {
+            "loss": elbo_loss,
+            "elbo_loss": elbo_loss,
+        }
+
+    def validation_epoch_end(self, outputs):
+        epoch_loss = sum(x["loss"] for x in outputs) / len(outputs)
+        elbo_loss = sum(x["elbo_loss"] for x in outputs) / len(outputs)
+        self.log("valid_loss", epoch_loss)
+        self.log("valid_elbo_loss", elbo_loss)
+        
     def forward(self, online_x_input, target_x_input,noise_ratio=5, label=None,show=True,logger=None):
         if online_x_input.shape[2]> online_x_input.shape[1]:
             online_x_input=online_x_input.transpose(1,2)
             target_x_input=target_x_input.transpose(1,2)    
         
-        
-        online_x = self.revin(online_x_input,'norm').transpose(1,2)
-        target_x = self.revin(target_x_input,'norm').transpose(1,2)
         #print('online_x', online_x.shape, target_x.shape)
-        online_y, pred = self.online_encoder(online_x)
+        online_y, pred = self.online_encoder(online_x_input)
         with torch.no_grad():
-            target_y, _ = self.target_encoder(target_x)
+            target_y, _ = self.target_encoder(target_x_input)
             target_y = target_y.detach()
         b, n, c = target_y.shape
         kernel_size = self.denoiser.num_tokens - 1
@@ -73,9 +546,7 @@ class DiffusionBYOL(torch.nn.Module):
         loss = torch.nn.functional.mse_loss(pred_noise[:, 1:], noise)
         reconstructed_online_x = self.decoder(online_y)
         reconstructed_target_x = self.decoder(target_y)
-        recon_x =self.revin(reconstructed_online_x.transpose(1,2),'denorm')
-        recon_y =self.revin(reconstructed_target_x.transpose(1,2),'denorm')
-        decoder_loss = torch.nn.functional.mse_loss(recon_x, online_x_input.detach()) + torch.nn.functional.mse_loss(recon_y, target_x_input.detach())
+        decoder_loss = torch.nn.functional.mse_loss(reconstructed_online_x, online_x_input.detach()) + torch.nn.functional.mse_loss(target_y, target_x_input.detach())
         #loss = diffusion_loss + decoder_loss
         # noise = torch.eye(c).to(noise.device).unsqueeze(0).unsqueeze(0).expand(noise.shape[0], noise.shape[1], c, c)
         #if verbose:
@@ -91,9 +562,18 @@ class DiffusionBYOL(torch.nn.Module):
             # print('pred_noise', pred_noise.shape)
             # print('denoiser_input', denoiser_input.shape)
             # logger.experiment.log({"diffusion_loss":loss, "decoder_loss": decoder_loss})
+        time_features = []
+        self.time_features = None
+        # if data["past_time_feat"] is not None:
+        #     time_features.append(
+        #         data["past_time_feat"][:, -self.context_length :]
+        #     )
+        # if data["future_time_feat"] is not None:
+        #     time_features.append(data["future_time_feat"])
         if show and logger is not None:
             forward_frame, backward_frame, reconstruct_forward_frame, reconstruct_backward_frame =[], [], [], []
             #reconstructed = F.fold(unfolded_future, output_size=(32, 1), kernel_size=(kernel_size, 1))
+
             with torch.inference_mode():
                 selected_sample=target_y_rearrange[0]
                 sample_online_y_rearrange = rearrange(online_y[0, :-kernel_size], "n c -> ( n) () c")
@@ -106,7 +586,7 @@ class DiffusionBYOL(torch.nn.Module):
                 reconstructed_line =(self.decoder(recover_feature)).cpu().detach().numpy().squeeze()
                 #print('reconstructed_line', reconstructed_line.shape)
                 #input_pca = PCA(n_components=2)
-                combined_lines = np.vstack([reconstructed_line, target_x[0].cpu().detach().numpy().squeeze()]).transpose(0,1)
+                combined_lines = np.vstack([reconstructed_line, target_x_input[0].cpu().detach().numpy().squeeze()]).transpose(0,1)
                 #input_combined_pca = input_pca.fit_transform(combined_lines)
                 #print('combined_lines', combined_lines.shape)
                 reconstruct_img=utils.trajectory_to_image(combined_lines[:combined_lines.shape[0]//2],f'Reconstructed line')
@@ -187,211 +667,267 @@ class DiffusionBYOL(torch.nn.Module):
             #loss_linear_eval = torch.nn.functional.mse_loss(recon_x[:,-label.shape[1]:,:], label)
             #return loss, loss_linear_eval, recon_x[:,-label.shape[1]:,:],decoder_loss
         return loss
-    
-    def encode(self, data, mask=None, encoding_window=None, causal=False, sliding_length=None, sliding_padding=0, batch_size=None):
-        ''' Compute representations using the model.
-        
-        Args:
-            data (numpy.ndarray): This should have a shape of (n_instance, n_timestamps, n_features). All missing data should be set to NaN.
-            mask (str): The mask used by encoder can be specified with this parameter. This can be set to 'binomial', 'continuous', 'all_true', 'all_false' or 'mask_last'.
-            encoding_window (Union[str, int]): When this param is specified, the computed representation would the max pooling over this window. This can be set to 'full_series', 'multiscale' or an integer specifying the pooling kernel size.
-            causal (bool): When this param is set to True, the future informations would not be encoded into representation of each timestamp.
-            sliding_length (Union[int, NoneType]): The length of sliding window. When this param is specified, a sliding inference would be applied on the time series.
-            sliding_padding (int): This param specifies the contextual data length used for inference every sliding windows.
-            batch_size (Union[int, NoneType]): The batch size used for inference. If not specified, this would be the same batch size as training.
-            
-        Returns:
-            repr: The representations for data.
-        '''
-        assert self.online_encoder is not None, 'please train or load a net first'
-        assert data.ndim == 3
-        if batch_size is None:
-            batch_size = 128#self.batch_size
-        n_samples, ts_l, _ = data.shape
 
-        org_training = self.online_encoder.training
-        self.online_encoder.eval()
-        
-        dataset = TensorDataset(torch.from_numpy(data).to(torch.float))
-        loader = DataLoader(dataset, batch_size=batch_size)
-        
-        with torch.no_grad():
-            output = []
-            for batch in loader:
-                x = batch[0]
-                if sliding_length is not None:
-                    reprs = []
-                    if n_samples < batch_size:
-                        calc_buffer = []
-                        calc_buffer_l = 0
-                    for i in range(0, ts_l, sliding_length):
-                        l = i - sliding_padding
-                        r = i + sliding_length + (sliding_padding if not causal else 0)
-                        x_sliding = torch_pad_nan(
-                            x[:, max(l, 0) : min(r, ts_l)],
-                            left=-l if l<0 else 0,
-                            right=r-ts_l if r>ts_l else 0,
-                            dim=1
-                        )
-                        if n_samples < batch_size:
-                            if calc_buffer_l + n_samples > batch_size:
-                                out = self._eval_with_pooling(
-                                    torch.cat(calc_buffer, dim=0),
-                                    mask,
-                                    slicing=slice(sliding_padding, sliding_padding+sliding_length),
-                                    encoding_window=encoding_window
-                                )
-                                reprs += torch.split(out, n_samples)
-                                calc_buffer = []
-                                calc_buffer_l = 0
-                            calc_buffer.append(x_sliding)
-                            calc_buffer_l += n_samples
-                        else:
-                            out = self._eval_with_pooling(
-                                x_sliding,
-                                mask,
-                                slicing=slice(sliding_padding, sliding_padding+sliding_length),
-                                encoding_window=encoding_window
-                            )
-                            reprs.append(out)
+    @torch.no_grad()
+    def sample_n(
+        self,
+        num_samples: int = 1,
+        return_lags: bool = False,
+    ):
+        device = next(self.backbone.parameters()).device
+        seq_len = self.context_length + self.prediction_length
 
-                    if n_samples < batch_size:
-                        if calc_buffer_l > 0:
-                            out = self._eval_with_pooling(
-                                torch.cat(calc_buffer, dim=0),
-                                mask,
-                                slicing=slice(sliding_padding, sliding_padding+sliding_length),
-                                encoding_window=encoding_window
-                            )
-                            reprs += torch.split(out, n_samples)
-                            calc_buffer = []
-                            calc_buffer_l = 0
-                    
-                    out = torch.cat(reprs, dim=1)
-                    if encoding_window == 'full_series':
-                        out = F.max_pool1d(
-                            out.transpose(1, 2).contiguous(),
-                            kernel_size = out.size(1),
-                        ).squeeze(1)
-                else:
-                    out = self._eval_with_pooling(x, mask, encoding_window=encoding_window)
-                    if encoding_window == 'full_series':
-                        out = out.squeeze(1)
-                        
-                output.append(out)
-                
-            output = torch.cat(output, dim=0)
-            
-        self.net.train(org_training)
-        return output.numpy()
+        samples = torch.randn(
+            (num_samples, seq_len, self.input_dim), device=device
+        )
 
-    def _eval_with_pooling(self, x,mask=None, slicing=None, encoding_window=None):
-        out,pred = self.online_encoder(x,mask)#x.to(device, non_blocking=True), mask)
-        if encoding_window == 'full_series':
-            if slicing is not None:
-                out = out[:, slicing]
-            out = F.max_pool1d(
-                out.transpose(1, 2),
-                kernel_size = out.size(1),
-            ).transpose(1, 2)
+        for i in reversed(range(0, self.timesteps)):
             
-        elif isinstance(encoding_window, int):
-            out = F.max_pool1d(
-                out.transpose(1, 2),
-                kernel_size = encoding_window,
-                stride = 1,
-                padding = encoding_window // 2
-            ).transpose(1, 2)
-            if encoding_window % 2 == 0:
-                out = out[:, :-1]
-            if slicing is not None:
-                out = out[:, slicing]
             
-        elif encoding_window == 'multiscale':
-            p = 0
-            reprs = []
-            while (1 << p) + 1 < out.size(1):
-                t_out = F.max_pool1d(
-                    out.transpose(1, 2),
-                    kernel_size = (1 << (p + 1)) + 1,
-                    stride = 1,
-                    padding = 1 << p
-                ).transpose(1, 2)
-                if slicing is not None:
-                    t_out = t_out[:, slicing]
-                reprs.append(t_out)
-                p += 1
-            out = torch.cat(reprs, dim=-1)
-            
+            t = torch.full((num_samples,), i, device=device, dtype=torch.long)
+            #samples = self.p_sample(samples, t, i, features=None)
+            samples = self.backbone(samples, t, i,features=None)
+
+        samples = samples.cpu().numpy()
+
+        if return_lags:
+            return samples
+
+        return samples[..., 0]
+
+    def q_sample(self, x_start, t, noise=None):
+        device = next(self.backbone.parameters()).device
+        if noise is None:
+            noise = torch.randn_like(x_start, device=device)
+        # print('x_start', x_start.shape, 'noise', noise.shape)
+        # print('t', t)
+        sqrt_alphas_cumprod_t = extract(
+            self.sqrt_alphas_cumprod, t, x_start.shape
+        )
+        sqrt_one_minus_alphas_cumprod_t = extract(
+            self.sqrt_one_minus_alphas_cumprod, t, x_start.shape
+        )
+
+        return (
+            sqrt_alphas_cumprod_t * x_start
+            + sqrt_one_minus_alphas_cumprod_t * noise
+        )
+        
+    def p_losses(
+        self,
+        x_start,
+        t,
+        features=None,
+        noise=None,
+        loss_type="l2",
+        reduction="mean",
+    ):
+        # print('x_start', x_start.shape, 't', t)
+        # print('features', features.shape)
+        device = next(self.backbone.parameters()).device
+        if noise is None:
+            noise = torch.randn_like(x_start, device=device)
+
+        x_noisy = self.q_sample(x_start=x_start, t=t, noise=noise)
+        predicted_noise = self.backbone(x_noisy, t, features)
+
+        if loss_type == "l1":
+            loss = F.l1_loss(noise, predicted_noise, reduction=reduction)
+        elif loss_type == "l2":
+            loss = F.mse_loss(noise, predicted_noise, reduction=reduction)
+        elif loss_type == "huber":
+            loss = F.smooth_l1_loss(
+                noise, predicted_noise, reduction=reduction
+            )
         else:
-            if slicing is not None:
-                out = out[:, slicing]
-            
-        return out.cpu()
-# class DiffusionBYOL_v0(torch.nn.Module):
-#     def __init__(self, encoder, denoiser, noise_scheduler):
-#         super().__init__()
-#         # online network
-#         self.online_encoder = encoder
-#         self.denoiser = denoiser
-#         self.noise_scheduler = noise_scheduler
-#         self.global_step = 0
-#         # target network
-#         self.target_encoder = copy.deepcopy(encoder)
+            raise NotImplementedError()
 
-#         # stop gradient
-#         for param in self.target_encoder.parameters():
-#             param.requires_grad = False
+        return loss, x_noisy, predicted_noise
+    
+    def _extract_features(self, data):
+        prior = data["past_target"][:, : -self.context_length]
+        context = data["past_target"][:, -self.context_length :]
+        context_observed = data["past_observed_values"][
+            :, -self.context_length :
+        ]
+        if self.normalization == "zscore":
+            scaled_context, scale = self.scaler(
+                context, context_observed, data["stats"]
+            )
+        else:
+            scaled_context, scale = self.scaler(context, context_observed)
+        features = []
 
-#     def trainable_parameters(self):
-#         r"""Returns the parameters that will be updated via an optimizer."""
-#         return list(self.online_encoder.parameters()) + list(self.denoiser.parameters())
+        scaled_prior = prior / scale
+        scaled_future = data["future_target"] / scale
+        features.append(scale.log())
 
-#     @torch.no_grad()
-#     def update_target_network(self, mm):
-#         r"""Performs a momentum update of the target network's weights.
+        x = torch.cat([scaled_context, scaled_future], dim=1)
+        if data["feat_static_cat"] is not None:
+            features.append(self.embedder(data["feat_static_cat"]))
+        if data["feat_static_real"] is not None:
+            features.append(data["feat_static_real"])
+        static_feat = torch.cat(
+            features,
+            dim=1,
+        )
+        expanded_static_feat = static_feat.unsqueeze(1).expand(
+            -1, x.shape[1], -1
+        )
 
-#         Args:
-#             mm (float): Momentum used in moving average update.
-#         """
-#         assert 0.0 <= mm <= 1.0, "Momentum needs to be between 0.0 and 1.0, got %.5f" % mm
-#         for param_q, param_k in zip(self.online_encoder.parameters(), self.target_encoder.parameters()):
-#             param_k.data.mul_(mm).add_(param_q.data, alpha=1. - mm)
+        features = [expanded_static_feat]
 
-#     def forward(self, online_x, target_x, label=None):
-#         # forward online network
-#         online_y, pred = self.online_encoder(online_x)
+        time_features = []
+        if data["past_time_feat"] is not None:
+            time_features.append(
+                data["past_time_feat"][:, -self.context_length :]
+            )
+        if data["future_time_feat"] is not None:
+            time_features.append(data["future_time_feat"])
+        features.append(torch.cat(time_features, dim=1))
+        features = torch.cat(features, dim=-1)
 
-#         # forward target network
-#         with torch.no_grad():
-#             target_y, _ = self.target_encoder(target_x)
-#             target_y = target_y.detach()
+        if self.use_lags:
+            lags = lagged_sequence_values(
+                self.lags_seq,
+                scaled_prior,
+                torch.cat([scaled_context, scaled_future], dim=1),
+                dim=1,
+            )
+            x = torch.cat([x[:, :, None], lags], dim=-1)
+        else:
+            x = x[:, :, None]
+        if not self.use_features:
+            features = None
 
-#         b, n, c = target_y.shape
-#         #print('b, n, c', b, n, c)
-#         kernel_size = self.denoiser.num_tokens - 1
-#         target_y = rearrange(target_y[:, 1:], "b n c -> b c n ()")
-#         unfolded_future = torch.nn.functional.unfold(target_y, kernel_size=(kernel_size, 1))
-#         unfolded_future = rearrange(unfolded_future, "b (c k) n -> (b n) k c", k=kernel_size)
-#         # add noise
-#         noise = torch.randn(unfolded_future.shape, device=unfolded_future.device)/(c*kernel_size*n*b)
-#         #noise = torch.eye(c).to(noise.device).unsqueeze(0).unsqueeze(0).expand(noise.shape[0], noise.shape[1], c, c)
-#         #print('unfolded_future', unfolded_future.shape)
-#         timesteps = torch.randint(0, self.noise_scheduler.num_timesteps, (unfolded_future.shape[0],), device=unfolded_future.device).long()
-#         noisy_future = self.noise_scheduler.add_noise(unfolded_future, noise, timesteps)
-#         # print('noisy_future max', noisy_future.max(),noisy_future.min())
-#         # prepare input
-#         reshape_online_y = rearrange(online_y[:, :-kernel_size], "b n c -> (b n) () c")
-#         denoiser_input = torch.cat((reshape_online_y, noisy_future), dim=1)
-#         pred_noise = self.denoiser(denoiser_input, timesteps)
-#         # loss
-#         loss = torch.nn.functional.mse_loss(pred_noise[:, 1:], noise)
-#         #loss = torch.nn.functional.cosine_similarity(pred_noise[:, 1:], noise).mean()
-#         #loss = torch.nn.functional.cosine_similarity(pred_noise[:, 1:], noise, dim=-1).sum()
-#         #print('loss.shape is',noise.shape)
+        return x, scale[:, :, None], features
+    
+    
+    
+    @torch.no_grad()
+    def p_sample(self, x, t, t_index, features=None):
+        betas_t = extract(self.betas, t, x.shape)
+        sqrt_one_minus_alphas_cumprod_t = extract(
+            self.sqrt_one_minus_alphas_cumprod, t, x.shape
+        )
+        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, x.shape)
+        predicted_noise = self.backbone(x, t, features)
 
-#         if label is not None:
-#             loss_linear_eval = torch.nn.functional.cross_entropy(pred, label)
-#             return loss, loss_linear_eval, pred
+        model_mean = sqrt_recip_alphas_t * (
+            x - betas_t * predicted_noise / sqrt_one_minus_alphas_cumprod_t
+        )
 
-#         return loss
+        if t_index == 0:
+            return model_mean
+        else:
+            posterior_variance_t = extract(self.posterior_variance, t, x.shape)
+            noise = torch.randn_like(x)
+            return model_mean + torch.sqrt(posterior_variance_t) * noise
+
+    @torch.no_grad()
+    def p_sample_ddim(self, x, t, features=None, noise=None):
+        if noise is None:
+            noise = self.backbone(x, t, features)
+        sqrt_alphas_cumprod_prev_t = extract(
+            self.alphas_cumprod_prev, t, x.shape
+        ).sqrt()
+        sqrt_one_minus_alphas_cumprod_prev_t = extract(
+            1 - self.alphas_cumprod_prev, t, x.shape
+        ).sqrt()
+        sqrt_one_minus_alphas_cumprod_t = extract(
+            self.sqrt_one_minus_alphas_cumprod, t, x.shape
+        )
+        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, x.shape)
+        x0pointer = (
+            sqrt_alphas_cumprod_prev_t
+            * (x - sqrt_one_minus_alphas_cumprod_t * noise)
+            / sqrt_alphas_cumprod_t
+        )
+        xtpointer = sqrt_one_minus_alphas_cumprod_prev_t * noise
+        return x0pointer + xtpointer
+
+    @torch.no_grad()
+    def p_sample_genddim(
+        self,
+        x: torch.Tensor,
+        t: torch.Tensor,
+        t_index: int,
+        t_prev: Optional[torch.Tensor] = None,
+        eta: float = 0.0,
+        features=None,
+        noise: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Generalized DDIM step that interpolates between
+        DDPM (eta=1) and DDIM (eta=0).
+
+        Args:
+            x (torch.Tensor): _description_
+            t (torch.Tensor): _description_
+            features (_type_, optional): _description_. Defaults to None.
+            noise (Optional[torch.Tensor], optional): _description_. Defaults to None.
+
+        Returns:
+            torch.Tensor: _description_
+        """
+        if noise is None:
+            noise = self.backbone(x, t, features)
+        if t_prev is None:
+            t_prev = t - 1
+
+        alphas_cumprod_t = extract(self.alphas_cumprod, t, x.shape)
+        alphas_cumprod_prev_t = (
+            extract(self.alphas_cumprod, t_prev, x.shape)
+            if t_index > 0
+            else torch.ones_like(alphas_cumprod_t)
+        )
+        sqrt_alphas_cumprod_prev_t = alphas_cumprod_prev_t.sqrt()
+
+        sqrt_one_minus_alphas_cumprod_t = extract(
+            self.sqrt_one_minus_alphas_cumprod, t, x.shape
+        )
+        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, x.shape)
+
+        x0pointer = (
+            sqrt_alphas_cumprod_prev_t
+            * (x - sqrt_one_minus_alphas_cumprod_t * noise)
+            / sqrt_alphas_cumprod_t
+        )
+        c1 = (
+            eta
+            * (
+                (1 - alphas_cumprod_t / alphas_cumprod_prev_t)
+                * (1 - alphas_cumprod_prev_t)
+                / (1 - alphas_cumprod_t)
+            ).sqrt()
+        )
+        c2 = ((1 - alphas_cumprod_prev_t) - c1**2).sqrt()
+        return x0pointer + c1 * torch.randn_like(x) + c2 * noise
+
+    @torch.no_grad()
+    def sample(self, noise, features=None):
+        device = next(self.backbone.parameters()).device
+        batch_size, length, ch = noise.shape
+        seq = noise
+        seqs = [seq.cpu()]
+
+        for i in reversed(range(0, self.timesteps)):
+            seq = self.p_sample(
+                seq,
+                torch.full((batch_size,), i, device=device, dtype=torch.long),
+                i,
+                features,
+            )
+            seqs.append(seq.cpu().numpy())
+
+        return np.stack(seqs, axis=0)
+
+    def fast_denoise(self, xt, t, features=None, noise=None):
+        if noise is None:
+            noise = self.backbone(xt, t, features)
+        sqrt_one_minus_alphas_cumprod_t = extract(
+            self.sqrt_one_minus_alphas_cumprod, t, xt.shape
+        )
+        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, xt.shape)
+        return (
+            xt - sqrt_one_minus_alphas_cumprod_t * noise
+        ) / sqrt_alphas_cumprod_t
