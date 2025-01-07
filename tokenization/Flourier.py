@@ -6,7 +6,7 @@ from copy import deepcopy
 
 from gluonts.transform import MapTransformation
 from gluonts.core.component import validated
-
+import torch
 
 
 
@@ -39,5 +39,5 @@ class FourierTransform(MapTransformation):
         length = min(len(fourier_encoded), self.context_length)
         padded_fourier[:length] = fourier_encoded[:length]
 
-        data["fourier_features"] = padded_fourier
+        data["fourier_features"] = torch.tensor(padded_fourier)
         return data

@@ -40,8 +40,7 @@ class S4Layer(nn.Module):
         dropout=0.0,
     ):
         super().__init__()
-        self.layer = S4(
-            d_model=d_model,
+        self.layer = S4( d_model=d_model,
             d_state=128,
             bidirectional=True,
             dropout=dropout,

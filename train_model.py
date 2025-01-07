@@ -11,15 +11,6 @@ from pathlib import Path
 
 import yaml
 import hydra
-
-from arch.LatentTransformer import LatentDiffusionTransformer
-from arch.CausalTransformer import CausalTransformerDecoder
-from blade_scheduler import Blade_NoiseScheduler as NoiseScheduler
-from utils import take_per_row, hierarchical_contrastive_loss, split_with_nan, centerize_vary_length_series
-from byol import TSDiffBYOL
-from einops import rearrange
-
-
 import torch
 
 from pytorch_lightning.callbacks import ModelCheckpoint,RichProgressBar
@@ -33,55 +24,28 @@ from gluonts.torch.batchify import batchify
 from gluonts.evaluation import make_evaluation_predictions, Evaluator
 from gluonts.dataset.field_names import FieldName
 
-
 from utils import (
-    create_transforms,
     create_splitter,
-    add_config_to_argparser,
     filter_metrics,
     MaskInput,
-    make_evaluation_predictions_with_scaling,
+     plot_first,
+    light_Evaluator,
 )
-from sampler import DDPMGuidance, DDIMGuidance
-import configs as diffusion_configs
+from utils.evaluator import evaluate_autoencoder
+import diff_configs
 from callback import EvaluateCallback
-from datasets import get_gts_dataset
-from arch.TimeSeriesTransformer import TimeSeriesTransformer
-
-
-
-import matplotlib.pyplot as plt
-import numpy as np
+from sampler import DDPMGuidance, DDIMGuidance
 
 import wandb
-import pandas as pd
-
-from utils import log_first_batch_info, plot_first
-
-guidance_map = {"ddpm": DDPMGuidance, "ddim": DDIMGuidance}
-
-from arch.tsdiff import TSDiff
-
 
 import matplotlib.pyplot as plt
 import pandas as pd
 
 
+from utils.data_utils import prepare_dataset_and_transforms
 
-def create_model(config):
-    model = TSDiff(
-        **getattr(diffusion_configs, config["diffusion_config"]),
-        freq=config["freq"],
-        use_features=config["use_features"],
-        use_lags=config["use_lags"],
-        normalization=config["normalization"],
-        context_length=config["context_length"],
-        prediction_length=config["prediction_length"],
-        lr=config["lr"],
-        init_skip=config["init_skip"],
-    )
-    model.to(config["device"])
-    return model
+
+guidance_map = {"ddpm": DDPMGuidance, "ddim": DDIMGuidance}
 
 
 
@@ -136,7 +100,7 @@ def evaluate_guidance(
             missing_data_kwargs["missing_values"],
         )
         test_transform = test_splitter + masking_transform
-
+        print('Now we know the late was because the predictor')
         predictor = sampler.get_predictor(
             test_transform,
             batch_size=1280 // num_samples,
@@ -155,7 +119,8 @@ def evaluate_guidance(
         forecasts = list(tqdm(forecast_it, total=len(transformed_testdata)))
         tss = list(ts_it)
         
-        evaluator = Evaluator()
+        evaluator = light_Evaluator(calculate_owa=False,num_workers=16)
+        print('now we know the late was due to the evaluator')
         metrics, _ = evaluator(tss, forecasts)
         past_targets = []
         pred_targets = []
@@ -258,77 +223,13 @@ def plot_past_and_predicted(
             })
             
             
-
-
-
-def prepare_dataset_and_transforms(cfg):
-    torch.manual_seed(cfg.seed)
-    dataset_name = cfg["dataset"]
-    freq = cfg["freq"]
-    context_length = cfg["context_length"]
-    prediction_length = cfg["prediction_length"]
-    total_length = context_length + prediction_length
-    
-    # 1. Load dataset
-    dataset = get_gts_dataset(dataset_name)
-    assert dataset.metadata.freq == freq
-    assert dataset.metadata.prediction_length == prediction_length
-    
-    # 2. Split the dataset if needed
-    if cfg["setup"] == "forecasting":
-        training_data = dataset.train
-    elif cfg["setup"] == "missing_values":
-        missing_values_splitter = OffsetSplitter(offset=-total_length)
-        training_data, _ = missing_values_splitter.split(dataset.train)
-    else:
-        raise ValueError(f"Unknown setup {cfg['setup']}")
-    model = create_model(cfg)  
-    # 3. Create transforms
-    #    (You can swap out create_transforms with create_transforms_with_multi_reps if debugging your tokenization)
-    # For demonstration, let's assume we do not rely on the model here:
-    transformation = create_transforms(
-        num_feat_dynamic_real=0,
-        num_feat_static_cat=0,
-        num_feat_static_real=0,
-        time_features=model.time_features, # or pass in if known
-        prediction_length=prediction_length,
-        #context_length= context_length,
-    )
-
-    # 4. Apply transforms
-    transformed_data = transformation.apply(training_data, is_train=True)
-
-    return training_data, transformed_data, dataset, model, transformation
-    # encoder = TimeSeriesTransformer(**cfg.encoder ).to(device)
-    # decoder =CausalTransformerDecoder(**cfg.decoder).to(device)
-    # denoiser = LatentDiffusionTransformer(**cfg.denoiser).to(device)
-
-    # model = TSDiffBYOL(
-    #     encoder,
-    #     decoder,
-    #     denoiser,
-    #     **getattr(diffusion_configs, cfg["diffusion_config"]),
-    #     **cfg.noise_scheduler,
-    #     context_length = cfg["context_length"],
-    #     prediction_length=cfg["prediction_length"],
-    #     freq=cfg.freq,
-    #     use_features=cfg["use_features"],
-    #     use_lags=cfg.use_lags,
-    #     lr=cfg.lr,
-    # )
-
 def run_training(cfg: DictConfig):
-
     training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(cfg)
-    
-    
-    
-    for i, item in enumerate(transformed_data):
-        print(f"Item {i}, keys: {item.keys()}")
-        # Possibly print item["bubble_features"], item["dtw_features"], etc.
-        if i > 10:
-            break
-    
+    print('Hey, we load the datasets')
+    save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
+    save_dir.mkdir(parents=True, exist_ok=True)
+    device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")
+
     num_rolling_evals = int(len(dataset.test) / len(dataset.train))
 
     training_splitter = create_splitter(
@@ -336,6 +237,68 @@ def run_training(cfg: DictConfig):
         future_length=cfg["prediction_length"],
         mode="train",
     )
+
+    #log_first_batch_info(data_loader, save_dir)
+    print('Hey, we load the dataloader')
+    wandb_logger = None
+    if cfg.wandb.enable and not cfg.fast_dev_run:
+        wandb_logger = lightning.pytorch.loggers.WandbLogger(
+            entity=cfg.wandb.entity,
+            name=cfg.wandb.name,
+            project=cfg.wandb.project,
+            log_model=False,
+            save_dir = str(save_dir)
+        )
+        print(f"Wandb ID: {wandb_logger.version}")
+        
+        # 2) If user wants pretrain stage0
+    if cfg.get("do_pretrain", False):
+        # Enable pretrain mode
+        print("Pretraining model stage")
+        model.pretrain_mode = True
+        pretrain_loader = TrainDataLoader(
+                dataset=Cached(transformed_data),  # or a subset
+                batch_size=cfg["batch_size"],
+                stack_fn=batchify,
+                transform=training_splitter,
+                # maybe no transform if you only want direct autoencoder, or same transform
+                num_batches_per_epoch=cfg["num_batches_per_epoch"]
+            )
+        # Pretrain trainer
+        pretrain_callbacks = [
+            ModelCheckpoint(
+                monitor="pretrain_loss",
+                mode="min",
+                filename="pretrain-{epoch:03d}-{pretrain_loss:.3f}",
+                save_top_k=1,
+                save_last=True,
+            ),
+            RichProgressBar(),
+        ]
+        pretrain_trainer = pl.Trainer(
+            default_root_dir=str(save_dir),
+            max_epochs=cfg.get("pretrain_epochs", 100),
+            callbacks=pretrain_callbacks,
+            num_sanity_val_steps=cfg.num_sanity_val_steps,
+            fast_dev_run=cfg.fast_dev_run,        
+            accelerator="gpu" if torch.cuda.is_available() else None,
+            devices=[int(cfg["device"].split(":")[-1])],
+            enable_progress_bar=True,
+            gradient_clip_val=cfg.get("gradient_clip_val", None),
+            log_every_n_steps=5,
+        )
+        pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
+
+        # Save or use best checkpoint
+        best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
+        model = model.to(device)
+        evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+
+        # Optionally load best checkpoint to continue from that
+        if best_pretrain_ckpt:
+            model = model.load_from_checkpoint(best_pretrain_ckpt)
+    # Now disable pretrain
+    model.pretrain_mode = False   
 
     callbacks = []
     
@@ -369,18 +332,6 @@ def run_training(cfg: DictConfig):
     dataset_name = cfg["dataset"]
     log_monitor = "train_loss"
     filename = dataset_name + "-{epoch:03d}-{train_loss:.3f}"
-    for i, item in enumerate(transformed_data):
-        print(f"Item {i} keys: {list(item.keys())}")
-        for key, val in item.items():
-            if isinstance(val, np.ndarray):
-                print(f"  {key}: shape={val.shape}, dtype={val.dtype}")
-            else:
-                print(f"  {key}: type={type(val)}")
-        print("-" * 40)
-        if i > 10:
-            break
-
-
     data_loader = TrainDataLoader(
         Cached(transformed_data),
         batch_size=cfg["batch_size"],
@@ -388,25 +339,7 @@ def run_training(cfg: DictConfig):
         transform=training_splitter,
         num_batches_per_epoch=cfg["num_batches_per_epoch"],
     )
-
-    for i, item in enumerate(data_loader):
-        print(f"Item {i}:")
-        for key, value in item.items():
-            print(f"  {key}: type={type(value)}")
-            if isinstance(value, np.ndarray):
-                print(f"    shape={value.shape}, dtype={value.dtype}")
-            elif isinstance(value, list):
-                print(f"    length={len(value)}")
-            elif isinstance(value, torch.Tensor):
-                print(f"    shape={value.shape}, dtype={value.dtype}")
-
-            else:
-                print(f"    value={value}")
-        if i >= 10:  # Stop after inspecting a few items
-            break
-
-
-    raise ValueError("Stop here for debugging")
+    # raise ValueError("Stop here for debugging")
     checkpoint_callback = ModelCheckpoint(
         save_top_k=3,
         monitor=f"{log_monitor}",
@@ -418,35 +351,10 @@ def run_training(cfg: DictConfig):
     callbacks.append(checkpoint_callback)
     callbacks.append(RichProgressBar())
     
-    #lr = cfg.base_lr * cfg.batch_size * torch.cuda.device_count()
-    #optimizer = Adam(model.trainable_parameters(), lr=lr, weight_decay=cfg.weight_decay)
-    #optimizer = torch.optim.AdamW(model.trainable_parameters(), lr=lr)
-    #lr_scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=cfg.lr_decay_epochs, gamma=cfg.lr_decay_rate)
 
-    # wrapper = Trainer(
-    #     model=model,
-    #     optimizer=optimizer,
-    #     lr_scheduler=lr_scheduler,
-    #     cfg=OmegaConf.to_container(cfg),
-        
-    # )
-    save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
-    save_dir.mkdir(parents=True, exist_ok=True)
-    #log_first_batch_info(data_loader, save_dir)
 
-    wandb_logger = None
-    if cfg.wandb.enable and not cfg.fast_dev_run:
-        wandb_logger = lightning.pytorch.loggers.WandbLogger(
-            entity=cfg.wandb.entity,
-            name=cfg.wandb.name,
-            project=cfg.wandb.project,
-            log_model=False,
-            save_dir = str(save_dir)
-        )
-        print(f"Wandb ID: {wandb_logger.version}")
-        
     
-    print('callbacks',callbacks)
+    #print('callbacks',callbacks)
     plot_first(data_loader,wandb_logger,save_dir,name="original_test_sample")
 
     trainer = pl.Trainer(

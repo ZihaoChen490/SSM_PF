@@ -9,7 +9,7 @@ import torch
 from tqdm.auto import tqdm
 from gluonts.dataset.field_names import FieldName
 from gluonts.evaluation import make_evaluation_predictions, Evaluator
-
+import hydra
 from utils import (
     create_transforms,
     create_splitter,
@@ -18,13 +18,15 @@ from utils import (
     filter_metrics,
     MaskInput,
 )
-from model import TSDiff
-from dataset import get_gts_dataset
+from arch.tsdiff import TSDiff
+from datasets import get_gts_dataset
 from sampler import (
     DDPMGuidance,
     DDIMGuidance,
 )
 import configs as diffusion_configs
+from omegaconf import DictConfig, OmegaConf
+
 
 guidance_map = {"ddpm": DDPMGuidance, "ddim": DDIMGuidance}
 
@@ -115,7 +117,7 @@ def evaluate_guidance(
         )
         forecasts = list(tqdm(forecast_it, total=len(transformed_testdata)))
         tss = list(ts_it)
-        evaluator = Evaluator()
+        evaluator = Evaluator( calculate_owa=False,num_workers=16)
         metrics, _ = evaluator(tss, forecasts)
         metrics = filter_metrics(metrics)
         results.append(dict(**missing_data_kwargs, **metrics))
@@ -123,7 +125,8 @@ def evaluate_guidance(
     return results
 
 
-def main(config: dict, log_dir: str):
+@hydra.main(version_base="1.3", config_path="./configs", config_name="ucr_train.yaml")
+def main(config: DictConfig):
     # Read global parameters
     dataset_name = config["dataset"]
     freq = config["freq"]
@@ -144,24 +147,25 @@ def main(config: dict, log_dir: str):
         time_features=model.time_features,
         prediction_length=prediction_length,
     )
+    config_dict = OmegaConf.to_container(config, resolve=True)
 
     # Run guidance
     results = evaluate_guidance(
         config, model, dataset.test, transformation, num_samples=num_samples
     )
 
-    # Save results
-    log_dir = Path(log_dir) / "guidance_logs"
-    log_dir.mkdir(exist_ok=True, parents=True)
+    save_dir = Path.cwd() / config.log_dir / config.wandb.project / config.wandb.name
+    save_dir.mkdir(parents=True, exist_ok=True)
+
     base_filename = "results"
     run_num = get_next_file_num(
-        base_filename, log_dir, file_type="yaml", separator="-"
+        base_filename, save_dir, file_type="yaml", separator="-"
     )
-    save_path = log_dir / f"{base_filename}-{run_num}.yaml"
+    save_path = save_dir / f"{base_filename}-{run_num}.yaml"
 
     with open(save_path, "w") as fp:
         yaml.safe_dump(
-            {"config": config, "metrics": results},
+            {"config": config_dict, "metrics": results},
             fp,
             default_flow_style=False,
             sort_keys=False,
@@ -169,35 +173,7 @@ def main(config: dict, log_dir: str):
 
 
 if __name__ == "__main__":
-    # Setup Logger
-    logging.basicConfig(
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-    )
     logger = logging.getLogger(__file__)
     logger.setLevel(logging.INFO)
+    main()
 
-    # Setup argparse
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "-c", "--config", type=str, required=True, help="Path to yaml config"
-    )
-    parser.add_argument(
-        "--out_dir", type=str, default="./results", help="Path to results dir"
-    )
-    args, _ = parser.parse_known_args()
-
-    with open(args.config, "r") as fp:
-        config = yaml.safe_load(fp)
-
-    # Update config from command line
-    parser = add_config_to_argparser(config=config, parser=parser)
-    args = parser.parse_args()
-    config_updates = vars(args)
-    for k in config.keys() & config_updates.keys():
-        orig_val = config[k]
-        updated_val = config_updates[k]
-        if updated_val != orig_val:
-            logger.info(f"Updated key '{k}': {orig_val} -> {updated_val}")
-    config.update(config_updates)
-
-    main(config=config, log_dir=args.out_dir)

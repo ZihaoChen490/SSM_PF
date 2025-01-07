@@ -1,14 +1,33 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 import copy
-
 import torch
 from gluonts.torch.util import lagged_sequence_values
 
 from arch.StateSpaceModel import BackboneModel
-from ._base import TSDiffBase
+from arch._base import TSDiffBase
 from utils import get_lags_for_freq
+import numpy as np
+import pytorch_lightning as pl
+import diff_configs
 
+
+
+
+def create_model(config):
+    model = TSDiff(
+        **getattr(diff_configs, config["diffusion_config"]),
+        freq=config["freq"],
+        use_features=config["use_features"],
+        use_lags=config["use_lags"],
+        normalization=config["normalization"],
+        context_length=config["context_length"],
+        prediction_length=config["prediction_length"],
+        lr=config["lr"],
+        init_skip=config["init_skip"],
+    )
+    model.to(config["device"])
+    return model
 
 class TSDiff(TSDiffBase):
     def __init__(

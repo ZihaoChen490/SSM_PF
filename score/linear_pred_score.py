@@ -5,11 +5,12 @@ from functools import partial
 
 import numpy as np
 from gluonts.evaluation import Evaluator
+from utils.evaluator import light_Evaluator
 from gluonts.dataset.split import slice_data_entry
 from gluonts.transform import AdhocTransform, Chain
 
 from arch.linear._estimator import LinearEstimator
-from utils import (
+from utils.train_utils import (
     GluonTSNumpyDataset,
     ScaleAndAddMeanFeature,
     ScaleAndAddMinMaxFeature,
@@ -94,7 +95,7 @@ def linear_pred_score(
     )
     sliced_test_set = transformation.apply(test_dataset)
 
-    evaluator = Evaluator()
+    evaluator = light_Evaluator(calculate_owa=False,num_workers=16)
     forecast_it, ts_it = make_evaluation_predictions_with_scaling(
         dataset=sliced_test_set,
         predictor=linear_predictor,

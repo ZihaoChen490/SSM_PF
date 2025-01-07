@@ -23,4 +23,15 @@ sampler_params:
 use_validation_set: True
 eval_every: 50
 device: cuda:0
-setup: forecasting
+setup: missing_values
+# The following key will be ignored,
+# if the setup is forecasting
+missing_data_configs:
+- missing_scenario: none
+  missing_values: 0
+- missing_scenario: BM-E
+  missing_values: 180
+- missing_scenario: BM-B
+  missing_values: 180
+- missing_scenario: RM
+  missing_values: 180

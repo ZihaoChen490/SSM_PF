@@ -23,10 +23,9 @@ class WaveletTransform(MapTransformation):
         coeffs = pywt.wavedec(series, wavelet=self.wavelet_name, level=self.level)
         wavelet_encoded = np.concatenate(coeffs).astype(np.float32)
         # Convert to torch.Tensor directly
-        wavelet_tensor = torch.tensor(wavelet_encoded)
 
         # Store in data under "wavelet_features"
-        data["wavelet_features"] = wavelet_tensor
+        data["wavelet_features"] = torch.tensor(wavelet_encoded)
         # # Pad or truncate to context_length
         # padded_wavelet = np.zeros(self.context_length, dtype=np.float32)
         # length = min(len(wavelet_encoded), self.context_length)

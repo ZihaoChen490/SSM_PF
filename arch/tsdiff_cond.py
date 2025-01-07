@@ -5,14 +5,14 @@ from gluonts.torch.model.predictor import PyTorchPredictor
 from gluonts.torch.util import lagged_sequence_values
 
 from arch.StateSpaceModel import BackboneModel
-from ._base import TSDiffBase
-from ._base import PREDICTION_INPUT_NAMES
+from arch.god_dynamight.LatentConsistentModel import god_dynamight,PREDICTION_INPUT_NAMES
+
 from utils import get_lags_for_freq
 
 PREDICTION_INPUT_NAMES = PREDICTION_INPUT_NAMES + ["orig_past_target"]
+import torch.nn.functional as F
 
-
-class TSDiffCond(TSDiffBase):
+class TSDiffCond(god_dynamight):
     def __init__(
         self,
         backbone_parameters,
@@ -47,8 +47,8 @@ class TSDiffCond(TSDiffBase):
             use_features=use_features,
             use_lags=use_lags,
             lr=lr,
+            pretrain_mode=False,
         )
-
         num_features = (
             (
                 self.num_feat_dynamic_real
@@ -61,7 +61,14 @@ class TSDiffCond(TSDiffBase):
         )
         self.freq = freq
         self.lags_seq = get_lags_for_freq(freq) if use_lags else [0]
-        self.backbone = BackboneModel(
+        self.encoder = BackboneModel(
+            **backbone_parameters,
+            num_features=(
+                num_features + 2 + (len(self.lags_seq) if use_lags else 0)
+            ),
+            init_skip=init_skip,
+        )
+        self.denoiser = BackboneModel(
             **backbone_parameters,
             num_features=(
                 num_features + 2 + (len(self.lags_seq) if use_lags else 0)
@@ -69,7 +76,8 @@ class TSDiffCond(TSDiffBase):
             init_skip=init_skip,
         )
         self.noise_observed = noise_observed
-
+        
+        
     def _extract_features(self, data):
         device = next(self.parameters()).device
         prior = data["past_target"][:, : -self.context_length]
@@ -139,7 +147,9 @@ class TSDiffCond(TSDiffBase):
             noise = (1 - loss_mask) * x + noise * loss_mask
 
         num_eval = loss_mask.sum()
+        latent_embedings = self.encoder(x, t, features)
         sq_err, _, _ = self.p_losses(
+            latent_embedings,
             x,
             t,
             features,
@@ -156,6 +166,7 @@ class TSDiffCond(TSDiffBase):
         return elbo_loss
 
     def training_step(self, data, idx):
+        
         assert self.training is True
         device = next(self.parameters()).device
 
@@ -168,11 +179,46 @@ class TSDiffCond(TSDiffBase):
         t = torch.randint(
             0, self.timesteps, (x.shape[0],), device=device
         ).long()
-        elbo_loss = self.step(x, t, features, loss_mask)
+        latent_embedings = self.encoder(x, t, features)
+
+        elbo_loss = self.step(latent_embedings, t, features, loss_mask)
         return {
             "loss": elbo_loss,
             "elbo_loss": elbo_loss,
         }
+
+    def training_step(self, data, idx):
+        assert self.training is True
+        device = next(self.encoder.parameters()).device
+        if self.pretrain_mode:
+            # 1) Extract x from data
+            x, _, features = self._extract_features(data)
+            t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
+            # 2) Encode
+            latent = self.encoder(x, t, features=features)
+            # 3) Decode
+            recon = self.decoder(latent)  # or pass needed arguments
+            # 4) Reconstruction loss
+            loss = F.mse_loss(recon, x)
+            self.log("pretrain_loss", loss)
+            return loss
+        else:
+            if isinstance(data, dict):
+                x, _, features = self._extract_features(data)
+            else:
+                x, _ = self.scaler(data, torch.ones_like(data))
+
+            # Last dim of features has the observation mask
+            observation_mask = features[..., -1:]
+            loss_mask = 1 - observation_mask
+            t = torch.randint(      0, self.timesteps, (x.shape[0],), device=device ).long()
+            latent_embedings = self.encoder(x, t, features)
+
+            elbo_loss = self.step(latent_embedings, t, features, loss_mask)
+            return {
+                "loss": elbo_loss,
+                "elbo_loss": elbo_loss,
+            }
 
     def validation_step(self, data, idx):
         device = next(self.parameters()).device
@@ -186,7 +232,9 @@ class TSDiffCond(TSDiffBase):
         val_loss = 0.0
         for i in range(self.timesteps):
             t = torch.full((x.shape[0],), i, device=device).long()
-            val_loss += self.step(x, t, features, loss_mask)
+            latent_embedings = self.encoder(x, t, features)
+
+            val_loss += self.step(latent_embedings, t, features, loss_mask)
 
         val_loss /= self.timesteps
 
@@ -197,7 +245,7 @@ class TSDiffCond(TSDiffBase):
 
     @torch.no_grad()
     def forecast(self, observation, observation_mask, features=None):
-        device = next(self.backbone.parameters()).device
+        device = next(self.denoiser.parameters()).device
         batch_size, length, ch = observation.shape
 
         seq = torch.randn_like(observation)
@@ -228,7 +276,7 @@ class TSDiffCond(TSDiffBase):
         orig_past_target: torch.Tensor = None,
     ):
         # This is only used during prediction
-        device = next(self.backbone.parameters()).device
+        device = next(self.denoiser.parameters()).device
         data = dict(
             feat_static_cat=feat_static_cat.to(device)
             if feat_static_cat is not None

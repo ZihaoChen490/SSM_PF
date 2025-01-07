@@ -13,7 +13,6 @@ class CausalTransformerDecoder(nn.Module):
         depth,
         heads,
         mlp_dim,
-        
         latent_dim=256,
         channels=6,
         dim_head=64,

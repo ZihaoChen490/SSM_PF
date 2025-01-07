@@ -1,0 +1,1 @@
+from .LatentConsistentModel import god_dynamight

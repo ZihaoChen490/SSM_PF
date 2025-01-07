@@ -13,19 +13,18 @@ gradient_clip_val: 0.5
 max_epochs: 1000
 num_batches_per_epoch: 128
 batch_size: 64
-# Used only in callback,
-# the final evaluation uses 100 samples
+do_pretrain: true
+
 num_samples: 16
 sampler: ddpm
 sampler_params:
   guidance: quantile
   scale: 2
 use_validation_set: True
-eval_every: 20
+eval_every: 40
 device: cuda:0
 setup: forecasting
 missing_data_configs: null
-
 
 encoder:
     input_size: 11                  # Number of input features per time step

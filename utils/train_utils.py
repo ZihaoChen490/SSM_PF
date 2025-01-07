@@ -77,16 +77,18 @@ sns.set(
 )
 
 
-def filter_metrics(metrics, select={"ND", "NRMSE", "mean_wQuantileLoss"}):
-    return {m: metrics[m].item() for m in select}
-
-
 def extract(a, t, x_shape):
     batch_size = t.shape[0]
     #t = t.to(a.device)  # Ensure t is on the same device as a
     out = a.gather(-1, t.cpu())
     # out = a.gather(-1, t)
     return out.reshape(batch_size, *((1,) * (len(x_shape) - 1))).to(t.device)
+
+def filter_metrics(metrics, select={"ND", "NRMSE", "mean_wQuantileLoss"}):
+    return {m: metrics[m].item() for m in select}
+
+
+
 
 
 def cosine_beta_schedule(timesteps, s=0.008):
@@ -227,7 +229,6 @@ def create_transforms_multifeatures(
     num_feat_static_real,
     time_features,
     prediction_length,
-    context_length,
 
 ):
     remove_field_names = []
@@ -293,13 +294,11 @@ def create_transforms_multifeatures(
         BubbleDecompositionTokenization(
             window_size=5,
             p=2,
-            max_bubbles=5,
+            max_bubbles=9,
             energy_threshold=0.01,
-            context_length=context_length,
         ),
         FourierTransform(
             top_k = 5,
-            context_length=context_length,
         ),
         # DTWTokenization(
         #     num_segments=5,
@@ -308,7 +307,6 @@ def create_transforms_multifeatures(
         WaveletTransform(
             wavelet_name="db1",            
             level=1,
-            context_length=context_length,
         ),
         ]
      

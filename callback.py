@@ -15,8 +15,9 @@ from pytorch_lightning import Callback
 
 from sampler import DDPMGuidance, DDIMGuidance
 from score import linear_pred_score
-from utils import ConcatDataset
-
+from utils.train_utils import ConcatDataset
+import wandb
+from pytorch_lightning.loggers import WandbLogger
 
 class GradNormCallback(Callback):
     def __init__(self) -> None:
@@ -116,7 +117,7 @@ class PredictiveScoreCallback(Callback):
 
     def on_train_epoch_end(self, trainer, pl_module):
         if (pl_module.current_epoch + 1) % self.eval_every == 0:
-            device = next(pl_module.backbone.parameters()).device
+            device = next(pl_module.denoiser.parameters()).device
             pl_module.eval()
             assert pl_module.training is False
 
@@ -207,17 +208,17 @@ class EvaluateCallback(Callback):
 
     def on_train_epoch_end(self, trainer, pl_module):
         if (pl_module.current_epoch + 1) % self.eval_every == 0:
-            device = next(pl_module.backbone.parameters()).device
+            device = next(pl_module.denoiser.parameters()).device
             self.original_state_dict = deepcopy(
-                pl_module.backbone.state_dict()
+                pl_module.denoiser.state_dict()
             )
             pl_module.eval()
             assert pl_module.training is False
             for label, state_dict in zip(
                 [""] + [str(rate) for rate in pl_module.ema_rate],
-                [pl_module.backbone.state_dict()] + pl_module.ema_state_dicts,
+                [pl_module.denoiser.state_dict()] + pl_module.ema_state_dicts,
             ):
-                pl_module.backbone.load_state_dict(state_dict, strict=True)
+                pl_module.denoiser.load_state_dict(state_dict, strict=True)
                 pl_module.to(device)
                 prediction_splitter = InstanceSplitter(
                     target_field=FieldName.TARGET,
@@ -277,7 +278,10 @@ class EvaluateCallback(Callback):
                         for metric in self.log_metrics
                     }
                 )
-            pl_module.backbone.load_state_dict(
+                if isinstance(trainer.logger, WandbLogger):
+                    for metric_name, metric_value in metrics_pytorch.items():
+                        trainer.logger.experiment.log({f"val_{metric_name}": metric_value})
+            pl_module.denoiser.load_state_dict(
                 self.original_state_dict, strict=True
             )
             pl_module.train()

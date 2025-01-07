@@ -4,6 +4,10 @@ from copy import deepcopy
 from gluonts.transform import MapTransformation
 from gluonts.core.component import validated
 
+import torch
+
+
+
 try:
     from dtaidistance import dtw
 except ImportError:
@@ -29,7 +33,6 @@ class DTWTokenization(MapTransformation):
         reference_series: list,  # list of 1D numpy arrays, your "codebook" or prototypes
         max_ref: int = 5,
         normalize: bool = True,
-        context_length =336,
     ):
         """
         Parameters
@@ -44,7 +47,7 @@ class DTWTokenization(MapTransformation):
         """
         self.reference_series = reference_series[:max_ref]
         self.normalize = normalize
-        self.context_length = context_length
+        #self.context_length = context_length
 
     def map_transform(self, data, is_train: bool):
         data = deepcopy(data)
@@ -77,5 +80,5 @@ class DTWTokenization(MapTransformation):
             dist = dtw.distance(y_norm, ref_norm)
             dist_list.append(dist)
 
-        data["dtw_features"] = np.array(dist_list, dtype=np.float32)
+        data["dtw_features"] = torch.tensor(np.array(dist_list, dtype=np.float32))
         return data

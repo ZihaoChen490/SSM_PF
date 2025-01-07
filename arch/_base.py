@@ -13,7 +13,6 @@ from gluonts.time_feature import time_features_from_frequency_str
 from gluonts.torch.modules.feature import FeatureEmbedder
 from gluonts.torch.modules.scaler import MeanScaler, NOPScaler
 
-from utils import extract
 
 PREDICTION_INPUT_NAMES = [
     "past_target",
@@ -23,6 +22,8 @@ PREDICTION_INPUT_NAMES = [
     "past_time_feat",
     "future_time_feat",
 ]
+
+from utils import extract
 
 
 class TSDiffBase(pl.LightningModule):

@@ -61,6 +61,9 @@ features:??
 ??? Time flourier transform just?
 arch:  SSM
 
+1 random noise term, the vq-vae, 
+
+
 4 Present modules:
 
 
@@ -81,3 +84,29 @@ get multiple views: bubble, wavelet, dynamic encoding, floureir transformation, 
 
 
 Cool, help me achieve the above five different tokenization methods of my time series datasets, and then
+
+
+Consistency model Summary:
+
+
+1  Save the sampling steps. Rather than sample several steps to generate a original image, generate one directly with consistent constraints.
+
+Consistent constraints, boundary conditions of f(\cdot, \epsilon) = 
+use a UNET model.
+
+2  
+
+
+3
+
+
+
+
+
+
+
+
+
+
+
+

@@ -6,8 +6,9 @@ import torch.nn.functional as F
 from gluonts.torch.util import lagged_sequence_values
 
 from predictor import PyTorchPredictorWGrads
-from utils import extract
-from byol import TSDiffBYOL
+from utils.train_utils import extract
+from arch.god_dynamight.LatentConsistentModel import god_dynamight
+
 
 PREDICTION_INPUT_NAMES = [
     "past_target",
@@ -25,7 +26,7 @@ class Guidance(torch.nn.Module):
 
     def __init__(
         self,
-        model: TSDiffBYOL,
+        model: god_dynamight,
         prediction_length: int,
         scale: float = 1.0,
         num_samples: int = 1,
@@ -182,7 +183,7 @@ class Guidance(torch.nn.Module):
 class DDPMGuidance(Guidance):
     def __init__(
         self,
-        model: TSDiffBYOL,
+        model: god_dynamight,
         prediction_length: int,
         scale: float = 1,
         num_samples: int = 1,
@@ -239,7 +240,7 @@ class DDIMGuidance(Guidance):
 
     def __init__(
         self,
-        model: TSDiffBYOL,
+        model: god_dynamight,
         prediction_length: int,
         eta: float = 0.0,
         skip_factor: int = 1,

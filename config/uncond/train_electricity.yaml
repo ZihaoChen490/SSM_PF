@@ -24,11 +24,9 @@ use_validation_set: True
 eval_every: 50
 device: cuda:0
 setup: forecasting
-
+do_pretrain: true
 missing_data_configs: None
-
 encoder:
-    input_size: 11                  # Number of input features per time step
     context_length: 360            # Length of the past context
     prediction_length: 30          # Length of the prediction horizon
     latent_dim: 64                 # Latent embedding dimension
@@ -42,7 +40,6 @@ encoder:
 
 denoiser:
     context_length: 360
-    input_size: 11 # Number of input features per time step
     depth: 6
     heads: 4
     mlp_dim: 320
