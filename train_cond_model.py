@@ -22,7 +22,7 @@ from gluonts.dataset.field_names import FieldName
 from arch.StateSpaceModel import BackboneModel
 from arch.god_dynamight.LatentConsistentModel import god_dynamight,PREDICTION_INPUT_NAMES
 
-from utils.utils import get_lags_for_freq, create_splitter, create_transforms, filter_metrics, MaskInput, ConcatDataset
+from utils.train_utils import get_lags_for_freq, create_splitter, create_transforms, filter_metrics, MaskInput, ConcatDataset
 from arch.tsdiff_cond import TSDiffCond
 import hydra
 import diff_configs

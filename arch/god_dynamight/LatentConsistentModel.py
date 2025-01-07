@@ -205,25 +205,24 @@ class god_dynamight(pl.LightningModule):
         logs["epochs"] = list(range(self.current_epoch))
         return pd.DataFrame.from_dict(logs)
 
-    def q_sample(self, x_start, t, noise=None):
+    def q_sample(self, z_start, t, noise=None):
         device = next(self.encoder.parameters()).device
         if noise is None:
-            noise = torch.randn_like(x_start, device=device)
+            noise = torch.randn_like(z_start, device=device)
         sqrt_alphas_cumprod_t = extract(
-            self.sqrt_alphas_cumprod, t, x_start.shape
+            self.sqrt_alphas_cumprod, t, z_start.shape
         )
         sqrt_one_minus_alphas_cumprod_t = extract(
-            self.sqrt_one_minus_alphas_cumprod, t, x_start.shape
+            self.sqrt_one_minus_alphas_cumprod, t, z_start.shape
         )
 
         return (
-            sqrt_alphas_cumprod_t * x_start
+            sqrt_alphas_cumprod_t * z_start
             + sqrt_one_minus_alphas_cumprod_t * noise
         )
 
     def p_losses(
         self,
-        z_start,
         x,
         t,
         features=None,
@@ -232,17 +231,21 @@ class god_dynamight(pl.LightningModule):
         reduction="mean",
     ):
         device = next(self.denoiser.parameters()).device
+        z_start = self.encoder(x, t, features)
+        
         if noise is None:
             noise = torch.randn_like(z_start, device=device)
 
-        x_noisy = self.q_sample(x_start=z_start, t=t, noise=noise)
-        predicted_noise = self.denoiser(x_noisy, t, features)
+        
+        z_noisy = self.q_sample(z_start=z_start, t=t, noise=noise)
+        
+        predicted_noise = self.denoiser(z_noisy, t, features)
 
         sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z_start.shape)
         betas_t =  extract(self.betas, t, z_start.shape)
         sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
         #raise NotImplementedError()
-        z_denoised = sqrt_recip_alphas_t * (x_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
         x_recon = self.decoder(z_denoised,  features)
         if loss_type == "l1":
             loss = F.l1_loss(noise, predicted_noise, reduction=reduction) + F.mse_loss(x_recon, x, reduction=reduction)
@@ -253,55 +256,57 @@ class god_dynamight(pl.LightningModule):
         else:
             raise NotImplementedError()
 
-        return loss, x_noisy, predicted_noise
+        return loss, x_recon, predicted_noise
 
     @torch.no_grad()
-    def p_sample(self, x, t, t_index, features=None):
-        betas_t = extract(self.betas, t, x.shape)
+    def p_sample(self, z, t, t_index, features=None):
+        
+        betas_t = extract(self.betas, t, z.shape)
         sqrt_one_minus_alphas_cumprod_t = extract(
-            self.sqrt_one_minus_alphas_cumprod, t, x.shape
+            self.sqrt_one_minus_alphas_cumprod, t, z.shape
         )
-        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, x.shape)
-        latent_embeddings = self.encoder(x, t, features)
-        predicted_noise = self.denoiser(latent_embeddings, t, features)
+        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z.shape)
+        #z_embed = self.encoder(x, t, features)
+        
+        predicted_noise = self.denoiser(z, t, features)
         
         model_mean = sqrt_recip_alphas_t * (
-            x - betas_t * predicted_noise / sqrt_one_minus_alphas_cumprod_t
+            z - betas_t * predicted_noise / sqrt_one_minus_alphas_cumprod_t
         )
 
         if t_index == 0:
-            return self.decoder(model_mean, features)
+            return model_mean #self.decoder(model_mean, features)
         else:
-            posterior_variance_t = extract(self.posterior_variance, t, x.shape)
-            noise = torch.randn_like(x)
-            return self.decoder(model_mean + torch.sqrt(posterior_variance_t) * noise, features)
+            posterior_variance_t = extract(self.posterior_variance, t, z.shape)
+            noise = torch.randn_like(z)
+            return model_mean+torch.sqrt(posterior_variance_t) * noise #self.decoder(model_mean + torch.sqrt(posterior_variance_t) * noise, features)
 
     @torch.no_grad()
-    def p_sample_ddim(self, x, t, features=None, noise=None):
+    def p_sample_ddim(self, z, t, features=None, noise=None):
         if noise is None:
-            noise = self.denoiser(x, t, features)
+            noise = self.denoiser(z, t, features)
         sqrt_alphas_cumprod_prev_t = extract(
-            self.alphas_cumprod_prev, t, x.shape
+            self.alphas_cumprod_prev, t, z.shape
         ).sqrt()
         sqrt_one_minus_alphas_cumprod_prev_t = extract(
-            1 - self.alphas_cumprod_prev, t, x.shape
+            1 - self.alphas_cumprod_prev, t, z.shape
         ).sqrt()
         sqrt_one_minus_alphas_cumprod_t = extract(
-            self.sqrt_one_minus_alphas_cumprod, t, x.shape
+            self.sqrt_one_minus_alphas_cumprod, t, z.shape
         )
-        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, x.shape)
-        x0pointer = (
+        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, z.shape)
+        z0pointer = (
             sqrt_alphas_cumprod_prev_t
-            * (x - sqrt_one_minus_alphas_cumprod_t * noise)
+            * (z - sqrt_one_minus_alphas_cumprod_t * noise)
             / sqrt_alphas_cumprod_t
         )
-        xtpointer = sqrt_one_minus_alphas_cumprod_prev_t * noise
-        return x0pointer + xtpointer
+        ztpointer = sqrt_one_minus_alphas_cumprod_prev_t * noise
+        return z0pointer + ztpointer
 
     @torch.no_grad()
     def p_sample_genddim(
         self,
-        x: torch.Tensor,
+        z: torch.Tensor,
         t: torch.Tensor,
         t_index: int,
         t_prev: Optional[torch.Tensor] = None,
@@ -322,26 +327,26 @@ class god_dynamight(pl.LightningModule):
             torch.Tensor: _description_
         """
         if noise is None:
-            noise = self.denoiser(x, t, features)
+            noise = self.denoiser(z, t, features)
         if t_prev is None:
             t_prev = t - 1
 
-        alphas_cumprod_t = extract(self.alphas_cumprod, t, x.shape)
+        alphas_cumprod_t = extract(self.alphas_cumprod, t, z.shape)
         alphas_cumprod_prev_t = (
-            extract(self.alphas_cumprod, t_prev, x.shape)
+            extract(self.alphas_cumprod, t_prev, z.shape)
             if t_index > 0
             else torch.ones_like(alphas_cumprod_t)
         )
         sqrt_alphas_cumprod_prev_t = alphas_cumprod_prev_t.sqrt()
 
         sqrt_one_minus_alphas_cumprod_t = extract(
-            self.sqrt_one_minus_alphas_cumprod, t, x.shape
+            self.sqrt_one_minus_alphas_cumprod, t, z.shape
         )
-        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, x.shape)
+        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, z.shape)
 
-        x0pointer = (
+        z0pointer = (
             sqrt_alphas_cumprod_prev_t
-            * (x - sqrt_one_minus_alphas_cumprod_t * noise)
+            * (z - sqrt_one_minus_alphas_cumprod_t * noise)
             / sqrt_alphas_cumprod_t
         )
         c1 = (
@@ -353,7 +358,7 @@ class god_dynamight(pl.LightningModule):
             ).sqrt()
         )
         c2 = ((1 - alphas_cumprod_prev_t) - c1**2).sqrt()
-        return x0pointer + c1 * torch.randn_like(x) + c2 * noise
+        return z0pointer + c1 * torch.randn_like(z) + c2 * noise
 
     @torch.no_grad()
     def sample(self, noise, features=None):
@@ -363,25 +368,28 @@ class god_dynamight(pl.LightningModule):
         seqs = [seq.cpu()]
 
         for i in reversed(range(0, self.timesteps)):
+            
             seq = self.p_sample(
                 seq,
                 torch.full((batch_size,), i, device=device, dtype=torch.long),
                 i,
                 features,
             )
+           
+            seq = self.decoder(seq, features)
             seqs.append(seq.cpu().numpy())
 
         return np.stack(seqs, axis=0)
 
-    def fast_denoise(self, xt, t, features=None, noise=None):
+    def fast_denoise(self, zt, t, features=None, noise=None):
         if noise is None:
-            noise = self.denoiser(xt, t, features)
+            noise = self.denoiser(zt, t, features)
         sqrt_one_minus_alphas_cumprod_t = extract(
-            self.sqrt_one_minus_alphas_cumprod, t, xt.shape
+            self.sqrt_one_minus_alphas_cumprod, t, zt.shape
         )
-        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, xt.shape)
+        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, zt.shape)
         return (
-            xt - sqrt_one_minus_alphas_cumprod_t * noise
+            zt - sqrt_one_minus_alphas_cumprod_t * noise
         ) / sqrt_alphas_cumprod_t
 
     def forward(self, x, mask):
@@ -397,7 +405,7 @@ class god_dynamight(pl.LightningModule):
             # 2) Encode
             latent = self.encoder(x, t, features=features)
             # 3) Decode
-            recon = self.decoder(latent)  # or pass needed arguments
+            recon = self.decoder(latent,features)  # or pass needed arguments
             # 4) Reconstruction loss
             loss = F.mse_loss(recon, x)
             self.log("pretrain_loss", loss)
@@ -411,8 +419,8 @@ class god_dynamight(pl.LightningModule):
             t = torch.randint(
                 0, self.timesteps, (x.shape[0],), device=device
             ).long()
-            latent_embeddings = self.encoder(x, t, features)
-            elbo_loss, xt, noise = self.p_losses(latent_embeddings, x, t, features, loss_type="l2")
+            
+            elbo_loss, xt, noise = self.p_losses(x, t, features, loss_type="l2")
             return {
                 "loss": elbo_loss,
                 "elbo_loss": elbo_loss,
@@ -434,8 +442,7 @@ class god_dynamight(pl.LightningModule):
         t = torch.randint(
             0, self.timesteps, (x.shape[0],), device=device
         ).long()
-        latent_embeddings = self.encoder(x, t, features)
-        elbo_loss, xt, noise = self.p_losses(latent_embeddings, x, t, features, loss_type="l2")
+        elbo_loss, xt, noise = self.p_losses( x, t, features, loss_type="l2")
         return {
             "loss": elbo_loss,
             "elbo_loss": elbo_loss,
@@ -512,7 +519,7 @@ class god_dynamight(pl.LightningModule):
         for i in reversed(range(0, self.timesteps)):
             t = torch.full((num_samples,), i, device=device, dtype=torch.long)
             samples = self.p_sample(samples, t, i, features=None)
-
+            samples = self.decoder(samples)
         samples = samples.cpu().numpy()
 
         if return_lags:
