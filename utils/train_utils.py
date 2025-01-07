@@ -68,7 +68,7 @@ from tokenization.Flourier import FourierTransform
 from tokenization.concat_tokens import ConcatMultiRepresentations
 from tokenization.DTW import DTWTokenization
 from tokenization.Wavelet import WaveletTransform
-
+import numpy as np
 
 sns.set(
     style="white",
@@ -138,7 +138,7 @@ def get_lags_for_freq(freq_str: str):
         raise NotImplementedError(
             "Lags for freq multiple > 1 are not implemented yet."
         )
-    if offset.name == "h":
+    if offset.name == "h" or offset.name == "H":
         lags_seq = [24 * i for i in [1, 2, 3, 4, 5, 6, 7, 14, 21, 28]]
     elif offset.name == "D" or offset.name == "B":
         # TODO: Fix lags for B

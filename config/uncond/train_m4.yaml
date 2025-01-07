@@ -14,7 +14,7 @@ max_epochs: 1000
 num_batches_per_epoch: 128
 batch_size: 64
 do_pretrain: true
-
+pretrain_epochs: 100
 num_samples: 16
 sampler: ddpm
 sampler_params:

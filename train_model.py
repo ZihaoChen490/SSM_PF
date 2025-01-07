@@ -277,7 +277,7 @@ def run_training(cfg: DictConfig):
         ]
         pretrain_trainer = pl.Trainer(
             default_root_dir=str(save_dir),
-            max_epochs=cfg.get("pretrain_epochs", 100),
+            max_epochs=cfg.get("pretrain_epochs", 25),
             callbacks=pretrain_callbacks,
             num_sanity_val_steps=cfg.num_sanity_val_steps,
             fast_dev_run=cfg.fast_dev_run,        

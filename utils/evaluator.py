@@ -261,9 +261,10 @@ def evaluate_autoencoder(model, data_loader, save_dir="./reconstructions", wandb
                     reconstructed = recon[i].cpu().numpy()
                     
                     plt.figure(figsize=(10, 4))
-                    for channel in range(min(channels_to_plot, original.shape[0])):
-                        plt.plot(original[channel], label=f"Original Channel {channel+1}")
-                        plt.plot(reconstructed[channel], linestyle='--', label=f"Reconstructed Channel {channel+1}")
+                    for channel in range(min(channels_to_plot, original.shape[1])):
+                        plt.plot(original[:, channel], label=f"Original Channel {channel+1}")
+                        plt.plot(reconstructed[:, channel], linestyle='--', label=f"Reconstructed Channel {channel+1}")
+
                     plt.legend()
                     plt.title(f"Reconstruction Example {examples_saved + 1}")
                     plt.xlabel("Time Steps")
