@@ -27,9 +27,6 @@ class TimeSeriesTransformer(nn.Module):
             time_features_from_frequency_str(freq) if freq is not None else []
         )
 
-        self.num_feat_dynamic_real = (
-            1 + num_feat_dynamic_real + len(self.time_features)
-        )
         self.num_feat_static_cat = max(num_feat_static_cat, 1)
         self.num_feat_static_real = max(num_feat_static_real, 1)
         self.context_length = context_length
@@ -37,7 +34,7 @@ class TimeSeriesTransformer(nn.Module):
         self.num_time_features=(
                 self.num_feat_static_real
                 + self.num_feat_static_cat
-                + self.num_feat_dynamic_real
+                + num_feat_dynamic_real
                 + 1  # log_scale
             )
         # Positional embedding for time features
@@ -66,29 +63,31 @@ class TimeSeriesTransformer(nn.Module):
     ):
         batch_size, sequence_length = past_values.shape[:2]
 
-        # # Handle time features
-        # if past_time_features is not None:
-        #     # Ensure correct shape for time features
-        #     if past_time_features.ndim == 2:  # Flattened shape
-        #         num_time_features = self.num_time_features
-        #         past_time_features = past_time_features.view(batch_size, sequence_length, num_time_features)
-        #     #print('past_time_features', past_time_features.shape)
-        #     #print('past_values', past_values.shape)
-        #     #print('num_time_features', self.num_time_features)
-        #     past_values = self.past_values_embedding(past_values)  # Map to latent space
-        #     time_features = self.time_embedding(past_time_features)  # Embed time features
-        #     #print('time_features', time_features.shape)
-        #     x = past_values+ time_features  # Combine past values with time features
-        # else:
-        #     x = past_values  # Use only past values if no time features are provided
+        # Handle time features
+        if past_time_features is not None:
+            # Ensure correct shape for time features
+            if past_time_features.ndim == 2:  # Flattened shape
+                num_time_features = self.num_time_features
+                past_time_features = past_time_features.view(batch_size, sequence_length, num_time_features)
+            # print('past_time_features', past_time_features.shape)
+            # print('past_values', past_values.shape)
+            # print('num_time_features', self.num_time_features)
+            past_values = self.past_values_embedding(past_values)  # Map to latent space
+            # print('past_values 2', past_values.shape)
 
-
-        x = self.past_values_embedding(past_values)  # Map to latent space
-
+            time_features = self.time_embedding(past_time_features)  # Embed time features
+            # print('time_features', time_features.shape)
+            x = past_values+ time_features  # Combine past values with time features
+            
+        else:
+            x = past_values  # Use only past values if no time features are provided
+            x = self.past_values_embedding(past_values)  # Map to latent space
+        # print('x', x.shape)
         # Process with Transformer
         x = self.transformer(x)
 
         # Apply final projection
-        predictions = self.projection(x[:, -(self.prediction_length + self.context_length) :, :])  # Only project prediction window
+        #predictions = self.projection(x[:, -(self.prediction_length + self.context_length) :, :])  # Only project prediction window
+        predictions = self.projection(x)  # Only project prediction window
 
         return predictions

@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-from .observation_guidance import DDIMGuidance, DDPMGuidance
+from .observation_guidance import DDIMGuidance, DDPMGuidance, latentDDPMGuidance
 #from .consistency_guidance import ConsistencyGuidance
 from .refiner import MostLikelyRefiner, MCMCRefiner
 

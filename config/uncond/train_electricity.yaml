@@ -15,10 +15,11 @@ num_batches_per_epoch: 128
 batch_size: 64
 # Used only in callback,
 # the final evaluation uses 100 samples
-num_samples: 16
+num_samples: 50
+pretrain_epochs: 100
 sampler: ddpm
 sampler_params:
-  guidance: quantile
+  guidance: MSE
   scale: 4
 use_validation_set: True
 eval_every: 50

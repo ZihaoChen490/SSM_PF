@@ -147,9 +147,7 @@ class TSDiffCond(god_dynamight):
             noise = (1 - loss_mask) * x + noise * loss_mask
 
         num_eval = loss_mask.sum()
-        latent_embedings = self.encoder(x, t, features)
         sq_err, _, _ = self.p_losses(
-            latent_embedings,
             x,
             t,
             features,

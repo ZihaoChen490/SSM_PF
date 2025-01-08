@@ -13,28 +13,29 @@ import hydra
 from utils import (
     create_transforms,
     create_splitter,
-    get_next_file_num,
     add_config_to_argparser,
     filter_metrics,
     MaskInput,
 )
-from arch.tsdiff import TSDiff
+from utils.train_utils import get_next_file_num
+
+from arch.god_dynamight import god_dynamight
 from datasets import get_gts_dataset
 from sampler import (
     DDPMGuidance,
     DDIMGuidance,
+    latentDDPMGuidance,
 )
-import configs as diffusion_configs
+import  diff_configs
 from omegaconf import DictConfig, OmegaConf
 
-
-guidance_map = {"ddpm": DDPMGuidance, "ddim": DDIMGuidance}
+guidance_map = {"ddpm": latentDDPMGuidance, "ddim": DDIMGuidance}
 
 
 def load_model(config):
-    model = TSDiff(
+    model = god_dynamight(
         **getattr(
-            diffusion_configs,
+            diff_configs,
             config.get("diffusion_config", "diffusion_small_config"),
         ),
         freq=config["freq"],

@@ -224,9 +224,12 @@ class latentGuidance(torch.nn.Module):
 
     def energy_func(self, y, t, observation, observation_mask, features):
         if self.guidance == "MSE":
+            #print('y:', y.shape)
             z = self.model.encoder(y, t, features)
             z_denoised = self.model.fast_denoise(z, t, features)
-            y_reconstructed = self.model.decoder(z_denoised, features)
+            #print('z:', z.shape)
+            y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
+
             F.mse_loss(
                 y_reconstructed,
                 observation,
@@ -236,7 +239,7 @@ class latentGuidance(torch.nn.Module):
         elif self.guidance == "quantile":
             z = self.model.encoder(y, t, features)
             z_denoised = self.model.fast_denoise(z, t, features)
-            y_reconstructed = self.model.decoder(z_denoised, features)
+            y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
             return self.quantile_loss(
                 y_reconstructed,
                 observation,
@@ -346,6 +349,23 @@ class latentGuidance(torch.nn.Module):
             device=device,
         )
 
+    def fast_denoise_wrapper(self,z_denoised,t,features):
+        #print('z_denoised:', z_denoised.shape)
+        if z_denoised.shape[0] > 100:
+            batch_size = 2  # Adjust based on memory constraints
+            y_reconstructed = []
+
+            for i in range(0, z_denoised.shape[0], batch_size):
+                z_batch = z_denoised[i:i + batch_size]
+                features_batch = features[i:i + batch_size] if features is not None else None
+                y_reconstructed_batch = self.model.decoder(z_batch, features_batch)
+                y_reconstructed.append(y_reconstructed_batch)
+
+            y_reconstructed = torch.cat(y_reconstructed, dim=0)
+        else:
+            y_reconstructed = self.model.decoder(z_denoised, features) 
+        return y_reconstructed
+
 class latentDDPMGuidance(latentGuidance):
     def __init__(
         self,
@@ -395,6 +415,98 @@ class latentDDPMGuidance(latentGuidance):
 
     def guide(self, observation, observation_mask, features, base_scale):
         return self._reverse_diffusion(
+            observation, observation_mask, features, base_scale
+        )
+class latentDDIMGuidance(latentGuidance):
+    _skip_types = ["uniform", "quadratic"]
+
+    def __init__(
+        self,
+        model: god_dynamight,
+        prediction_length: int,
+        eta: float = 0.0,
+        skip_factor: int = 1,
+        skip_type: str = "uniform",
+        scale: float = 1,
+        num_samples: int = 1,
+        guidance: str = "quantile",
+        missing_scenario: str = "none",
+        missing_values: int = 0,
+    ):
+        super().__init__(
+            model,
+            prediction_length,
+            scale,
+            num_samples,
+            guidance,
+            missing_scenario,
+            missing_values,
+        )
+        assert skip_type in self._skip_types
+        self.eta = eta
+        self.skip_factor = skip_factor
+        self.skip_type = skip_type
+
+    def scale_func(self, y, t, base_scale):
+        return (
+            extract(self.model.sqrt_one_minus_alphas_cumprod, t, y.shape)
+            * base_scale
+        )
+
+    def _get_timesteps(self):
+        if self.skip_type == "uniform":
+            timesteps = range(0, self.model.timesteps, self.skip_factor)
+        elif self.skip_type == "quadratic":
+            n_test_timesteps = int(self.model.timesteps / self.skip_factor)
+            c = 1 - self.skip_factor / self.model.timesteps
+            timesteps = np.square(
+                np.linspace(
+                    0, np.sqrt(self.model.timesteps * c), n_test_timesteps
+                )
+            )
+            timesteps = timesteps.astype(np.int64).tolist()
+        timesteps = sorted(set(timesteps))
+        return timesteps
+
+    @torch.no_grad()
+    def _reverse_ddim(
+        self, observation, observation_mask, features, base_scale
+    ):
+        device = observation.device
+        batch_size = observation.shape[0]
+        timesteps = self._get_timesteps()
+        timesteps_prev = [-1] + timesteps[:-1]
+
+        seq = torch.randn_like(observation)
+
+        for i, j in zip(reversed(timesteps), reversed(timesteps_prev)):
+            t = torch.full((batch_size,), i, device=device, dtype=torch.long)
+            t_prev = torch.full(
+                (batch_size,), j, device=device, dtype=torch.long
+            )
+            noise = self.model.denoiser(seq, t, features)
+            scale = self.scale_func(seq, t, base_scale=base_scale)
+            noise = noise - scale * self.score_func(
+                seq,
+                t,
+                observation=observation,
+                observation_mask=observation_mask,
+                features=features,
+            )
+            seq = self.model.p_sample_genddim(
+                seq,
+                t,
+                t_index=i,
+                t_prev=t_prev,
+                eta=self.eta,
+                features=features,
+                noise=noise,
+            )
+            seq = self.model.decoder(seq, features)
+        return seq
+
+    def guide(self, observation, observation_mask, features, base_scale):
+        return self._reverse_ddim(
             observation, observation_mask, features, base_scale
         )
 

@@ -26,7 +26,7 @@ from gluonts.torch.modules.feature import FeatureEmbedder
 from gluonts.torch.modules.scaler import MeanScaler, NOPScaler
 
 from .TimeSeriesTransformer import TimeSeriesTransformer
-from arch.StateSpaceModel import BackboneModel
+from arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder
 
 
 def update_ema(target_state_dict, source_state_dict, rate=0.99):
@@ -72,6 +72,9 @@ class god_dynamight(pl.LightningModule):
     ):
         super().__init__()
         self.pretrain_mode=pretrain_mode
+        self.regularization = 'kl'
+        self.adv_weight =0.5 
+        self.regularization_weight = 0.2
         self.save_hyperparameters()
         self.timesteps = timesteps
         self.betas = diffusion_scheduler(timesteps)
@@ -153,14 +156,14 @@ class god_dynamight(pl.LightningModule):
             prediction_length=self.prediction_length,  # Length of the prediction horizon
             latent_dim=64,                   # Embedding dimension
             depth=6,                         # Transformer depth
-            heads=4,                         # Number of attention heads
-            mlp_dim=320,                     # MLP hidden dimension
-            freq=None,
-            dropout=0.0,                     # Dropout rate
-            emb_dropout=0.0,                 # Embedding dropout
-            num_feat_dynamic_real=0,
-            num_feat_static_cat=0,
-            num_feat_static_real=0,
+            heads=8,                         # Number of attention heads
+            mlp_dim=128,                     # MLP hidden dimension
+            freq=freq,
+            dropout=0.2,                     # Dropout rate
+            emb_dropout=0.2,                 # Embedding dropout
+            num_feat_dynamic_real=self.num_feat_dynamic_real,
+            num_feat_static_cat=self.num_feat_static_cat,
+            num_feat_static_real=self.num_feat_static_real,
         )
 
         self.denoiser = BackboneModel(
@@ -173,6 +176,16 @@ class god_dynamight(pl.LightningModule):
             ),
             init_skip=init_skip,
         )
+        self.discriminator = DynamightDisciminator(
+            **backbone_parameters,
+            num_features=(
+                self.num_feat_static_real
+                + self.num_feat_static_cat
+                + self.num_feat_dynamic_real
+                + 1  # log_scale
+            ),
+            init_skip=init_skip,
+            )
         self.ema_rate = []  # [0.9999]
         self.ema_state_dicts = [
             copy.deepcopy(self.denoiser.state_dict())
@@ -181,16 +194,33 @@ class god_dynamight(pl.LightningModule):
 
 
     def configure_optimizers(self):
-        optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
-        scheduler = ReduceLROnPlateau(
-            optimizer, mode="min", factor=0.5, patience=int(1e12)
-        )
         if self.pretrain_mode:
             monitor = "pretrain_loss"
+            optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
+            scheduler = ReduceLROnPlateau( optimizer, mode="min", factor=0.5, patience=int(1e12)  )
+            return [optimizer], {"scheduler": scheduler, "monitor": monitor}
         else:
+            optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
+            scheduler = ReduceLROnPlateau( optimizer, mode="min", factor=0.5, patience=int(1e12)  )
             monitor = "train_loss"
-        return [optimizer], {"scheduler": scheduler, "monitor": monitor}
-
+            return [optimizer], {"scheduler": scheduler, "monitor": monitor}
+    # def configure_optimizers(self):
+    #     if self.pretrain_mode:
+    #         # Schedulers
+    #         #optimizer_G = torch.optim.Adam(self.encoder.parameters(), lr=1e-3)
+    #         optimizer_D = torch.optim.Adam(self.discriminator.parameters(), lr=1e-4)
+    #         #scheduler_G = ReduceLROnPlateau( optimizer_G, mode="min", factor=0.5, patience=10, verbose=True)
+    #         scheduler_D = ReduceLROnPlateau( optimizer_D, mode="min", factor=0.5, patience=10, verbose=True)
+    #         #return [optimizer_G, optimizer_D],  {'scheduler': scheduler_G, 'monitor': 'pretrain_loss', 'scheduler': scheduler_D, 'monitor': 'pretrain_loss'}  
+    #         return [optimizer_D],  {'scheduler': scheduler_D, 'monitor': 'pretrain_loss'}  
+    #     else:
+    #         # Optimizer for Denoiser
+    #         optimizer = torch.optim.Adam(self.denoiser.parameters(),
+    #             lr=self.lr_G,  # Reuse lr_G or define a separate lr if needed
+    #             betas=(0.5, 0.999) )
+    #         scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=10, verbose=True  )
+    #         return [optimizer], {'scheduler': scheduler,
+    #             'monitor': 'train_loss'  }
     def log(self, name, value, **kwargs):
         super().log(name, value, **kwargs)
         if isinstance(value, torch.Tensor):
@@ -246,17 +276,16 @@ class god_dynamight(pl.LightningModule):
         sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
         #raise NotImplementedError()
         z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
-        x_recon = self.decoder(z_denoised,  features)
         if loss_type == "l1":
-            loss = F.l1_loss(noise, predicted_noise, reduction=reduction) + F.mse_loss(x_recon, x, reduction=reduction)
+            loss = F.l1_loss(noise, predicted_noise, reduction=reduction) 
         elif loss_type == "l2":
-            loss = F.mse_loss(noise, predicted_noise, reduction=reduction) + F.mse_loss(x_recon, x, reduction=reduction)
+            loss = F.mse_loss(noise, predicted_noise, reduction=reduction)
         elif loss_type == "huber":
-            loss = F.smooth_l1_loss(noise, predicted_noise, reduction=reduction) + F.mse_loss(x_recon, x, reduction=reduction)
+            loss = F.smooth_l1_loss(noise, predicted_noise, reduction=reduction) 
         else:
             raise NotImplementedError()
 
-        return loss, x_recon, predicted_noise
+        return loss, z_denoised, predicted_noise
 
     @torch.no_grad()
     def p_sample(self, z, t, t_index, features=None):
@@ -375,7 +404,7 @@ class god_dynamight(pl.LightningModule):
                 i,
                 features,
             )
-           
+            print('seq', seq.shape)
             seq = self.decoder(seq, features)
             seqs.append(seq.cpu().numpy())
 
@@ -400,16 +429,9 @@ class god_dynamight(pl.LightningModule):
         device = next(self.encoder.parameters()).device
         if self.pretrain_mode:
             # 1) Extract x from data
-            x, _, features = self._extract_features(data)
-            t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
-            # 2) Encode
-            latent = self.encoder(x, t, features=features)
-            # 3) Decode
-            recon = self.decoder(latent,features)  # or pass needed arguments
-            # 4) Reconstruction loss
-            loss = F.mse_loss(recon, x)
-            self.log("pretrain_loss", loss)
-            return loss
+            pretrain_loss = self.autoencoder_training_step(data,idx)
+            self.log("pretrain_loss", pretrain_loss)
+            return pretrain_loss
         else:
             if isinstance(data, dict):
                 x, _, features = self._extract_features(data)
@@ -425,6 +447,46 @@ class god_dynamight(pl.LightningModule):
                 "loss": elbo_loss,
                 "elbo_loss": elbo_loss,
             }
+
+    def autoencoder_training_step(self, batch, batch_idx):
+        device = next(self.encoder.parameters()).device
+        x, _, features = self._extract_features(batch)
+        t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
+        # Encode
+        z = self.encoder(x, t=t, features=features)
+        
+        # Decode
+        x_recon = self.decoder(z, features)
+        #print('x_recon', x_recon.shape, 'x', x.shape)
+        # Reconstruction Loss
+        recon_loss = F.mse_loss(x_recon, x, reduction='mean')
+        
+        # Adversarial Loss (Assuming you have a discriminator `self.discriminator`)
+        D_real = self.discriminator(x, t)
+        D_fake = self.discriminator(x_recon.detach(), t)
+        adv_loss = -torch.mean(torch.log(D_real) + torch.log(1. - D_fake))
+        # print('adv_loss', adv_loss)
+        # print('recon_loss', recon_loss)
+        # # # Regularization Loss
+        # if self.regularization == 'kl':
+        #     mu, log_var = self.encoder.get_mu_logvar(x,t,features)  # Define method to get mu, log_var
+        #     kl_loss = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp())
+        # elif self.regularization == 'vq':
+        #     # Implement Vector Quantization loss if using VQ
+        #     vq_loss = 0.0  # Your VQ loss implementation
+        # else:
+        #     kl_loss = 0.0
+        
+        # Total Autoencoder Loss
+        total_loss = recon_loss + self.adv_weight * adv_loss #+ self.regularization_weight * kl_loss
+        
+        # Log losses
+        self.log("autoencoder_recon_loss", recon_loss)
+        self.log("autoencoder_adv_loss", adv_loss)
+        # if self.regularization == 'kl':
+        #     self.log("autoencoder_kl_loss", kl_loss)
+        
+        return total_loss
 
     def training_epoch_end(self, outputs):
         if not self.pretrain_mode:            
@@ -530,5 +592,6 @@ class god_dynamight(pl.LightningModule):
     def on_train_batch_end(self, outputs, batch, batch_idx):
         for rate, state_dict in zip(self.ema_rate, self.ema_state_dicts):
             update_ema(state_dict, self.denoiser.state_dict(), rate=rate)
+
 
 

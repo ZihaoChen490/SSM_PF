@@ -15,10 +15,10 @@ num_batches_per_epoch: 128
 batch_size: 64
 do_pretrain: true
 pretrain_epochs: 100
-num_samples: 16
+num_samples: 50
 sampler: ddpm
 sampler_params:
-  guidance: quantile
+  guidance: MSE
   scale: 2
 use_validation_set: True
 eval_every: 40
