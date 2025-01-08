@@ -252,12 +252,13 @@ def run_training(cfg: DictConfig):
             save_dir = str(save_dir)
         )
         print(f"Wandb ID: {wandb_logger.version}")
-    pretrain_ckpt_path = save_dir / "pretrain.ckpt"    
+    pretrain_epochs = cfg.get("pretrain_epochs", 25)
+    pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(pretrain_epochs)-1)}.ckpt"    
         # 2) If user wants pretrain stage0
     if cfg.get("do_pretrain", False):
+        print('pretrain_ckpt_path',pretrain_ckpt_path)
         if pretrain_ckpt_path.exists():
             model = model.load_from_checkpoint(pretrain_ckpt_path)
-            model.pretrain_mode = False
             print("Hey, we just loaded the pretrained stage.")
         else:
             # Enable pretrain mode
@@ -274,14 +275,17 @@ def run_training(cfg: DictConfig):
             # Pretrain trainer
             pretrain_callbacks = [
                 ModelCheckpoint(
+                    dirpath= save_dir,
                     monitor="pretrain_loss",
                     mode="min",
-                    filename="pretrain",
-                    save_top_k=0,
-                    save_last=True,
+                    filename="pretrain_{epoch}",
+                    save_top_k=-1,               # Save all checkpoints
+                    every_n_epochs=5,           # Save every 100 epochs
+                    save_on_train_epoch_end=True
                 ),
                 RichProgressBar(),
             ]
+
             pretrain_trainer = pl.Trainer(
                 default_root_dir=str(save_dir),
                 max_epochs=cfg.get("pretrain_epochs", 25),

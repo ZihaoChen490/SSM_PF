@@ -302,7 +302,7 @@ class latentGuidance(torch.nn.Module):
         observation, scale_params, features = self.model._extract_features(
             data
         )
-        print('observation:', observation.shape)
+        #print('observation:', observation.shape)
         observation = observation.to(device)
 
         batch_size, length, ch = observation.shape
