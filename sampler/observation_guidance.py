@@ -228,18 +228,20 @@ class latentGuidance(torch.nn.Module):
             z = self.model.encoder(y, t, features)
             z_denoised = self.model.fast_denoise(z, t, features)
             #print('z:', z.shape)
-            y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
-
-            F.mse_loss(
+            #y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
+            y_reconstructed = self.model.decoder(z_denoised, features)
+            print('y_reconstructed:', y_reconstructed.shape)
+            return F.mse_loss(
                 y_reconstructed,
                 observation,
                 reduction="none",
             )[observation_mask == 1].sum()
-            return 
         elif self.guidance == "quantile":
             z = self.model.encoder(y, t, features)
             z_denoised = self.model.fast_denoise(z, t, features)
-            y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
+            y_reconstructed = self.model.decoder(z_denoised, features)
+            print('y_reconstructed:', y_reconstructed.shape)
+            #y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
             return self.quantile_loss(
                 y_reconstructed,
                 observation,
@@ -300,7 +302,7 @@ class latentGuidance(torch.nn.Module):
         observation, scale_params, features = self.model._extract_features(
             data
         )
-
+        print('observation:', observation.shape)
         observation = observation.to(device)
 
         batch_size, length, ch = observation.shape
@@ -396,14 +398,19 @@ class latentDDPMGuidance(latentGuidance):
     ):
         device = observation.device
         batch_size = observation.shape[0]
-
+        print('observation batch_size:', batch_size)
         seq = torch.randn_like(observation)
         for i in reversed(range(0, self.model.timesteps)):
+            
             t = torch.full((batch_size,), i, device=device, dtype=torch.long)
-
+            print('t:', t.shape)
             seq = self.model.p_sample(seq, t, i, features)
+            print('seq:', seq.shape)
             seq = self.model.decoder(seq, features)
+            print('seq 2:', seq.shape)
             scale = self.scale_func(seq, t, base_scale=base_scale)
+            print('scale 3:', scale.shape)
+
             seq = seq + scale * self.score_func(
                 seq,
                 t,

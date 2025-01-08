@@ -103,7 +103,7 @@ def evaluate_guidance(
         print('Now we know the late was because the predictor')
         predictor = sampler.get_predictor(
             test_transform,
-            batch_size=1280 // num_samples,#1280 // num_samples,
+            batch_size=360 // num_samples,#1280 // num_samples,
             device=config["device"],
         )
         forecast_it, ts_it = make_evaluation_predictions(
@@ -117,14 +117,9 @@ def evaluate_guidance(
         #     predictor=predictor,
         #     num_samples=num_samples,
         # )
-        forecasts = []
-        tss = []
-        for idx, (forecast, ts) in enumerate(zip(forecast_it, ts_it)):
-            forecasts.append(forecast)
-            tss.append(ts)
 
-            if idx % 100 == 0:  # Periodic logging to monitor progress
-                print(f"Processed {idx + 1}/{len(transformed_testdata)} entries...")
+        forecasts = list(tqdm(forecast_it, total=len(transformed_testdata)))
+        tss = list(ts_it)
 
         evaluator = light_Evaluator(calculate_owa=False,num_workers=4 )
         print('now we know the late was due to the evaluator')
@@ -394,7 +389,7 @@ def run_training(cfg: DictConfig):
     config_dict = OmegaConf.to_container(cfg, resolve=True)
     
     metrics = (
-        evaluate_guidance(cfg, model, dataset.test,transformation ,save_dir, wandb_logger)
+        evaluate_guidance(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
         if cfg.get("do_final_eval", True)
         else "Final eval not performed"
     )
