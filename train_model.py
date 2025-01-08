@@ -258,7 +258,7 @@ def run_training(cfg: DictConfig):
     if cfg.get("do_pretrain", False):
         print('pretrain_ckpt_path',pretrain_ckpt_path)
         if pretrain_ckpt_path.exists():
-            model = model.load_from_checkpoint(pretrain_ckpt_path)
+            model = model.load_from_checkpoint(pretrain_ckpt_path, map_location=device, strict=True)
             print("Hey, we just loaded the pretrained stage.")
         else:
             # Enable pretrain mode

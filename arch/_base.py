@@ -23,7 +23,7 @@ PREDICTION_INPUT_NAMES = [
     "future_time_feat",
 ]
 
-from utils import extract
+from utils.train_utils import extract
 
 
 class TSDiffBase(pl.LightningModule):

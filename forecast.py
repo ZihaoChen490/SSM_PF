@@ -7,7 +7,8 @@ import numpy as np
 from tokenization.Bubble import BubbleDecompositionTokenization  # Adjust import
 from predictor import PyTorchPredictorWGrads  # Adjust import path
 from gluonts.dataset import Dataset
-from gluonts.evaluation import Evaluator
+#from gluonts.evaluation import Evaluator
+from utils.evaluator import light_Evaluator
 from gluonts.evaluation.backtest import make_evaluation_predictions
 from gluonts.transform import MapTransformation
 from gluonts.dataset.field_names import FieldName
@@ -18,14 +19,14 @@ import hydra
 # Initialize logger
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
-from arch.tsdiff import TSDiff
+from arch.god_dynamight import god_dynamight
 import diff_configs
 from utils import create_transforms, create_splitter, MaskInput
 from datasets import get_gts_dataset
-from sampler import DDPMGuidance, DDIMGuidance # Ensure correct import path
+from sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance # Ensure correct import path
 from sampler.consistency_guidance import ConsistencyGuidance
 guidance_map = {
-    "ddpm": DDPMGuidance,
+    "ddpm": latentDDPMGuidance,
     "ddim": DDIMGuidance,
     "csm": ConsistencyGuidance,  # Add your guidance class here
 }
@@ -44,8 +45,8 @@ def load_model(checkpoint_path: str, config: dict, device: torch.device):
     Returns:
     - model (TSDiff): The loaded model in evaluation mode.
     """
-    model = TSDiff(
-        **getattr(diffusion_configs, config["diffusion_config"]),
+    model = god_dynamight(
+        **getattr(diff_configs, config["diffusion_config"]),
         context_length=config["context_length"],
         prediction_length=config["prediction_length"],
         num_feat_dynamic_real=config.get("num_feat_dynamic_real", 0),
@@ -62,7 +63,7 @@ def load_model(checkpoint_path: str, config: dict, device: torch.device):
     
     # Load state_dict
     checkpoint = torch.load(checkpoint_path, map_location=device)
-    model.load_state_dict(checkpoint)
+    model.load_state_dict(checkpoint, strict=True)
     model.to(device)
     model.eval()
     logger.info("Model loaded successfully.")
@@ -216,7 +217,7 @@ def main(config: DictConfig):
 
     Guidance = guidance_map[config["sampler"]]
     sampler_kwargs = config["sampler_params"]
-    num_samples = 100
+    num_samples = config["num_samples"]
     for missing_data_kwargs in missing_data_kwargs_list:
         logger.info(
                 f"Evaluating scenario '{missing_data_kwargs['missing_scenario']}' "
@@ -289,7 +290,7 @@ def main(config: DictConfig):
         logger.info("Forecast plots saved.")
         
         # Optionally, compute and print evaluation metrics
-        evaluator = Evaluator()
+        evaluator = light_Evaluator()
         metrics, _ = evaluator(tss, forecasts)
         for metric_name, metric_value in metrics.items():
             logger.info(f"{metric_name}: {metric_value}")

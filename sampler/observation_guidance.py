@@ -222,10 +222,10 @@ class latentGuidance(torch.nn.Module):
         loss = torch.max(q * e, (q - 1) * e)
         return loss
 
-    def energy_func(self, y, t, observation, observation_mask, features):
+    def energy_func(self, z, t, observation, observation_mask, features):
         if self.guidance == "MSE":
             #print('y:', y.shape)
-            z = self.model.encoder(y, t, features)
+            #z = self.model.encoder(y, t, features)
             z_denoised = self.model.fast_denoise(z, t, features)
             #print('z:', z.shape)
             #y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
@@ -237,7 +237,7 @@ class latentGuidance(torch.nn.Module):
                 reduction="none",
             )[observation_mask == 1].sum()
         elif self.guidance == "quantile":
-            z = self.model.encoder(y, t, features)
+            #z = self.model.encoder(y, t, features)
             z_denoised = self.model.fast_denoise(z, t, features)
             y_reconstructed = self.model.decoder(z_denoised, features)
             #print('y_reconstructed:', y_reconstructed.shape)
@@ -406,7 +406,7 @@ class latentDDPMGuidance(latentGuidance):
             #print('t:', t.shape)
             seq = self.model.p_sample(seq, t, i, features)
             #print('seq:', seq.shape)
-            seq = self.model.decoder(seq, features)
+            #seq = self.model.decoder(seq, features)
             #print('seq 2:', seq.shape)
             scale = self.scale_func(seq, t, base_scale=base_scale)
             #print('scale 3:', scale.shape)
@@ -418,6 +418,8 @@ class latentDDPMGuidance(latentGuidance):
                 observation_mask=observation_mask,
                 features=features,
             )
+        seq = self.model.decoder(seq, features)
+
         return seq
 
     def guide(self, observation, observation_mask, features, base_scale):

@@ -2,13 +2,12 @@
 
 import torch
 import torch.nn.functional as F
-from arch.tsdiff import TSDiff
-from sampler.observation_guidance import Guidance
-
-class ConsistencyGuidance(Guidance):
+from sampler.observation_guidance import latentGuidance
+from arch.god_dynamight import god_dynamight
+class ConsistencyGuidance(latentGuidance):
     def __init__(
         self,
-        model: TSDiff,
+        model: god_dynamight,
         prediction_length: int,
         scale: float = 1.0,
         num_samples: int = 1,

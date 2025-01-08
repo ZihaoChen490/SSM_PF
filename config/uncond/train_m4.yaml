@@ -18,7 +18,7 @@ pretrain_epochs: 100
 num_samples: 50
 sampler: ddpm
 sampler_params:
-  guidance: MSE
+  guidance: quantile
   scale: 2
 use_validation_set: True
 eval_every: 40

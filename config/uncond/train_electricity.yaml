@@ -19,8 +19,8 @@ num_samples: 50
 pretrain_epochs: 100
 sampler: ddpm
 sampler_params:
-  guidance: MSE
-  scale: 4
+  guidance: quantile
+  scale: 2
 use_validation_set: True
 eval_every: 50
 device: cuda:0
