@@ -352,12 +352,14 @@ def run_training(cfg: DictConfig):
     )
     # raise ValueError("Stop here for debugging")
     checkpoint_callback = ModelCheckpoint(
-        save_top_k=3,
+        dirpath= save_dir,
+        save_top_k=-1,               # Save all checkpoints
+        every_n_epochs=100,           # Save every 100 epochs
         monitor=f"{log_monitor}",
         mode="min",
         filename=filename,
         save_last=True,
-        save_weights_only=True,
+        #save_weights_only=True,
     )
     callbacks.append(checkpoint_callback)
     callbacks.append(RichProgressBar())
@@ -380,7 +382,7 @@ def run_training(cfg: DictConfig):
         devices=[int(cfg["device"].split(":")[-1])],
         enable_progress_bar=True,
         gradient_clip_val=cfg.get("gradient_clip_val", None),
-        log_every_n_steps=20,
+        log_every_n_steps=100,
     )
 
     #ckpt_path = save_dir / filename

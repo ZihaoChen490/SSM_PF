@@ -22,8 +22,9 @@ sampler_params:
 use_validation_set: True
 device: cuda:0
 setup: forecasting
+pretrain_epochs: 100
 missing_data_configs: None
-
+do_pretrain: true
 encoder:
     input_size: 11                  # Number of input features per time step
     context_length: 360            # Length of the past context
