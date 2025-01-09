@@ -226,7 +226,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-class DynamightEncoder(BackboneModel):
+class DynamightEncoder(nn.Module):
     def __init__(
         self,
         input_dim,
@@ -239,92 +239,38 @@ class DynamightEncoder(BackboneModel):
         dropout=0.0,
         init_skip=True,
     ):
-        super().__init__(
-        input_dim,
-        hidden_dim,
-        output_dim,
-        step_emb,
-        num_residual_blocks,
-        num_features,
-        residual_block,
-        dropout,
-        init_skip)
-        if residual_block == "s4":
-            residual_block = S4Block  # Ensure S4Block is defined appropriately
-        else:
-            raise ValueError(f"Unknown residual block {residual_block}")
-
-        # Initial input processing
-        self.input_init = nn.Sequential(
-            nn.Linear(input_dim, hidden_dim),
-            nn.ReLU(),
+        super().__init__()
+        # Same as before, define your backbone, residual blocks, etc.
+        # Just add two separate linear layers for mu and log_var.
+        self.main_backbone = BackboneModel(
+            input_dim, hidden_dim, hidden_dim,  # output_dim 
+            step_emb, num_residual_blocks, num_features,
+            residual_block, dropout, init_skip,
         )
-
-        # Time embedding processing
-        self.time_init = nn.Sequential(
-            nn.Linear(step_emb, hidden_dim),
-            nn.SiLU(),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.SiLU(),
-        )
-
-        # Residual blocks
-        self.residual_blocks = nn.ModuleList([
-            residual_block(hidden_dim, num_features=num_features, dropout=dropout)
-            for _ in range(num_residual_blocks)
-        ])
-
-        # Separate linear layers for mu and log_var
         self.mu_linear = nn.Linear(hidden_dim, output_dim)
-        self.log_var_linear = nn.Linear(hidden_dim, output_dim,)
+        self.log_var_linear = nn.Linear(hidden_dim, output_dim)
 
-        # Initialize skip connection flag
-        self.init_skip = init_skip
+    def forward(self, x, t, features=None):
+        # print("x device:", x.device)
+        # print("t device:", t.device)
+        # print("features device:", features.device if features is not None else None)
+        hidden = self.main_backbone(x, t, features)  # shape [B, L, hidden_dim]
+        #print('hidden:', hidden.shape)
+        # You may need some pooling if hidden has dimension [B, L, C]. E.g. mean across L:
+        #hidden_mean = hidden.mean(dim=1)             # shape [B, hidden_dim]
+        mu = self.mu_linear(hidden)             # shape [B, latent_dim]
+        log_var = self.log_var_linear(hidden)   # shape [B, latent_dim]
+        # print('mu:', mu.shape)
+        # print('log_var:', log_var.shape)
+        # Reparameterization trick
+        std = torch.exp(0.5 * log_var) 
+        eps = torch.randn_like(std, device=std.device)
+        z = mu + eps * std  # sampled latent
 
-        # Position embeddings
-        self.step_embedding = SinusoidalPositionEmbeddings(step_emb)  # Ensure this class is defined
-
-    def forward(self, input, t, features=None):
-        x = self.input_init(input)  # B, L ,C
-        t = self.time_init(self.step_embedding(t))
-        x = x.transpose(-1, -2)
-        if features is not None:
-            features = features.transpose(-1, -2)
-        skips = []
-        for layer in self.residual_blocks:
-            x, skip = layer(x, t, features)
-            skips.append(skip)
-
-        skip = torch.stack(skips).sum(0)
-        skip = skip.transpose(-1, -2)
-        out = self.out_linear(skip)
-        if self.init_skip:
-            out = out + input
-        return out
-
-    def get_mu_logvar(self, x, t, features=None):
-        """
-        Extracts mu and log_var from the encoder.
-
-        Args:
-            x (torch.Tensor): Input tensor of shape (B, L, C)
-            t (torch.Tensor): Timestep tensor of shape (B,)
-            features (torch.Tensor, optional): Additional features
-
-        Returns:
-            tuple: (mu, log_var) each of shape (B, latent_dim)
-        """
-      # Compute mu and log_var
-        
-        out= self.forward(x, t, features)
-        mu = self.mu_linear(out)      # Shape: (B, latent_dim)
-        log_var = self.log_var_linear(out)  # Shape: (B, latent_dim)
-
-        if self.init_skip:
-            # Assuming input has shape (B, L, C), adjust if necessary
-            input_mean = input.mean(dim=1)  # Shape: (B, C)
-            if input_mean.size(1) != mu.size(1):
-                raise ValueError("Input mean dimension does not match mu dimension for skip connection.")
-            mu = mu + input_mean  # Simple skip connection for mu
-            # Typically, no skip connection for log_var
-        return mu, log_var
+        # print("hidden device:", hidden.device)
+        # print("mu device:", mu.device)
+        # print("log_var device:", log_var.device)
+        # print("eps device:", eps.device)
+        # print("z device:", z.device)
+        #print('z:', z.shape)
+        return z, mu, log_var

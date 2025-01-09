@@ -43,7 +43,7 @@ import pandas as pd
 
 
 from utils.data_utils import prepare_dataset_and_transforms
-
+from sampler._base import explore_latent_noise
 
 guidance_map = {"ddpm": latentDDPMGuidance, "ddim": DDIMGuidance}
 
@@ -260,6 +260,16 @@ def run_training(cfg: DictConfig):
         if pretrain_ckpt_path.exists():
             model = model.load_from_checkpoint(pretrain_ckpt_path, map_location=device, strict=True)
             print("Hey, we just loaded the pretrained stage.")
+            pretrain_loader = TrainDataLoader(
+                    dataset=Cached(transformed_data),  # or a subset
+                    batch_size=cfg["batch_size"],
+                    stack_fn=batchify,
+                    transform=training_splitter,
+                    # maybe no transform if you only want direct autoencoder, or same transform
+                    num_batches_per_epoch=cfg["num_batches_per_epoch"]
+                )
+            #evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+
         else:
             # Enable pretrain mode
             print("Pretraining model stage")
@@ -303,16 +313,16 @@ def run_training(cfg: DictConfig):
             # Save or use best checkpoint
             best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
             model = model.to(device)
-            evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+            #evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
 
             # Optionally load best checkpoint to continue from that
             if best_pretrain_ckpt:
                 model = model.load_from_checkpoint(best_pretrain_ckpt)
     # Now disable pretrain
     model.pretrain_mode = False   
-
     callbacks = []
-    
+    model = model.to(device)
+
     if cfg["use_validation_set"]:
         transformed_data = transformation.apply(training_data, is_train=True)
         train_val_splitter = OffsetSplitter(
@@ -338,11 +348,14 @@ def run_training(cfg: DictConfig):
         ]
     else:
         transformed_data = transformation.apply(training_data, is_train=True)
+
+    #Create a process to initialize some random noise samples, and then we can use this to generate the samples on the latent, to see give the refer noise on the latent?
+    
     
 
     dataset_name = cfg["dataset"]
     log_monitor = "train_loss"
-    filename = dataset_name + "-{epoch:03d}-{train_loss:.3f}"
+    filename = dataset_name + "-{epoch:03d}"
     data_loader = TrainDataLoader(
         Cached(transformed_data),
         batch_size=cfg["batch_size"],
@@ -350,6 +363,18 @@ def run_training(cfg: DictConfig):
         transform=training_splitter,
         num_batches_per_epoch=cfg["num_batches_per_epoch"],
     )
+    # for noise_scale in range(1, 20):
+    #     explore_latent_noise(
+    #         model,
+    #         data_loader,
+    #         device=None,
+    #         max_batches=1,
+    #         pca_components=2,
+    #         save_dir=save_dir,
+    #         num_plot_examples=3,
+    #         noise_scale=noise_scale,
+    #     )
+    # raise ValueError("Stop here for debugging")
     # raise ValueError("Stop here for debugging")
     checkpoint_callback = ModelCheckpoint(
         dirpath= save_dir,
@@ -364,7 +389,6 @@ def run_training(cfg: DictConfig):
     callbacks.append(checkpoint_callback)
     callbacks.append(RichProgressBar())
     
-
 
     
     #print('callbacks',callbacks)

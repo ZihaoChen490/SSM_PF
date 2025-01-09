@@ -244,7 +244,7 @@ def evaluate_autoencoder(model, data_loader, save_dir="./reconstructions", wandb
             #print(x.device, t.device, features.device if features is not None else 'N/A')
             
             # Encode and Decode
-            latent = model.encoder(x, t, features)
+            latent,mu,log_var = model.encoder(x, t, features)
             recon = model.decoder(latent, features)
             
             # Compute MSE

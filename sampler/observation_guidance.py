@@ -520,6 +520,10 @@ class latentDDIMGuidance(latentGuidance):
         )
 
 
+
+
+
+
 class DDPMGuidance(Guidance):
     def __init__(
         self,

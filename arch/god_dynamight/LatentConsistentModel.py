@@ -74,7 +74,7 @@ class god_dynamight(pl.LightningModule):
         self.pretrain_mode=pretrain_mode
         self.regularization = 'kl'
         self.adv_weight =0.5 
-        self.regularization_weight = 0.2
+        self.regularization_weight = 1.0
         self.save_hyperparameters()
         self.timesteps = timesteps
         self.betas = diffusion_scheduler(timesteps)
@@ -135,7 +135,7 @@ class god_dynamight(pl.LightningModule):
         self.lr = lr
         self.best_crps = np.inf
         
-        self.encoder = BackboneModel(
+        self.encoder = DynamightEncoder(
             **backbone_parameters,
             num_features=(
                 self.num_feat_static_real
@@ -204,23 +204,7 @@ class god_dynamight(pl.LightningModule):
             scheduler = ReduceLROnPlateau( optimizer, mode="min", factor=0.5, patience=int(1e12)  )
             monitor = "train_loss"
             return [optimizer], {"scheduler": scheduler, "monitor": monitor}
-    # def configure_optimizers(self):
-    #     if self.pretrain_mode:
-    #         # Schedulers
-    #         #optimizer_G = torch.optim.Adam(self.encoder.parameters(), lr=1e-3)
-    #         optimizer_D = torch.optim.Adam(self.discriminator.parameters(), lr=1e-4)
-    #         #scheduler_G = ReduceLROnPlateau( optimizer_G, mode="min", factor=0.5, patience=10, verbose=True)
-    #         scheduler_D = ReduceLROnPlateau( optimizer_D, mode="min", factor=0.5, patience=10, verbose=True)
-    #         #return [optimizer_G, optimizer_D],  {'scheduler': scheduler_G, 'monitor': 'pretrain_loss', 'scheduler': scheduler_D, 'monitor': 'pretrain_loss'}  
-    #         return [optimizer_D],  {'scheduler': scheduler_D, 'monitor': 'pretrain_loss'}  
-    #     else:
-    #         # Optimizer for Denoiser
-    #         optimizer = torch.optim.Adam(self.denoiser.parameters(),
-    #             lr=self.lr_G,  # Reuse lr_G or define a separate lr if needed
-    #             betas=(0.5, 0.999) )
-    #         scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=10, verbose=True  )
-    #         return [optimizer], {'scheduler': scheduler,
-    #             'monitor': 'train_loss'  }
+
     def log(self, name, value, **kwargs):
         super().log(name, value, **kwargs)
         if isinstance(value, torch.Tensor):
@@ -261,7 +245,7 @@ class god_dynamight(pl.LightningModule):
         reduction="mean",
     ):
         device = next(self.denoiser.parameters()).device
-        z_start = self.encoder(x, t, features)
+        z_start, mu, log_var = self.encoder(x, t, features)
         
         if noise is None:
             noise = torch.randn_like(z_start, device=device)
@@ -453,7 +437,7 @@ class god_dynamight(pl.LightningModule):
         x, _, features = self._extract_features(batch)
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
         # Encode
-        z = self.encoder(x, t=t, features=features)
+        z, mu, log_var = self.encoder(x, t=t, features=features)
         
         # Decode
         x_recon = self.decoder(z, features)
@@ -467,24 +451,23 @@ class god_dynamight(pl.LightningModule):
         adv_loss = -torch.mean(torch.log(D_real) + torch.log(1. - D_fake))
         # print('adv_loss', adv_loss)
         # print('recon_loss', recon_loss)
-        # # # Regularization Loss
-        # if self.regularization == 'kl':
-        #     mu, log_var = self.encoder.get_mu_logvar(x,t,features)  # Define method to get mu, log_var
-        #     kl_loss = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp())
-        # elif self.regularization == 'vq':
-        #     # Implement Vector Quantization loss if using VQ
-        #     vq_loss = 0.0  # Your VQ loss implementation
-        # else:
-        #     kl_loss = 0.0
+        # # Regularization Loss
+        if self.regularization == 'kl':
+            kl_loss = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp())
+        elif self.regularization == 'vq':
+            # Implement Vector Quantization loss if using VQ
+            vq_loss = 0.0  # Your VQ loss implementation
+        else:
+            kl_loss = 0.0
         
         # Total Autoencoder Loss
-        total_loss = recon_loss + self.adv_weight * adv_loss #+ self.regularization_weight * kl_loss
+        total_loss = recon_loss + self.adv_weight * adv_loss + self.regularization_weight * kl_loss
         
         # Log losses
         self.log("autoencoder_recon_loss", recon_loss)
         self.log("autoencoder_adv_loss", adv_loss)
-        # if self.regularization == 'kl':
-        #     self.log("autoencoder_kl_loss", kl_loss)
+        if self.regularization == 'kl':
+            self.log("autoencoder_kl_loss", kl_loss)
         
         return total_loss
 

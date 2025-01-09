@@ -150,33 +150,7 @@ def load_real_dataset(dataset_name: str = "electricity", batch_size: int = 5):
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name="ucr_train.yaml")
 def main(config: DictConfig):
-    # # Configuration parameters
-    # config = {
-    #     "backbone_parameters": {
-    #         "input_dim": 1,
-    #         "output_dim": 1,
-    #         "hidden_dim": 64,
-    #         "step_emb": 10,
-    #         "num_residual_blocks": 2,
-    #         # Add any other required backbone parameters
-    #     },
-    #     "timesteps": 5,
-    #     "diffusion_scheduler": lambda timesteps: torch.linspace(0.01, 0.1, steps=timesteps),  # Define or load your scheduler
-    #     "context_length": 12,
-    #     "prediction_length": 4,
-    #     "freq": "H",
-    #     "use_lags": True,
-    #     "use_features": True,
-    #     "normalization": "none",
-    #     "init_skip": True,
-    #     "lr": 1e-3,
-    #     "setup": "forecasting",
-    #     "sampler": "diffusion_sampler",
-    #     "sampler_params": {
-    #         # Define sampler-specific parameters
-    #     },
-    #     # Add other configuration parameters as needed
-    # }
+
     
     # Paths
     save_dir = Path.cwd() / config.log_dir / config.wandb.project / config.wandb.name
@@ -198,9 +172,9 @@ def main(config: DictConfig):
     prediction_length = config["prediction_length"]
 
     transformation = create_transforms(
-        num_feat_dynamic_real=0,
-        num_feat_static_cat=0,
-        num_feat_static_real=0,
+        num_feat_dynamic_real=config["num_feat_dynamic_real"],
+        num_feat_static_cat=config["num_feat_static_cat"],
+        num_feat_static_real=config["num_feat_static_real"],
         time_features=model.time_features, # or pass in if known
         prediction_length=prediction_length,
     )
