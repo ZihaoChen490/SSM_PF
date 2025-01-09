@@ -162,5 +162,6 @@ data/
 temp/
 diffbyol/
 outputs/
-
+latent_exploration/
+latent_exploration*
 
