@@ -76,13 +76,13 @@ class TimeSeriesTransformer(nn.Module):
             #print('past_values 2', past_values.shape)
 
             time_features = self.time_embedding(past_time_features)  # Embed time features
-            #print('time_features', time_features.shape)
+           #print('time_features', time_features.shape)
             x = past_values+ time_features  # Combine past values with time features
             
         else:
             x = past_values  # Use only past values if no time features are provided
             x = self.past_values_embedding(past_values)  # Map to latent space
-        #print('x', x.shape)
+        # print('x', x.shape)
         # Process with Transformer
         x = self.transformer(x)
 

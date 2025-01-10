@@ -243,12 +243,12 @@ class DynamightEncoder(nn.Module):
         # Same as before, define your backbone, residual blocks, etc.
         # Just add two separate linear layers for mu and log_var.
         self.main_backbone = BackboneModel(
-            input_dim, hidden_dim, hidden_dim,  # output_dim 
+            input_dim, hidden_dim, output_dim,  # output_dim 
             step_emb, num_residual_blocks, num_features,
             residual_block, dropout, init_skip,
         )
-        self.mu_linear = nn.Linear(hidden_dim, output_dim)
-        self.log_var_linear = nn.Linear(hidden_dim, output_dim)
+        self.mu_linear = nn.Linear(output_dim, output_dim)
+        self.log_var_linear = nn.Linear(output_dim, output_dim)
 
     def forward(self, x, t, features=None):
         # print("x device:", x.device)

@@ -24,3 +24,17 @@ use_validation_set: True
 eval_every: 50
 device: cuda:0
 setup: forecasting
+
+missing_data_configs: null
+log_dir: "diffbyol"
+seed: 42
+wandb:
+  enable: true
+  name: "chen_experiment_1"
+  project: "diffbyol"
+  entity: "956646192"
+do_pretrain: true
+pretrain_epochs: 100
+fast_dev_run: false
+num_sanity_val_steps: 0
+ckpt_path: null
