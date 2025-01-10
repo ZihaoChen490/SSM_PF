@@ -47,7 +47,7 @@ def load_model(config):
         init_skip=config["init_skip"],
     )
     model.load_state_dict(
-        torch.load(config["ckpt"], map_location="cpu"),
+        torch.load(config["ckpt_path"], map_location="cpu"),
         strict=True,
     )
     model = model.to(config["device"])
@@ -108,7 +108,7 @@ def evaluate_guidance(
 
         predictor = sampler.get_predictor(
             test_transform,
-            batch_size=1280 // num_samples,
+            batch_size=360 // num_samples,
             device=config["device"],
         )
         forecast_it, ts_it = make_evaluation_predictions(

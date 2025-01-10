@@ -172,9 +172,9 @@ def main(config: DictConfig):
     prediction_length = config["prediction_length"]
 
     transformation = create_transforms(
-        num_feat_dynamic_real=config["num_feat_dynamic_real"],
-        num_feat_static_cat=config["num_feat_static_cat"],
-        num_feat_static_real=config["num_feat_static_real"],
+        num_feat_dynamic_real=0,
+        num_feat_static_cat=0,
+        num_feat_static_real=0,
         time_features=model.time_features, # or pass in if known
         prediction_length=prediction_length,
     )

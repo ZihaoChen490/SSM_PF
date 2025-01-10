@@ -223,64 +223,153 @@ class light_Evaluator(Evaluator):
 import matplotlib.pyplot as plt
 import wandb
 import torch
-def evaluate_autoencoder(model, data_loader, save_dir="./reconstructions", wandb_logger=None, num_examples=5,  channels_to_plot=3):
-    import os
+import os
+import torch
+import torch.nn.functional as F
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.metrics import mean_squared_error
+from scipy.stats import pearsonr
+from torchvision.utils import save_image
+import wandb
+
+# Context FID calculation helper
+from pytorch_fid.fid_score import calculate_fid_given_paths
+import json
+
+
+def evaluate_autoencoder(
+    model,
+    data_loader,
+    save_dir="./evaluation_results",
+    real_images_dir="./real_images",
+    generated_images_dir="./generated_images",
+    wandb_logger=None,
+    num_examples=5,
+    channels_to_plot=3,):
     device = next(model.encoder.parameters()).device
     model.eval()
     os.makedirs(save_dir, exist_ok=True)
+    os.makedirs(real_images_dir, exist_ok=True)
+    os.makedirs(generated_images_dir, exist_ok=True)
+
     total_loss = 0.0
     total_samples = 0
     examples_saved = 0
-    
+
+    # Metrics to compute
+    correlation_scores = []
+    discriminator_scores = []
+    predictive_scores = []
+
     with torch.no_grad():
-        for batch in data_loader:
+        for batch_idx, batch in enumerate(data_loader):
             batch = {k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
 
             x, _, features = model._extract_features(batch)
             if features is not None:
                 features = features.to(device)
+
             # Set t=0 for pretraining (no noise)
             t = torch.zeros(x.shape[0], device=device, dtype=torch.long)
-            #print(x.device, t.device, features.device if features is not None else 'N/A')
-            
+
             # Encode and Decode
-            latent,mu,log_var = model.encoder(x, t, features)
+            latent, mu, log_var = model.encoder(x, t, features)
             recon = model.decoder(latent, features)
-            
+
             # Compute MSE
-            loss = F.mse_loss(recon, x, reduction='sum').item()
+            loss = F.mse_loss(recon, x, reduction="sum").item()
             total_loss += loss
             total_samples += x.numel()
-            
-            # Optionally, visualize some reconstructions
+
+            # Save real and generated images for FID
+            for i in range(x.size(0)):
+                real_image_path = os.path.join(real_images_dir, f"real_{batch_idx}_{i}.png")
+                generated_image_path = os.path.join(generated_images_dir, f"generated_{batch_idx}_{i}.png")
+                plt.imsave(real_image_path, x[i].cpu().numpy().squeeze(), cmap="gray")
+                plt.imsave(generated_image_path, recon[i].cpu().numpy().squeeze(), cmap="gray")
+
+            # Compute Correlational Score
+            for i in range(x.size(0)):
+                corr_real, _ = pearsonr(
+                    x[i].cpu().numpy().flatten(), recon[i].cpu().numpy().flatten()
+                )
+                correlation_scores.append(corr_real)
+
+            # Discriminator Scores (if available)
+            if hasattr(model, "discriminator"):
+                real_preds = model.discriminator(x, t)
+                fake_preds = model.discriminator(recon.detach(), t)
+                disc_score = -torch.mean(torch.log(real_preds) + torch.log(1.0 - fake_preds)).item()
+                discriminator_scores.append(disc_score)
+
+            # Predictive Score (if predictor available)
+            if hasattr(model, "predictor"):
+                pred_real = model.predictor(x)
+                pred_fake = model.predictor(recon)
+                pred_score = mean_squared_error(pred_real.cpu().numpy(), pred_fake.cpu().numpy())
+                predictive_scores.append(pred_score)
+
+            # Save Reconstructions
             if examples_saved < num_examples:
                 for i in range(x.size(0)):
                     if examples_saved >= num_examples:
                         break
+
                     original = x[i].cpu().numpy()
                     reconstructed = recon[i].cpu().numpy()
-                    
+
                     plt.figure(figsize=(10, 4))
                     for channel in range(min(channels_to_plot, original.shape[1])):
                         plt.plot(original[:, channel], label=f"Original Channel {channel+1}")
-                        plt.plot(reconstructed[:, channel], linestyle='--', label=f"Reconstructed Channel {channel+1}")
+                        plt.plot(
+                            reconstructed[:, channel],
+                            linestyle="--",
+                            label=f"Reconstructed Channel {channel+1}",
+                        )
 
                     plt.legend()
                     plt.title(f"Reconstruction Example {examples_saved + 1}")
                     plt.xlabel("Time Steps")
                     plt.ylabel("Value")
-                    
+
                     plot_path = os.path.join(save_dir, f"reconstruction_{examples_saved + 1}.png")
                     plt.savefig(plot_path)
                     plt.close()
-                    #print(f"Saved reconstruction plot to {plot_path}")
-                    
-                    # Log to WandB if enabled
+
                     if wandb_logger is not None:
                         wandb_logger.experiment.log({f"Reconstruction {examples_saved + 1}": wandb.Image(plot_path)})
-                    
+
                     examples_saved += 1
-    
+
+    # Compute Final Metrics
     mse = total_loss / total_samples
-    print(f"Autoencoder reconstruction MSE (all batches): {mse:.6f}")
-    return mse
+
+    # FID Score Calculation
+    fid_score = calculate_fid_given_paths(
+        [real_images_dir, generated_images_dir],
+        batch_size=50,
+        device=device,
+        dims=2048,
+        num_workers=4,
+    )
+
+    avg_corr = np.mean(correlation_scores)
+    avg_disc = np.mean(discriminator_scores) if discriminator_scores else None
+    avg_pred = np.mean(predictive_scores) if predictive_scores else None
+
+    metrics = {
+        "MSE": mse,
+        "FID": fid_score,
+        "Correlational Score": avg_corr,
+        "Discriminative Score": avg_disc,
+        "Predictive Score": avg_pred,
+    }
+
+    # Save Metrics
+    metrics_path = os.path.join(save_dir, "metrics.json")
+    with open(metrics_path, "w") as f:
+        json.dump(metrics, f, indent=4)
+
+    print(f"Metrics saved to {metrics_path}")
+    return metrics
