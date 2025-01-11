@@ -4,7 +4,6 @@ dataset: m4_hourly
 device: cuda:0
 diffusion_config: diffusion_small_config
 do_final_eval: true
-do_pretrain: false
 eval_every: 10
 freq: H
 gradient_clip_val: 0.5
@@ -20,10 +19,10 @@ setup: forecasting
 use_features: false
 use_lags: false
 use_validation_set: true
-missing_scenario: none
 missing_values: 0
 missing_data_configs: null
 sampler: ddpm
+#############################
 log_dir: "diffbyol"
 sampler_params:
   guidance: quantile
@@ -33,3 +32,11 @@ wandb:
   name: "chen_experiment_1"
   project: "diffbyol"
   entity: "956646192"
+do_pretrain: true
+pretrain_epochs: 200
+num_samples: 20
+seed: 48
+missing_scenario: null
+missing_values: 0
+fast_dev_run: false
+num_sanity_val_steps: 0

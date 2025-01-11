@@ -28,7 +28,8 @@ from utils import (
     create_splitter,
     filter_metrics,
     MaskInput,
-     plot_first,
+    plot_first,
+    plot_past_and_predicted,
     light_Evaluator,
 )
 from utils.evaluator import evaluate_autoencoder
@@ -160,69 +161,6 @@ def evaluate_guidance(
     return results
 
 
-
-def plot_past_and_predicted(
-    past_targets: list,
-    pred_targets: list,
-    pred_forecasts: list,
-    num_series_to_plot: int = 5,
-    save_dir: str = "./",
-    name: str = "past_and_predicted_comparison",
-    wandb_logger=None
-):
-    """
-    Plot past targets and predicted targets for comparison.
-
-    Parameters
-    ----------
-    past_targets : list
-        List of past target sequences.
-    pred_targets : list
-        List of predicted target sequences.
-    num_series_to_plot : int
-        Number of series to plot.
-    save_dir : str
-        Directory to save the plots.
-    name : str
-        Base name for the plot files.
-    """
-    for i in range(min(len(past_targets), num_series_to_plot)):
-        past = pd.Series(past_targets[i], name="Past Target")
-        pred = pd.Series(
-            pred_targets[i],
-            name="Predicted Target",
-            index=range(len(past), len(past) + len(pred_targets[i])),
-        )
-        
-        # Combine past and predicted for visualization
-        combined_series = pd.concat([past, pred])
-
-        # Plot
-        plt.figure(figsize=(12, 6))
-        plt.plot(combined_series, label="Combined Series")
-        plt.axvline(len(past) - 1, color="red", linestyle="--", label="Prediction Start")
-        plt.scatter(past.index, past, label="Past Target", color="blue", marker="o")
-        plt.scatter(pred.index, pred, label="Predicted Target", color="blue", marker="x")
-        plt.scatter(pred.index, pred_forecasts[i][0], label="Forecast line 1", color="green", marker="x")
-        plt.scatter(pred.index, pred_forecasts[i][1], label="Forecast line 2", color="orange", marker="x")  # Fixed color
-        plt.scatter(pred.index, pred_forecasts[i][2], label="Forecast line 3", color="red", marker="x")
-        plt.title(f"Past and Predicted Targets for Series {i + 1}")
-        plt.xlabel("Time Steps")
-        plt.ylabel("Value")
-        plt.legend()
-        plt.grid()
-
-        # Save plot
-        plot_path = f"{save_dir}/{name}_series_{i + 1}.png"
-        plt.savefig(plot_path)
-        plt.close()
-
-        print(f"Saved plot for series {i + 1} to {plot_path}")
-        # Log the plot to WandB
-        if wandb_logger is not None:
-            wandb_logger.experiment.log({
-                f"{name }{i+1}: Time Series": wandb.Image(plot_path)
-            })
             
             
 def run_training(cfg: DictConfig):
@@ -268,7 +206,7 @@ def run_training(cfg: DictConfig):
                     # maybe no transform if you only want direct autoencoder, or same transform
                     num_batches_per_epoch=cfg["num_batches_per_epoch"]
                 )
-            #evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+            evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
 
         else:
             # Enable pretrain mode

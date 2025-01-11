@@ -12,7 +12,6 @@ from pathlib import Path
 import yaml
 import hydra
 
-from arch.LatentTransformer import LatentDiffusionTransformer
 from arch.CausalTransformer import CausalTransformerDecoder
 from blade_scheduler import Blade_NoiseScheduler as NoiseScheduler
 from utils import take_per_row, hierarchical_contrastive_loss, split_with_nan, centerize_vary_length_series
@@ -392,12 +391,14 @@ def run_training(cfg: DictConfig):
 
     # raise ValueError("Stop here for debugging")
     checkpoint_callback = ModelCheckpoint(
-        save_top_k=3,
+        dirpath= save_dir,
+        save_top_k=-1,               # Save all checkpoints
+        every_n_epochs=100,           # Save every 100 epochs
         monitor=f"{log_monitor}",
         mode="min",
         filename=filename,
         save_last=True,
-        save_weights_only=True,
+        #save_weights_only=True,
     )
     callbacks.append(checkpoint_callback)
     callbacks.append(RichProgressBar())

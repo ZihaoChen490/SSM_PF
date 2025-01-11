@@ -8,6 +8,7 @@ from omegaconf import DictConfig, OmegaConf
 import yaml
 import torch
 from tqdm.auto import tqdm
+import lightning
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import ModelCheckpoint, RichProgressBar
 
@@ -23,14 +24,15 @@ from arch.StateSpaceModel import BackboneModel
 from arch.god_dynamight.LatentConsistentModel import god_dynamight,PREDICTION_INPUT_NAMES
 
 from utils.train_utils import get_lags_for_freq, create_splitter, create_transforms, filter_metrics, MaskInput, ConcatDataset
-from arch.tsdiff_cond import TSDiffCond
+from arch.tsdiff_cond import god_dynamight_cond
 import hydra
 import diff_configs
 from datasets import get_gts_dataset
-
+from utils.data_utils import prepare_dataset_and_transforms
+from utils.evaluator import evaluate_autoencoder
 
 def create_model(config):
-    model = TSDiffCond(
+    model = god_dynamight_cond(
         **getattr(diff_configs, config["diffusion_config"]),
         freq=config["freq"],
         use_features=config["use_features"],
@@ -48,7 +50,7 @@ def create_model(config):
 
 def evaluate_conditional(
     config,
-    model: TSDiffCond,
+    model: god_dynamight_cond,
     test_dataset,
     transformation,
     num_samples=100,
@@ -97,74 +99,131 @@ def evaluate_conditional(
     return results
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name="ucr_train.yaml")
-def main(config: DictConfig):
-    # Load parameters
-    dataset_name = config["dataset"]
-    freq = config["freq"]
-    context_length = config["context_length"]
-    prediction_length = config["prediction_length"]
-    total_length = context_length + prediction_length
-
-    # Create model
-    model = create_model(config)
-
-    # Setup dataset and data loading
-    dataset = get_gts_dataset(dataset_name)
-    assert dataset.metadata.freq == freq
-    assert dataset.metadata.prediction_length == prediction_length
-
-    if config["setup"] == "forecasting":
-        training_data = dataset.train
-    elif config["setup"] == "missing_values":
-        missing_values_splitter = OffsetSplitter(offset=-total_length)
-        training_data, _ = missing_values_splitter.split(dataset.train)
-
+def main(cfg: DictConfig):
+    training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(cfg)
     num_rolling_evals = int(len(dataset.test) / len(dataset.train))
-
-    transformation = create_transforms(
-        num_feat_dynamic_real=0,
-        num_feat_static_cat=0,
-        num_feat_static_real=0,
-        time_features=model.time_features,
-        prediction_length=config["prediction_length"],
-    )
-
     training_splitter = create_splitter(
-        past_length=config["context_length"] + max(model.lags_seq),
-        future_length=config["prediction_length"],
+        past_length=cfg["context_length"] + max(model.lags_seq),
+        future_length=cfg["prediction_length"],
         mode="train",
     )
 
-    if config["setup"] == "forecasting":
-        config["missing_scenario"] = "none"
-        config["missing_values"] = 0
-
+    if cfg["setup"] == "forecasting":
+        cfg["missing_scenario"] = "none"
+        cfg["missing_values"] = 0
+    save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
+    save_dir.mkdir(parents=True, exist_ok=True)
     masking_transform = MaskInput(
         FieldName.TARGET,
         FieldName.OBSERVED_VALUES,
-        config["context_length"],
-        config.get("train_missing_scenario", config["missing_scenario"]),
-        config["missing_values"],
+        cfg["context_length"],
+        cfg.get("train_missing_scenario", cfg["missing_scenario"]),
+        cfg["missing_values"],
     )
     train_transform = training_splitter + masking_transform
 
     callbacks = []
     val_loader = None
-    if config["use_validation_set"]:
+
+    #log_first_batch_info(data_loader, save_dir)
+    print('Hey, we load the dataloader')
+    wandb_logger = None
+    if cfg.wandb.enable and not cfg.fast_dev_run:
+        wandb_logger = lightning.pytorch.loggers.WandbLogger(
+            entity=cfg.wandb.entity,
+            name=cfg.wandb.name,
+            project=cfg.wandb.project,
+            log_model=False,
+            save_dir = str(save_dir)
+        )
+        print(f"Wandb ID: {wandb_logger.version}")
+    pretrain_epochs = cfg.get("pretrain_epochs", 25)
+    pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(pretrain_epochs)-1)}.ckpt"    
+        # 2) If user wants pretrain stage0
+    if cfg.get("do_pretrain", False):
+        print('pretrain_ckpt_path',pretrain_ckpt_path)
+        if pretrain_ckpt_path.exists():
+            model = model.load_from_checkpoint(pretrain_ckpt_path, map_location=device, strict=True)
+            print("Hey, we just loaded the pretrained stage.")
+            pretrain_loader = TrainDataLoader(
+                    dataset=Cached(transformed_data),  # or a subset
+                    batch_size=cfg["batch_size"],
+                    stack_fn=batchify,
+                    transform=training_splitter,
+                    # maybe no transform if you only want direct autoencoder, or same transform
+                    num_batches_per_epoch=cfg["num_batches_per_epoch"]
+                )
+            evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+
+        else:
+            # Enable pretrain mode
+            print("Pretraining model stage")
+            model.pretrain_mode = True
+            pretrain_loader = TrainDataLoader(
+                    dataset=Cached(transformed_data),  # or a subset
+                    batch_size=cfg["batch_size"],
+                    stack_fn=batchify,
+                    transform=training_splitter,
+                    # maybe no transform if you only want direct autoencoder, or same transform
+                    num_batches_per_epoch=cfg["num_batches_per_epoch"]
+                )
+            # Pretrain trainer
+            pretrain_callbacks = [
+                ModelCheckpoint(
+                    dirpath= save_dir,
+                    monitor="pretrain_loss",
+                    mode="min",
+                    filename="pretrain_{epoch}",
+                    save_top_k=-1,               # Save all checkpoints
+                    every_n_epochs=5,           # Save every 100 epochs
+                    save_on_train_epoch_end=True
+                ),
+                RichProgressBar(),
+            ]
+
+            pretrain_trainer = pl.Trainer(
+                default_root_dir=str(save_dir),
+                max_epochs=cfg.get("pretrain_epochs", 25),
+                callbacks=pretrain_callbacks,
+                num_sanity_val_steps=cfg.num_sanity_val_steps,
+                fast_dev_run=cfg.fast_dev_run,        
+                accelerator="gpu" if torch.cuda.is_available() else None,
+                devices=[int(cfg["device"].split(":")[-1])],
+                enable_progress_bar=True,
+                gradient_clip_val=cfg.get("gradient_clip_val", None),
+                log_every_n_steps=5,
+            )
+            pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
+
+            # Save or use best checkpoint
+            best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
+            model = model.to(device)
+            #evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+
+            # Optionally load best checkpoint to continue from that
+            if best_pretrain_ckpt:
+                model = model.load_from_checkpoint(best_pretrain_ckpt)
+    # Now disable pretrain
+    model.pretrain_mode = False   
+    callbacks = []
+    model = model.to(device)
+
+
+    if cfg["use_validation_set"]:
         transformed_data = transformation.apply(training_data, is_train=True)
         train_val_splitter = OffsetSplitter(
-            offset=-config["prediction_length"] * num_rolling_evals
+            offset=-cfg["prediction_length"] * num_rolling_evals
         )
         _, val_gen = train_val_splitter.split(training_data)
 
         val_dataset = ConcatDataset(
             val_gen.generate_instances(
-                config["prediction_length"], num_rolling_evals
+                cfg["prediction_length"], num_rolling_evals
             )
         )
         val_splitter = create_splitter(
-            past_length=config["context_length"] + max(model.lags_seq),
-            future_length=config["prediction_length"],
+            past_length=cfg["context_length"] + max(model.lags_seq),
+            future_length=cfg["prediction_length"],
             mode="val",
         )
         transformed_valdata = transformation.apply(val_dataset, is_train=True)
@@ -180,25 +239,30 @@ def main(config: DictConfig):
     else:
         transformed_data = transformation.apply(training_data, is_train=True)
         log_monitor = "train_loss"
-    save_dir = Path.cwd() / config.log_dir / config.wandb.project / config.wandb.name
-    save_dir.mkdir(parents=True, exist_ok=True)
-    filename = dataset_name + "-{epoch:03d}-{train_loss:.3f}"
+    print('Hey, we load the datasets')
+    dataset_name = cfg["dataset"]
+    log_monitor = "train_loss"
+
+    device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")
+    filename = dataset_name + "-{epoch:03d}"
 
     data_loader = TrainDataLoader(
         Cached(transformed_data),
-        batch_size=config["batch_size"],
+        batch_size=cfg["batch_size"],
         stack_fn=batchify,
         transform=train_transform,
-        num_batches_per_epoch=config["num_batches_per_epoch"],
+        num_batches_per_epoch=cfg["num_batches_per_epoch"],
     )
 
     checkpoint_callback = ModelCheckpoint(
-        save_top_k=3,
+        dirpath= save_dir,
+        save_top_k=-1,               # Save all checkpoints
+        every_n_epochs=100,           # Save every 100 epochs
         monitor=f"{log_monitor}",
         mode="min",
         filename=filename,
         save_last=True,
-        save_weights_only=True,
+        #save_weights_only=True,
     )
 
     callbacks.append(checkpoint_callback)
@@ -206,14 +270,14 @@ def main(config: DictConfig):
 
     trainer = pl.Trainer(
         accelerator="gpu" if torch.cuda.is_available() else None,
-        devices=[int(config["device"].split(":")[-1])],
-        max_epochs=config["max_epochs"],
+        devices=[int(cfg["device"].split(":")[-1])],
+        max_epochs=cfg["max_epochs"],
         enable_progress_bar=True,
         num_sanity_val_steps=0,
         callbacks=callbacks,
         default_root_dir=save_dir,
-        gradient_clip_val=config.get("gradient_clip_val", None),
-        check_val_every_n_epoch=config["eval_every"],
+        gradient_clip_val=cfg.get("gradient_clip_val", None),
+        check_val_every_n_epoch=cfg["eval_every"],
     )
     logger.info(f"Logging to {trainer.logger.log_dir}")
     trainer.fit(
@@ -231,11 +295,11 @@ def main(config: DictConfig):
     logger.info(f"Loading {best_ckpt_path}.")
     best_state_dict = torch.load(best_ckpt_path)
     model.load_state_dict(best_state_dict, strict=True)
-    config_dict = OmegaConf.to_container(config, resolve=True)
+    config_dict = OmegaConf.to_container(cfg, resolve=True)
 
     metrics = (
-        evaluate_conditional(config, model, dataset.test, transformation)
-        if config.get("do_final_eval", True)
+        evaluate_conditional(cfg, model, dataset.test, transformation)
+        if cfg.get("do_final_eval", True)
         else "Final eval not performed"
     )
     with open( save_dir / "results.yaml", "w") as fp:
