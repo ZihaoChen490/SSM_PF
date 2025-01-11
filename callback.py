@@ -13,7 +13,7 @@ from gluonts.evaluation import make_evaluation_predictions, Evaluator
 from gluonts.transform import TestSplitSampler, InstanceSplitter
 from pytorch_lightning import Callback
 
-from sampler import DDPMGuidance, DDIMGuidance
+from sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance
 from score import linear_pred_score
 from utils.train_utils import ConcatDataset
 import wandb
@@ -200,7 +200,7 @@ class EvaluateCallback(Callback):
         }
 
         if sampler == "ddpm":
-            self.Guidance = DDPMGuidance
+            self.Guidance = latentDDPMGuidance
         elif sampler == "ddim":
             self.Guidance = DDIMGuidance
         else:

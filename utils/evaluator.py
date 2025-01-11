@@ -103,7 +103,7 @@ class light_Evaluator(Evaluator):
         Defaults to False.
     """
 
-    default_quantiles = 0.1, 0.3, 0.5, 0.7, 0.9 #0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9
+    default_quantiles = 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9
 
     def __init__(
         self,
@@ -236,22 +236,63 @@ import wandb
 # Context FID calculation helper
 from pytorch_fid.fid_score import calculate_fid_given_paths
 import json
+import numpy as np
+from scipy.stats import norm
 
+
+
+def compute_crps(forecast_samples, observed):
+    """
+    Compute CRPS for a single time series.
+
+    Args:
+        forecast_samples (np.ndarray): Samples from the forecast distribution. Shape: (num_samples, prediction_length)
+        observed (np.ndarray): Observed values. Shape: (prediction_length,)
+
+    Returns:
+        float: Average CRPS over the prediction length.
+    """
+    num_samples, prediction_length = forecast_samples.shape
+    crps_list = []
+    for t in range(prediction_length):
+        forecast_cdf = np.sort(forecast_samples[:, t])  # Empirical CDF
+        observed_indicator = forecast_cdf >= observed[t]
+        crps = np.mean((forecast_cdf - observed_indicator)**2)
+        crps_list.append(crps)
+    return np.mean(crps_list)
+
+
+
+def compute_lps(forecast_samples, observed):
+    """
+    Compute LPS for a single time series.
+
+    Args:
+        forecast_samples (np.ndarray): Samples from the forecast distribution. Shape: (num_samples, prediction_length)
+        observed (np.ndarray): Observed values. Shape: (prediction_length,)
+
+    Returns:
+        float: Average LPS over the prediction length.
+    """
+    mean_forecast = np.mean(forecast_samples, axis=0)  # Shape: (prediction_length,)
+    std_forecast = np.std(forecast_samples, axis=0)  # Shape: (prediction_length,)
+    lps_list = -norm.logpdf(observed, loc=mean_forecast, scale=std_forecast)
+    return np.mean(lps_list)
 
 def evaluate_autoencoder(
     model,
     data_loader,
     save_dir="./evaluation_results",
-    real_images_dir="./real_images",
-    generated_images_dir="./generated_images",
     wandb_logger=None,
     num_examples=5,
     channels_to_plot=3,):
     device = next(model.encoder.parameters()).device
     model.eval()
+    real_series_dir = save_dir/ "real_samples"
+    generated_series_dir = save_dir / "generated_samples"
     os.makedirs(save_dir, exist_ok=True)
-    os.makedirs(real_images_dir, exist_ok=True)
-    os.makedirs(generated_images_dir, exist_ok=True)
+    os.makedirs(real_series_dir, exist_ok=True)
+    os.makedirs(generated_series_dir, exist_ok=True)
 
     total_loss = 0.0
     total_samples = 0
@@ -282,12 +323,26 @@ def evaluate_autoencoder(
             total_loss += loss
             total_samples += x.numel()
 
-            # Save real and generated images for FID
+            # Save real and generated time series for analysis
             for i in range(x.size(0)):
-                real_image_path = os.path.join(real_images_dir, f"real_{batch_idx}_{i}.png")
-                generated_image_path = os.path.join(generated_images_dir, f"generated_{batch_idx}_{i}.png")
-                plt.imsave(real_image_path, x[i].cpu().numpy().squeeze(), cmap="gray")
-                plt.imsave(generated_image_path, recon[i].cpu().numpy().squeeze(), cmap="gray")
+                # Save time series as CSV
+                real_series_path = os.path.join(real_series_dir, f"real_{batch_idx}_{i}.csv")
+                generated_series_path = os.path.join(generated_series_dir, f"generated_{batch_idx}_{i}.csv")
+
+                pd.DataFrame(x[i].cpu().numpy()).to_csv(real_series_path, index=False, header=False)
+                pd.DataFrame(recon[i].cpu().numpy()).to_csv(generated_series_path, index=False, header=False)
+
+                # Optionally, save time series as plots
+                if examples_saved < num_examples:
+                    plt.figure()
+                    for ch in range(min(channels_to_plot, x.size(1))):  # Plot a few channels
+                        plt.plot(x[i, ch].cpu().numpy(), label=f"Real Channel {ch}")
+                        plt.plot(recon[i, ch].cpu().numpy(), label=f"Generated Channel {ch}", linestyle="dashed")
+                    plt.legend()
+                    plt.title(f"Time Series Comparison (Sample {batch_idx}_{i})")
+                    plt.savefig(os.path.join(save_dir, f"comparison_{batch_idx}_{i}.png"))
+                    plt.close()
+                    examples_saved += 1
 
             # Compute Correlational Score
             for i in range(x.size(0)):
@@ -347,7 +402,7 @@ def evaluate_autoencoder(
 
     # FID Score Calculation
     fid_score = calculate_fid_given_paths(
-        [real_images_dir, generated_images_dir],
+        [real_series_dir, generated_series_dir],
         batch_size=50,
         device=device,
         dims=2048,
