@@ -22,14 +22,15 @@ from utils.train_utils import get_next_file_num
 from arch.god_dynamight import god_dynamight
 from datasets import get_gts_dataset
 from sampler import (
-    DDPMGuidance,
+    DDPMGuidance, 
     DDIMGuidance,
     latentDDPMGuidance,
+    latentDDIMGuidance,
 )
 import  diff_configs
 from omegaconf import DictConfig, OmegaConf
 
-guidance_map = {"ddpm": latentDDPMGuidance, "ddim": DDIMGuidance}
+guidance_map = {"ddpm": latentDDPMGuidance, "ddim": latentDDIMGuidance}
 
 
 def load_model(config):

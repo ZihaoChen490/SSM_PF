@@ -63,7 +63,10 @@ def load_model(checkpoint_path: str, config: dict, device: torch.device):
     
     # Load state_dict
     checkpoint = torch.load(checkpoint_path, map_location=device)
-    model.load_state_dict(checkpoint, strict=True)
+    try:
+        model.load_state_dict(checkpoint, strict=True)
+    except:
+        model.load_state_dict(checkpoint["state_dict"], strict=True)
     model.to(device)
     model.eval()
     logger.info("Model loaded successfully.")
@@ -154,19 +157,25 @@ def main(config: DictConfig):
     
     # Paths
     save_dir = Path.cwd() / config.log_dir / config.wandb.project / config.wandb.name
-    checkpoint_path = save_dir / "best_checkpoint.ckpt" 
     # Ensure save_dir exists
     save_dir_path = Path(save_dir)
     save_dir_path.mkdir(parents=True, exist_ok=True)
     
     # Device
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    
-    # Load the model
-    model = load_model(str(checkpoint_path), config, device)
-    
     # Create test dataset
     dataset_name = config["dataset"]
+    # Load the model
+    try:
+        checkpoint_path = save_dir / "best_checkpoint.ckpt" 
+        model = load_model(str(checkpoint_path), config, device)
+    except:
+        config_epoch = config["max_epochs"]
+        best_file_path = dataset_name+f"-epoch={str(int(config_epoch)-1)}.ckpt"
+        diffusion_ckpt_path = save_dir / best_file_path
+        model = load_model(str(diffusion_ckpt_path), config, device)
+
+
     test_dataset = load_real_dataset(dataset_name=dataset_name, batch_size=8)
     logger.info("Test dataset created.")
     prediction_length = config["prediction_length"]

@@ -59,7 +59,11 @@ class TimeSeriesTransformer(nn.Module):
         self,
         past_values,
         past_time_features = None,
-        past_observed_mask = None,
+        future_time_features=None,  # 3
+        static_features=None,       # 4
+        forecast_start=None,        # 5
+        prediction_length=None,     # 6
+        num_samples=None,           # 7
     ):
         batch_size, sequence_length = past_values.shape[:2]
 

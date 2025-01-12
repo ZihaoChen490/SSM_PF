@@ -322,7 +322,7 @@ def run_training(cfg: DictConfig):
         mode="min",
         filename=filename,
         save_last=True,
-        #save_weights_only=True,
+        save_weights_only=True,
     )
     callbacks.append(checkpoint_callback)
     callbacks.append(RichProgressBar())

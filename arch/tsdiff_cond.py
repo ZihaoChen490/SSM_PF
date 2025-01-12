@@ -163,25 +163,7 @@ class god_dynamight_cond(god_dynamight):
             elbo_loss = sq_err.sum() / (num_eval if num_eval else 1)
         return elbo_loss
 
-    def training_step(self, data, idx):
-        
-        assert self.training is True
-        device = next(self.parameters()).device
 
-        x, _, features = self._extract_features(data)
-
-        # Last dim of features has the observation mask
-        observation_mask = features[..., -1:]
-        loss_mask = 1 - observation_mask
-
-        t = torch.randint(
-            0, self.timesteps, (x.shape[0],), device=device
-        ).long()
-        elbo_loss = self.step(x, t, features, loss_mask)
-        return {
-            "loss": elbo_loss,
-            "elbo_loss": elbo_loss,
-        }
 
     def training_step(self, data, idx):
         assert self.training is True
@@ -220,9 +202,8 @@ class god_dynamight_cond(god_dynamight):
         val_loss = 0.0
         for i in range(self.timesteps):
             t = torch.full((x.shape[0],), i, device=device).long()
-            latent_embedings = self.encoder(x, t, features)
 
-            val_loss += self.step(latent_embedings, t, features, loss_mask)
+            val_loss += self.step(x, t, features, loss_mask)
 
         val_loss /= self.timesteps
 
@@ -250,7 +231,7 @@ class god_dynamight_cond(god_dynamight):
                 i,
                 features,
             )
-
+        seq=self.decoder(seq, i, features)
         return seq
 
     def forward(

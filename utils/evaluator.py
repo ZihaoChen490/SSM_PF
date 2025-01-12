@@ -400,14 +400,14 @@ def evaluate_autoencoder(
     # Compute Final Metrics
     mse = total_loss / total_samples
 
-    # FID Score Calculation
-    fid_score = calculate_fid_given_paths(
-        [real_series_dir, generated_series_dir],
-        batch_size=50,
-        device=device,
-        dims=2048,
-        num_workers=4,
-    )
+    # # FID Score Calculation
+    # fid_score = calculate_fid_given_paths(
+    #     [real_series_dir, generated_series_dir],
+    #     batch_size=50,
+    #     device=device,
+    #     dims=2048,
+    #     num_workers=4,
+    # )
 
     avg_corr = np.mean(correlation_scores)
     avg_disc = np.mean(discriminator_scores) if discriminator_scores else None
@@ -415,7 +415,7 @@ def evaluate_autoencoder(
 
     metrics = {
         "MSE": mse,
-        "FID": fid_score,
+        #"FID": fid_score,
         "Correlational Score": avg_corr,
         "Discriminative Score": avg_disc,
         "Predictive Score": avg_pred,

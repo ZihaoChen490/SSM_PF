@@ -21,8 +21,6 @@ from gluonts.dataset.field_names import FieldName
 
 
 from arch.StateSpaceModel import BackboneModel
-from arch.god_dynamight.LatentConsistentModel import god_dynamight,PREDICTION_INPUT_NAMES
-
 from utils.train_utils import get_lags_for_freq, create_splitter, create_transforms, filter_metrics, MaskInput, ConcatDataset
 from arch.tsdiff_cond import god_dynamight_cond
 import hydra
@@ -30,6 +28,11 @@ import diff_configs
 from datasets import get_gts_dataset
 from utils.data_utils import prepare_dataset_and_transforms
 from utils.evaluator import evaluate_autoencoder
+
+from utils import light_Evaluator
+
+from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance
+guidance_map = {"ddpm": latentDDPMGuidance, "ddim": latentDDIMGuidance}
 
 def create_model(config):
     model = god_dynamight_cond(
@@ -47,6 +50,56 @@ def create_model(config):
     model.to(config["device"])
     return model
 
+# def evaluate_conditional(
+#     config,
+#     model: god_dynamight_cond,
+#     test_dataset,
+#     transformation,
+#     num_samples=100,
+# ):
+#     logger.info(f"Evaluating with {num_samples} samples.")
+#     logger.info(
+#         f"Evaluating scenario '{config['missing_scenario']}' "
+#         f"with {config['missing_values']:.1f} missing_values."
+#     )
+
+#     results = []
+
+#     transformed_testdata = transformation.apply(test_dataset, is_train=False)
+#     test_splitter = create_splitter(
+#         past_length=config["context_length"] + max(model.lags_seq),
+#         future_length=config["prediction_length"],
+#         mode="test",
+#     )
+
+#     masking_transform = MaskInput(
+#         FieldName.TARGET,
+#         FieldName.OBSERVED_VALUES,
+#         config["context_length"],
+#         config["missing_scenario"],
+#         config["missing_values"],
+#     )
+#     test_transform = test_splitter + masking_transform
+#     print('Hey, we are here, before get_predictor')
+#     predictor = model.get_predictor(
+#         test_transform,
+#         batch_size=1280,
+#         device=config["device"],
+#     )
+#     forecast_it, ts_it = make_evaluation_predictions(
+#         dataset=transformed_testdata,
+#         predictor=predictor,
+#         num_samples=num_samples,
+#     )
+    
+#     forecasts = list(tqdm(forecast_it, total=len(transformed_testdata)))
+#     tss = list(ts_it)
+#     evaluator = light_Evaluator()
+#     metrics, _ = evaluator(tss, forecasts)
+#     metrics = filter_metrics(metrics)
+#     results.append(dict(**metrics))
+
+#     return results
 
 def evaluate_conditional(
     config,
@@ -62,45 +115,70 @@ def evaluate_conditional(
     )
 
     results = []
+    logger.info(f"Evaluating with {num_samples} samples.")
+    results = []
+    if config["setup"] == "forecasting":
+        missing_data_kwargs_list = [
+            {
+                "missing_scenario": "none",
+                "missing_values": 0,
+            }
+        ]
+        config["missing_data_configs"] = missing_data_kwargs_list
+    elif config["setup"] == "missing_values":
+        missing_data_kwargs_list = config["missing_data_configs"]
+    else:
+        raise ValueError(f"Unknown setup {config['setup']}")
 
+    Guidance = guidance_map[config["sampler"]]
+    sampler_kwargs = config["sampler_params"]
     transformed_testdata = transformation.apply(test_dataset, is_train=False)
     test_splitter = create_splitter(
         past_length=config["context_length"] + max(model.lags_seq),
         future_length=config["prediction_length"],
         mode="test",
     )
+    for missing_data_kwargs in missing_data_kwargs_list:
+        sampler = Guidance(
+                model=model,
+                prediction_length=config["prediction_length"],
+                num_samples=num_samples,
+                **missing_data_kwargs,
+                **sampler_kwargs,
+            )
 
-    masking_transform = MaskInput(
-        FieldName.TARGET,
-        FieldName.OBSERVED_VALUES,
-        config["context_length"],
-        config["missing_scenario"],
-        config["missing_values"],
-    )
-    test_transform = test_splitter + masking_transform
+        masking_transform = MaskInput(
+            FieldName.TARGET,
+            FieldName.OBSERVED_VALUES,
+            config["context_length"],
+            config["missing_scenario"],
+            config["missing_values"],
+        )
+        test_transform = test_splitter + masking_transform
 
-    predictor = model.get_predictor(
-        test_transform,
-        batch_size=1280,
-        device=config["device"],
-    )
-    forecast_it, ts_it = make_evaluation_predictions(
-        dataset=transformed_testdata,
-        predictor=predictor,
-        num_samples=num_samples,
-    )
-    forecasts = list(tqdm(forecast_it, total=len(transformed_testdata)))
-    tss = list(ts_it)
-    evaluator = Evaluator()
-    metrics, _ = evaluator(tss, forecasts)
-    metrics = filter_metrics(metrics)
-    results.append(dict(**metrics))
+        predictor =  sampler.get_predictor(
+            test_transform,
+            batch_size=360//num_samples,
+            device=config["device"],
+        )
+        forecast_it, ts_it = make_evaluation_predictions(
+            dataset=transformed_testdata,
+            predictor=predictor,
+            num_samples=num_samples,
+        )
+        forecasts = list(tqdm(forecast_it, total=len(transformed_testdata)))
+        tss = list(ts_it)
+        evaluator = light_Evaluator()
+        metrics, _ = evaluator(tss, forecasts)
+        metrics = filter_metrics(metrics)
+        results.append(dict(**metrics))
 
     return results
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name="ucr_train.yaml")
 def main(cfg: DictConfig):
     training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(cfg)
+    device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")
     num_rolling_evals = int(len(dataset.test) / len(dataset.train))
     training_splitter = create_splitter(
         past_length=cfg["context_length"] + max(model.lags_seq),
@@ -153,7 +231,7 @@ def main(cfg: DictConfig):
                     # maybe no transform if you only want direct autoencoder, or same transform
                     num_batches_per_epoch=cfg["num_batches_per_epoch"]
                 )
-            evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+            #evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
 
         else:
             # Enable pretrain mode
@@ -229,7 +307,7 @@ def main(cfg: DictConfig):
         transformed_valdata = transformation.apply(val_dataset, is_train=True)
         val_loader = ValidationDataLoader(
             transformed_valdata,
-            batch_size=1280,
+            batch_size=360,
             stack_fn=batchify,
             transform=val_splitter + masking_transform,
         )
@@ -243,7 +321,6 @@ def main(cfg: DictConfig):
     dataset_name = cfg["dataset"]
     log_monitor = "train_loss"
 
-    device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")
     filename = dataset_name + "-{epoch:03d}"
 
     data_loader = TrainDataLoader(
@@ -257,12 +334,12 @@ def main(cfg: DictConfig):
     checkpoint_callback = ModelCheckpoint(
         dirpath= save_dir,
         save_top_k=-1,               # Save all checkpoints
-        every_n_epochs=100,           # Save every 100 epochs
+        every_n_epochs=10,           # Save every 100 epochs
         monitor=f"{log_monitor}",
         mode="min",
         filename=filename,
         save_last=True,
-        #save_weights_only=True,
+        save_weights_only=True,
     )
 
     callbacks.append(checkpoint_callback)
@@ -280,25 +357,28 @@ def main(cfg: DictConfig):
         check_val_every_n_epoch=cfg["eval_every"],
     )
     logger.info(f"Logging to {trainer.logger.log_dir}")
-    trainer.fit(
-        model, train_dataloaders=data_loader, val_dataloaders=val_loader
-    )
+    best_ckpt_path = save_dir / "best_checkpoint.ckpt"
+    config_epoch = cfg["max_epochs"]
+    best_file_path = dataset_name+f"-epoch={str(int(config_epoch)-1)}.ckpt"
+    diffusion_ckpt_path = save_dir / best_file_path
+    print('diffusion_ckpt_path: ',diffusion_ckpt_path)
+    if diffusion_ckpt_path.exists():
+        model.load_state_dict(torch.load(diffusion_ckpt_path)["state_dict"], strict=True)
+    else:
+        trainer.fit(model, train_dataloaders=data_loader, val_dataloaders=val_loader )
+        if not best_ckpt_path.exists():
+            print('checkpoint_callback.best_model_path: ',checkpoint_callback.best_model_path)
+            torch.save(
+                torch.load(checkpoint_callback.best_model_path)["state_dict"],
+                best_ckpt_path,
+            )
+        logger.info(f"Loading {best_ckpt_path}.")
+        best_state_dict = torch.load(best_ckpt_path)
+        model.load_state_dict(best_state_dict, strict=True)
     logger.info("Training completed.")
-
-    best_ckpt_path = Path(trainer.logger.log_dir) / "best_checkpoint.ckpt"
-
-    if not best_ckpt_path.exists():
-        torch.save(
-            torch.load(checkpoint_callback.best_model_path)["state_dict"],
-            best_ckpt_path,
-        )
-    logger.info(f"Loading {best_ckpt_path}.")
-    best_state_dict = torch.load(best_ckpt_path)
-    model.load_state_dict(best_state_dict, strict=True)
     config_dict = OmegaConf.to_container(cfg, resolve=True)
-
     metrics = (
-        evaluate_conditional(cfg, model, dataset.test, transformation)
+        evaluate_conditional(cfg, model, dataset.test, transformation, num_samples=cfg["num_samples"])
         if cfg.get("do_final_eval", True)
         else "Final eval not performed"
     )

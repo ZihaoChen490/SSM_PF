@@ -19,7 +19,6 @@ setup: forecasting
 use_features: false
 use_lags: false
 use_validation_set: true
-missing_data_configs: null
 sampler: ddpm
 #############################
 log_dir: "diffbyol"
@@ -39,3 +38,4 @@ missing_scenario: null
 missing_values: 0
 fast_dev_run: false
 num_sanity_val_steps: 0
+missing_data_configs: None

@@ -37,6 +37,7 @@ def update_ema(target_state_dict, source_state_dict, rate=0.99):
                 rate * ema_value + (1.0 - rate) * value.cpu(),
                 non_blocking=True,
             )
+from gluonts.torch.model.predictor import PyTorchPredictor
 
 
 
@@ -141,14 +142,14 @@ class god_dynamight(pl.LightningModule):
                 self.num_feat_static_real
                 + self.num_feat_static_cat
                 + self.num_feat_dynamic_real
-                + 1  # log_scale
+                + 1   
             ),
             init_skip=init_skip,
         )
         print('encoder_input_features', (self.num_feat_static_real
                 + self.num_feat_static_cat
                 + self.num_feat_dynamic_real
-                + 1  # log_scale
+                + 1   
             ))
         self.decoder = TimeSeriesTransformer(
             input_size=backbone_parameters["input_dim"],                   # Dimension of the input
@@ -172,7 +173,7 @@ class god_dynamight(pl.LightningModule):
                 self.num_feat_static_real
                 + self.num_feat_static_cat
                 + self.num_feat_dynamic_real
-                + 1  # log_scale
+                + 1  
             ),
             init_skip=init_skip,
         )
@@ -182,7 +183,7 @@ class god_dynamight(pl.LightningModule):
                 self.num_feat_static_real
                 + self.num_feat_static_cat
                 + self.num_feat_dynamic_real
-                + 1  # log_scale
+                + 1  
             ),
             init_skip=init_skip,
             )
@@ -534,7 +535,6 @@ class god_dynamight(pl.LightningModule):
         # print('features', len(features))
         features = torch.cat(features, dim=-1)
         # print('features', features.shape)
-        self.use_features=True
         if self.use_lags:
             lags = lagged_sequence_values(self.lags_seq,  scaled_prior,  torch.cat([scaled_context, scaled_future], dim=1),   dim=1, )
             x = torch.cat([x[:, :, None], lags], dim=-1)
@@ -542,10 +542,6 @@ class god_dynamight(pl.LightningModule):
             x = x[:, :, None]
         if not self.use_features:
             features = None
-        # print('x', x.shape)
-        # print('scale', scale.shape)
-        # if features is not None:
-        #     print('features', features.shape)
         return x, scale[:, :, None], features
 
     @torch.no_grad()
@@ -578,3 +574,12 @@ class god_dynamight(pl.LightningModule):
 
 
 
+    def get_predictor(self, input_transform, batch_size=40, device=None):
+        return PyTorchPredictor(
+            prediction_length=self.prediction_length,
+            input_names=PREDICTION_INPUT_NAMES,
+            prediction_net=self,
+            batch_size=batch_size,
+            input_transform=input_transform,
+            device=device,
+        )
