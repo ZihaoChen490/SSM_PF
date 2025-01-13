@@ -104,7 +104,7 @@ def evaluate_guidance(
         print('Now we know the late was because the predictor')
         predictor = sampler.get_predictor(
             test_transform,
-            batch_size=360 // num_samples,#1280 // num_samples,
+            batch_size=1280 // num_samples,#1280 // num_samples,
             device=config["device"],
         )
         forecast_it, ts_it = make_evaluation_predictions(
@@ -149,8 +149,7 @@ def evaluate_guidance(
                     num_series_to_plot=10,  # Plot the first 5 series
                     save_dir=save_dir,    # Directory to save plots
                     name="Forecast samples",
-                    wandb_logger=wandb_logger
-                )
+                    wandb_logger=wandb_logger)
         #plot_first([forecasts,past_targets], wandb_logger, save_dir,name="forecasts_sample",past_length=config["context_length"])
 
         metrics = filter_metrics(metrics)
@@ -206,7 +205,7 @@ def run_training(cfg: DictConfig):
                     # maybe no transform if you only want direct autoencoder, or same transform
                     num_batches_per_epoch=cfg["num_batches_per_epoch"]
                 )
-            evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+            #evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
 
         else:
             # Enable pretrain mode
@@ -353,7 +352,49 @@ def run_training(cfg: DictConfig):
         train_dataloaders=data_loader,
         ckpt_path=cfg.ckpt_path,
     )
-    
+        # AFTER normal diffusion/autoencoder training is done
+            # 2) Create a custom DataLoader (or reuse your existing training data)
+    if cfg.get("do_consistency", False):
+        model.consistency_mode = True
+        consistency_loader = TrainDataLoader(
+            dataset=Cached(dataset),
+            batch_size=cfg["batch_size"],
+            stack_fn=batchify,
+            transform=create_splitter(
+                past_length=cfg["context_length"] + max(cfg["lags_seq"]),
+                future_length=cfg["prediction_length"],
+                mode="train",
+            ),
+            num_batches_per_epoch=cfg["num_batches_per_epoch"],
+        )
+            # 3) Define any new trainer settings or callbacks for the consistency stage
+        consistency_callbacks = [
+                # e.g., different checkpoints
+                ModelCheckpoint(
+                    dirpath=save_dir,
+                    monitor="consistency_loss",
+                    mode="min",
+                    filename="consistency-{epoch}",
+                    save_top_k=1,
+                    every_n_epochs=5
+                ),
+                # maybe a progress bar
+                RichProgressBar(),
+            ]
+        consistency_trainer = pl.Trainer(
+            default_root_dir=str(save_dir),
+            max_epochs=cfg.get("consistency_epochs", 25),
+            callbacks=consistency_callbacks,
+            # e.g., same device
+            accelerator="gpu" if torch.cuda.is_available() else None,
+            devices=[int(cfg["device"].split(":")[-1])],
+            enable_progress_bar=True, )
+        # 4) Possibly set a flag inside the model to switch to your consistency loss
+        # 5) Fit again
+        consistency_trainer.fit(model, train_dataloaders=consistency_loader)
+        # 6) Reset flags if needed
+        model.consistency_mode = False
+        print("Consistency Training Complete!")
     config_dict = OmegaConf.to_container(cfg, resolve=True)
     
     metrics = (

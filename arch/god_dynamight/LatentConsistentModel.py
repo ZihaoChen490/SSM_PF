@@ -574,6 +574,9 @@ class god_dynamight(pl.LightningModule):
 
 
 
+        
+
+
     def get_predictor(self, input_transform, batch_size=40, device=None):
         return PyTorchPredictor(
             prediction_length=self.prediction_length,
