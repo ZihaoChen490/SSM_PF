@@ -35,7 +35,7 @@ from utils import (
 from utils.evaluator import evaluate_autoencoder
 import diff_configs
 from callback import EvaluateCallback
-from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance
+from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
 
 import wandb
 
@@ -46,9 +46,24 @@ import pandas as pd
 from utils.data_utils import prepare_dataset_and_transforms
 from sampler._base import explore_latent_noise
 
-guidance_map = {"ddpm": latentDDPMGuidance, "ddim": DDIMGuidance}
+guidance_map = {"ddpm": latentDDPMGuidance, "ddim": latentDDIMGuidance, 'csm':ConsistencyGuidance}
 
-
+def load_pretrained_model(model, pretrain_ckpt_path, device):
+    #print('pretrain_ckpt_path',pretrain_ckpt_path)
+    ckpt = torch.load(pretrain_ckpt_path, map_location=device)
+    state_dict = ckpt["state_dict"]
+    missing_cm_keys = [k for k in model.state_dict().keys() if k.startswith("cm.")]
+    for key in missing_cm_keys:
+        # Map the cm key to an equivalent encoder key (modify as needed)
+        corresponding_encoder_key = key.replace("cm.", "denoiser.")
+        if corresponding_encoder_key in state_dict:
+            state_dict[key] = state_dict[corresponding_encoder_key]
+        else:
+            raise KeyError(
+                f"Cannot find corresponding encoder key for '{key}' in checkpoint!"
+            )            
+    model.load_state_dict(state_dict, strict=True)
+    return model
 
 
 def evaluate_guidance(
@@ -113,11 +128,6 @@ def evaluate_guidance(
             num_samples=num_samples,
         )
         print('Sure, we finnished the make_evaluation_predictions it')
-        # forecast_it, ts_it = make_evaluation_predictions_with_scaling(
-        #     dataset=transformed_testdata,
-        #     predictor=predictor,
-        #     num_samples=num_samples,
-        # )
 
         forecasts = list(tqdm(forecast_it, total=len(transformed_testdata)))
         tss = list(ts_it)
@@ -195,7 +205,7 @@ def run_training(cfg: DictConfig):
     if cfg.get("do_pretrain", False):
         print('pretrain_ckpt_path',pretrain_ckpt_path)
         if pretrain_ckpt_path.exists():
-            model = model.load_from_checkpoint(pretrain_ckpt_path, map_location=device, strict=True)
+            model=load_pretrained_model(model, pretrain_ckpt_path, device)
             print("Hey, we just loaded the pretrained stage.")
             pretrain_loader = TrainDataLoader(
                     dataset=Cached(transformed_data),  # or a subset
@@ -257,9 +267,10 @@ def run_training(cfg: DictConfig):
                 model = model.load_from_checkpoint(best_pretrain_ckpt)
     # Now disable pretrain
     model.pretrain_mode = False   
-    callbacks = []
+    diff_callbacks = []
     model = model.to(device)
 
+    cfg["use_validation_set"] = True
     if cfg["use_validation_set"]:
         transformed_data = transformation.apply(training_data, is_train=True)
         train_val_splitter = OffsetSplitter(
@@ -269,7 +280,7 @@ def run_training(cfg: DictConfig):
         val_data = val_gen.generate_instances(
             cfg["prediction_length"], num_rolling_evals
         )
-        callbacks = [
+        diff_callbacks = [
             EvaluateCallback(
                 context_length=cfg["context_length"],
                 prediction_length=cfg["prediction_length"],
@@ -291,8 +302,7 @@ def run_training(cfg: DictConfig):
     
 
     dataset_name = cfg["dataset"]
-    log_monitor = "train_loss"
-    filename = dataset_name + "-{epoch:03d}"
+    log_monitor = "diffusion_loss"
     data_loader = TrainDataLoader(
         Cached(transformed_data),
         batch_size=cfg["batch_size"],
@@ -311,34 +321,29 @@ def run_training(cfg: DictConfig):
     #         num_plot_examples=3,
     #         noise_scale=noise_scale,
     #     )
-    # raise ValueError("Stop here for debugging")
-    # raise ValueError("Stop here for debugging")
+    print('save_dir',save_dir)
     checkpoint_callback = ModelCheckpoint(
-        dirpath= save_dir,
+        dirpath= str(save_dir),
         save_top_k=-1,               # Save all checkpoints
         every_n_epochs=100,           # Save every 100 epochs
         monitor=f"{log_monitor}",
         mode="min",
-        filename=filename,
+        filename="diff_{epoch:03d}",
         save_last=True,
-        save_weights_only=True,
+        #save_weights_only=True,
     )
-    callbacks.append(checkpoint_callback)
-    callbacks.append(RichProgressBar())
-    
+    diff_callbacks.append(checkpoint_callback)
+    diff_callbacks.append(RichProgressBar())
 
-    
-    #print('callbacks',callbacks)
-    plot_first(data_loader,wandb_logger,save_dir,name="original_test_sample")
-
-    trainer = pl.Trainer(
+    #plot_first(data_loader,wandb_logger,save_dir,name="original_test_sample")
+    diff_trainer = pl.Trainer(
         logger=wandb_logger,
         default_root_dir=str(save_dir),
-        check_val_every_n_epoch=cfg.eval_every,
+        check_val_every_n_epoch=100,#cfg.eval_every,
         max_epochs=cfg["max_epochs"],
-        callbacks=callbacks,
+        callbacks=diff_callbacks,
         num_sanity_val_steps=cfg.num_sanity_val_steps,
-        fast_dev_run=cfg.fast_dev_run,        
+        fast_dev_run=False,        
         accelerator="gpu" if torch.cuda.is_available() else None,
         devices=[int(cfg["device"].split(":")[-1])],
         enable_progress_bar=True,
@@ -346,30 +351,34 @@ def run_training(cfg: DictConfig):
         log_every_n_steps=100,
     )
 
-    #ckpt_path = save_dir / filename
-    trainer.fit(
-        model,
-        train_dataloaders=data_loader,
-        ckpt_path=cfg.ckpt_path,
-    )
-        # AFTER normal diffusion/autoencoder training is done
-            # 2) Create a custom DataLoader (or reuse your existing training data)
+    
+    config_epoch = cfg["max_epochs"]
+    best_file_path = dataset_name+f"-epoch={str(int(config_epoch)-1)}.ckpt"
+    print('dataset_name: ',dataset_name)
+    diffusion_ckpt_path = save_dir / best_file_path
+    print('diffusion_ckpt_path: ',diffusion_ckpt_path)
+    
+    if diffusion_ckpt_path.exists():
+        logger.info(f"Loading {diffusion_ckpt_path}.")
+        model=load_pretrained_model(model, diffusion_ckpt_path, device)
+    
+    else:
+        diff_trainer.fit(model,  train_dataloaders=data_loader)
+        # After training, you can check the save directory:
+        print("Checkpoint directory contents:", list(save_dir.glob("*.ckpt")))
+        best_ckpt_path = save_dir / "best_checkpoint.ckpt"
+        # if not best_ckpt_path.exists():
+        #     print('checkpoint_callback.best_model_path: ',checkpoint_callback.best_model_path)
+        #     torch.save(torch.load(checkpoint_callback.best_model_path)["state_dict"], best_ckpt_path)    
+        # best_state_dict = torch.load(best_ckpt_path)
+        # model.load_state_dict(best_state_dict, strict=True)
+    logger.info("Diffusion Training completed.")
+
     if cfg.get("do_consistency", False):
         model.consistency_mode = True
-        consistency_loader = TrainDataLoader(
-            dataset=Cached(dataset),
-            batch_size=cfg["batch_size"],
-            stack_fn=batchify,
-            transform=create_splitter(
-                past_length=cfg["context_length"] + max(cfg["lags_seq"]),
-                future_length=cfg["prediction_length"],
-                mode="train",
-            ),
-            num_batches_per_epoch=cfg["num_batches_per_epoch"],
-        )
+        consistency_loader = data_loader
             # 3) Define any new trainer settings or callbacks for the consistency stage
         consistency_callbacks = [
-                # e.g., different checkpoints
                 ModelCheckpoint(
                     dirpath=save_dir,
                     monitor="consistency_loss",
@@ -378,36 +387,28 @@ def run_training(cfg: DictConfig):
                     save_top_k=1,
                     every_n_epochs=5
                 ),
-                # maybe a progress bar
                 RichProgressBar(),
             ]
         consistency_trainer = pl.Trainer(
             default_root_dir=str(save_dir),
             max_epochs=cfg.get("consistency_epochs", 25),
             callbacks=consistency_callbacks,
-            # e.g., same device
             accelerator="gpu" if torch.cuda.is_available() else None,
             devices=[int(cfg["device"].split(":")[-1])],
             enable_progress_bar=True, )
-        # 4) Possibly set a flag inside the model to switch to your consistency loss
-        # 5) Fit again
         consistency_trainer.fit(model, train_dataloaders=consistency_loader)
         # 6) Reset flags if needed
         model.consistency_mode = False
         print("Consistency Training Complete!")
     config_dict = OmegaConf.to_container(cfg, resolve=True)
     
-    metrics = (
-        evaluate_guidance(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
+    metrics = (evaluate_guidance(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
         if cfg.get("do_final_eval", True)
-        else "Final eval not performed"
-    )
+        else "Final eval not performed")
     with open( save_dir / "results.yaml", "w") as fp:
-
         yaml.dump(
             {
                 "config": config_dict,
-                "version": trainer.logger.version,
                 "metrics": metrics,
             },
             fp,

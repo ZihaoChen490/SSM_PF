@@ -90,16 +90,21 @@ Consistency model Summary:
 
 
 1  Save the sampling steps. Rather than sample several steps to generate a original image, generate one directly with consistent constraints.
-
 Consistent constraints, boundary conditions of f(\cdot, \epsilon) = 
 use a UNET model.
 
 2  
 
-
 3
 
 
+Updated 0115
+
+1 Time series encoder test, a better VAE, the difference between other vae like beta-vae and the f-VAE
+
+2 the metric, each metric figure it out, which is good, which is bad, and why.
+
+3 the consistent guidance and cm model, make sure it works.
 
 
 

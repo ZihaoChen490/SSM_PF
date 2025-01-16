@@ -1,1 +1,1 @@
-from .LatentConsistentModel import god_dynamight
+from .LatentConsistentModel import god_dynamight, consistency_god_dynamight

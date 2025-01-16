@@ -13,7 +13,7 @@ from gluonts.evaluation import make_evaluation_predictions, Evaluator
 from gluonts.transform import TestSplitSampler, InstanceSplitter
 from pytorch_lightning import Callback
 
-from sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance
+from sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance
 from score import linear_pred_score
 from utils.train_utils import ConcatDataset
 import wandb
@@ -179,7 +179,7 @@ class EvaluateCallback(Callback):
         transformation,
         test_dataset,
         val_dataset,
-        eval_every=50,
+        eval_every=100,
     ):
         super().__init__()
         self.context_length = context_length
@@ -203,6 +203,8 @@ class EvaluateCallback(Callback):
             self.Guidance = latentDDPMGuidance
         elif sampler == "ddim":
             self.Guidance = latentDDIMGuidance
+        elif sampler == "csm":
+            self.Guidance = ConsistencyGuidance
         else:
             raise ValueError(f"Unknown sampler type: {sampler}")
 
@@ -241,7 +243,7 @@ class EvaluateCallback(Callback):
                 )
                 predictor_pytorch = og.get_predictor(
                     prediction_splitter,
-                    batch_size=1024 // self.num_samples,
+                    batch_size=360 // self.num_samples,
                     device=device,
                 )
                 evaluator = Evaluator()
@@ -284,6 +286,7 @@ class EvaluateCallback(Callback):
             pl_module.denoiser.load_state_dict(
                 self.original_state_dict, strict=True
             )
+            ckpt_path = Path(trainer.default_root_dir) / f"diff_epoch_{pl_module.current_epoch+1}.ckpt"
             pl_module.train()
 
 

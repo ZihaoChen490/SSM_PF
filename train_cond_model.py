@@ -319,7 +319,7 @@ def main(cfg: DictConfig):
         log_monitor = "train_loss"
     print('Hey, we load the datasets')
     dataset_name = cfg["dataset"]
-    log_monitor = "train_loss"
+    log_monitor = "diffusion_loss"
 
     filename = dataset_name + "-{epoch:03d}"
 
@@ -334,7 +334,7 @@ def main(cfg: DictConfig):
     checkpoint_callback = ModelCheckpoint(
         dirpath= save_dir,
         save_top_k=-1,               # Save all checkpoints
-        every_n_epochs=10,           # Save every 100 epochs
+        every_n_epochs=5,           # Save every 100 epochs
         monitor=f"{log_monitor}",
         mode="min",
         filename=filename,
@@ -354,7 +354,7 @@ def main(cfg: DictConfig):
         callbacks=callbacks,
         default_root_dir=save_dir,
         gradient_clip_val=cfg.get("gradient_clip_val", None),
-        check_val_every_n_epoch=cfg["eval_every"],
+        check_val_every_n_epoch=5,#cfg["eval_every"],
     )
     logger.info(f"Logging to {trainer.logger.log_dir}")
     best_ckpt_path = save_dir / "best_checkpoint.ckpt"

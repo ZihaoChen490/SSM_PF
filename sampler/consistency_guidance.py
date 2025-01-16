@@ -3,7 +3,7 @@
 import torch
 import torch.nn.functional as F
 from sampler.latent_guidance import latentGuidance
-from arch.god_dynamight import god_dynamight
+from arch.god_dynamight import god_dynamight, consistency_god_dynamight
 
 def append_dims(x, target_dims):
     """Appends dimensions to the end of a tensor until it has target_dims dimensions."""
@@ -35,11 +35,22 @@ def get_weightings(weight_schedule, snrs, sigma_data):
         raise NotImplementedError()
     return weightings
 
+def get_sigmas_karras(n, sigma_min, sigma_max, rho=7.0, device="cpu"):
+    """Constructs the noise schedule of Karras et al. (2022)."""
+    ramp = torch.linspace(0, 1, n)
+    min_inv_rho = sigma_min ** (1 / rho)
+    max_inv_rho = sigma_max ** (1 / rho)
+    sigmas = (max_inv_rho + ramp * (min_inv_rho - max_inv_rho)) ** rho
+    return append_zero(sigmas).to(device)
+
+
+def append_zero(x):
+    return torch.cat([x, x.new_zeros([1])])
 
 class ConsistencyGuidance(latentGuidance):
     def __init__(
         self,
-        model: god_dynamight,
+        model: consistency_god_dynamight,
         prediction_length: int,
         scale: float = 1.0,
         num_samples: int = 1,
@@ -64,23 +75,7 @@ class ConsistencyGuidance(latentGuidance):
     def consistency_loss(self, y_pred, y_consistency):
         return F.mse_loss(y_pred, y_consistency)
 
-    def _reverse_consistency_sampling(self, observation, observation_mask, features, base_scale):
-        device = observation.device
-        batch_size = observation.shape[0]
-        seq = torch.randn_like(observation)
 
-        for step in range(self.consistency_steps):
-            t = torch.randint(0, self.model.timesteps, (batch_size,), device=device).long()
-            y_pred = self.model.p_sample(seq, t, step, features)
-            consistency_target = self.model.fast_denoise(seq, t, features)
-            loss = self.consistency_loss(y_pred, consistency_target)
-            grad = torch.autograd.grad(loss, y_pred, retain_graph=True)[0]  # Shape: same as y_pred
-
-            # Update the sequence based on consistency
-            seq = y_pred - self.lambda_consistency * grad  # Simplified update
-            # Note: Proper gradient handling may require more sophisticated approaches
-
-        return seq
 
     @torch.no_grad()
     def _consistency_sampling(self, observation, observation_mask, features):
@@ -96,267 +91,198 @@ class ConsistencyGuidance(latentGuidance):
         t_in = torch.full((batch_size,), max_t, device=device, dtype=torch.long)
         t_out = torch.zeros((batch_size,), device=device, dtype=torch.long)
 
-        seq_denoised = self.consistency_model(seq, t_in, t_out, features)
+        predicted_noise ,seq_denoised = self.model.consistent_denoise(self.model.cm, seq, t_in)
 
         # 3) Decode from latent to data space
         seq_clean = self.model.decoder(seq_denoised, features)
         return seq_clean
     
-    def guide(self, observation, observation_mask, features, base_scale):
-        return self._reverse_consistency_sampling(
-            observation, observation_mask, features, base_scale
-        )
 
-    def consistency_guide(self, observation, observation_mask, features, base_scale):
+
+    def guide(self, observation, observation_mask, features, base_scale):
         
         # For single-step approach:
-        return self._consistency_sampling(observation, observation_mask, features, base_scale)
+        return self._consistency_sampling(observation, observation_mask, features)
     
     
 
+from abc import ABC, abstractmethod
+
+import numpy as np
+import torch as th
+from scipy.stats import norm
+import torch.distributed as dist
 
 
-    def consistency_losses(
-        self,
-        model,
-        x_start,
-        num_scales,
-        model_kwargs=None,
-        target_model=None,
-        teacher_model=None,
-        teacher_diffusion=None,
-        noise=None,
-    ):
-        if model_kwargs is None:
-            model_kwargs = {}
-        if noise is None:
-            noise = torch.randn_like(x_start)
+def create_named_schedule_sampler(name, diffusion):
+    """
+    Create a ScheduleSampler from a library of pre-defined samplers.
 
-        dims = x_start.ndim
+    :param name: the name of the sampler.
+    :param diffusion: the diffusion object to sample for.
+    """
+    if name == "uniform":
+        return UniformSampler(diffusion)
+    elif name == "loss-second-moment":
+        return LossSecondMomentResampler(diffusion)
+    elif name == "lognormal":
+        return LogNormalSampler()
+    else:
+        raise NotImplementedError(f"unknown schedule sampler: {name}")
 
-        def denoise_fn(x, t):
-            return self.denoise(model, x, t, **model_kwargs)[1]
 
-        if target_model:
+class ScheduleSampler(ABC):
+    """
+    A distribution over timesteps in the diffusion process, intended to reduce
+    variance of the objective.
 
-            @torch.no_grad()
-            def target_denoise_fn(x, t):
-                return self.denoise(target_model, x, t, **model_kwargs)[1]
+    By default, samplers perform unbiased importance sampling, in which the
+    objective's mean is unchanged.
+    However, subclasses may override sample() to change how the resampled
+    terms are reweighted, allowing for actual changes in the objective.
+    """
 
-        else:
-            raise NotImplementedError("Must have a target model")
+    @abstractmethod
+    def weights(self):
+        """
+        Get a numpy array of weights, one per diffusion step.
 
-        if teacher_model:
+        The weights needn't be normalized, but must be positive.
+        """
 
-            @torch.no_grad()
-            def teacher_denoise_fn(x, t):
-                return teacher_diffusion.denoise(teacher_model, x, t, **model_kwargs)[1]
+    def sample(self, batch_size, device):
+        """
+        Importance-sample timesteps for a batch.
 
-        @torch.no_grad()
-        def heun_solver(samples, t, next_t, x0):
-            x = samples
-            if teacher_model is None:
-                denoiser = x0
+        :param batch_size: the number of timesteps.
+        :param device: the torch device to save to.
+        :return: a tuple (timesteps, weights):
+                 - timesteps: a tensor of timestep indices.
+                 - weights: a tensor of weights to scale the resulting losses.
+        """
+        w = self.weights()
+        p = w / np.sum(w)
+        indices_np = np.random.choice(len(p), size=(batch_size,), p=p)
+        indices = th.from_numpy(indices_np).long().to(device)
+        weights_np = 1 / (len(p) * p[indices_np])
+        weights = th.from_numpy(weights_np).float().to(device)
+        return indices, weights
+
+
+class UniformSampler(ScheduleSampler):
+    def __init__(self, diffusion):
+        self.diffusion = diffusion
+        self._weights = np.ones([diffusion.num_timesteps])
+
+    def weights(self):
+        return self._weights
+
+
+class LossAwareSampler(ScheduleSampler):
+    def update_with_local_losses(self, local_ts, local_losses):
+        """
+        Update the reweighting using losses from a model.
+
+        Call this method from each rank with a batch of timesteps and the
+        corresponding losses for each of those timesteps.
+        This method will perform synchronization to make sure all of the ranks
+        maintain the exact same reweighting.
+
+        :param local_ts: an integer Tensor of timesteps.
+        :param local_losses: a 1D Tensor of losses.
+        """
+        batch_sizes = [
+            th.tensor([0], dtype=th.int32, device=local_ts.device)
+            for _ in range(dist.get_world_size())
+        ]
+        dist.all_gather(
+            batch_sizes,
+            th.tensor([len(local_ts)], dtype=th.int32, device=local_ts.device),
+        )
+
+        # Pad all_gather batches to be the maximum batch size.
+        batch_sizes = [x.item() for x in batch_sizes]
+        max_bs = max(batch_sizes)
+
+        timestep_batches = [th.zeros(max_bs).to(local_ts) for bs in batch_sizes]
+        loss_batches = [th.zeros(max_bs).to(local_losses) for bs in batch_sizes]
+        dist.all_gather(timestep_batches, local_ts)
+        dist.all_gather(loss_batches, local_losses)
+        timesteps = [
+            x.item() for y, bs in zip(timestep_batches, batch_sizes) for x in y[:bs]
+        ]
+        losses = [x.item() for y, bs in zip(loss_batches, batch_sizes) for x in y[:bs]]
+        self.update_with_all_losses(timesteps, losses)
+
+    @abstractmethod
+    def update_with_all_losses(self, ts, losses):
+        """
+        Update the reweighting using losses from a model.
+
+        Sub-classes should override this method to update the reweighting
+        using losses from the model.
+
+        This method directly updates the reweighting without synchronizing
+        between workers. It is called by update_with_local_losses from all
+        ranks with identical arguments. Thus, it should have deterministic
+        behavior to maintain state across workers.
+
+        :param ts: a list of int timesteps.
+        :param losses: a list of float losses, one per timestep.
+        """
+
+
+class LossSecondMomentResampler(LossAwareSampler):
+    def __init__(self, diffusion, history_per_term=10, uniform_prob=0.001):
+        self.diffusion = diffusion
+        self.history_per_term = history_per_term
+        self.uniform_prob = uniform_prob
+        self._loss_history = np.zeros(
+            [diffusion.num_timesteps, history_per_term], dtype=np.float64
+        )
+        self._loss_counts = np.zeros([diffusion.num_timesteps], dtype=np.int)
+
+    def weights(self):
+        if not self._warmed_up():
+            return np.ones([self.diffusion.num_timesteps], dtype=np.float64)
+        weights = np.sqrt(np.mean(self._loss_history**2, axis=-1))
+        weights /= np.sum(weights)
+        weights *= 1 - self.uniform_prob
+        weights += self.uniform_prob / len(weights)
+        return weights
+
+    def update_with_all_losses(self, ts, losses):
+        for t, loss in zip(ts, losses):
+            if self._loss_counts[t] == self.history_per_term:
+                # Shift out the oldest loss term.
+                self._loss_history[t, :-1] = self._loss_history[t, 1:]
+                self._loss_history[t, -1] = loss
             else:
-                denoiser = teacher_denoise_fn(x, t)
+                self._loss_history[t, self._loss_counts[t]] = loss
+                self._loss_counts[t] += 1
 
-            d = (x - denoiser) / append_dims(t, dims)
-            samples = x + d * append_dims(next_t - t, dims)
-            if teacher_model is None:
-                denoiser = x0
-            else:
-                denoiser = teacher_denoise_fn(samples, next_t)
+    def _warmed_up(self):
+        return (self._loss_counts == self.history_per_term).all()
 
-            next_d = (samples - denoiser) / append_dims(next_t, dims)
-            samples = x + (d + next_d) * append_dims((next_t - t) / 2, dims)
 
-            return samples
+class LogNormalSampler:
+    def __init__(self, p_mean=-1.2, p_std=1.2, even=False):
+        self.p_mean = p_mean
+        self.p_std = p_std
+        self.even = even
+        if self.even:
+            self.inv_cdf = lambda x: norm.ppf(x, loc=p_mean, scale=p_std)
+            self.rank, self.size = dist.get_rank(), dist.get_world_size()
 
-        @torch.no_grad()
-        def euler_solver(samples, t, next_t, x0):
-            x = samples
-            if teacher_model is None:
-                denoiser = x0
-            else:
-                denoiser = teacher_denoise_fn(x, t)
-            d = (x - denoiser) / append_dims(t, dims)
-            samples = x + d * append_dims(next_t - t, dims)
-
-            return samples
-
-        indices = torch.randint(
-            0, num_scales - 1, (x_start.shape[0],), device=x_start.device
-        )
-
-        t = self.sigma_max ** (1 / self.rho) + indices / (num_scales - 1) * (
-            self.sigma_min ** (1 / self.rho) - self.sigma_max ** (1 / self.rho)
-        )
-        t = t**self.rho
-
-        t2 = self.sigma_max ** (1 / self.rho) + (indices + 1) / (num_scales - 1) * (
-            self.sigma_min ** (1 / self.rho) - self.sigma_max ** (1 / self.rho)
-        )
-        t2 = t2**self.rho
-
-        x_t = x_start + noise * append_dims(t, dims)
-
-        dropout_state = torch.get_rng_state()
-        distiller = denoise_fn(x_t, t)
-
-        if teacher_model is None:
-            x_t2 = euler_solver(x_t, t, t2, x_start).detach()
+    def sample(self, bs, device):
+        if self.even:
+            # buckets = [1/G]
+            start_i, end_i = self.rank * bs, (self.rank + 1) * bs
+            global_batch_size = self.size * bs
+            locs = (th.arange(start_i, end_i) + th.rand(bs)) / global_batch_size
+            log_sigmas = th.tensor(self.inv_cdf(locs), dtype=th.float32, device=device)
         else:
-            x_t2 = heun_solver(x_t, t, t2, x_start).detach()
-
-        torch.set_rng_state(dropout_state)
-        distiller_target = target_denoise_fn(x_t2, t2)
-        distiller_target = distiller_target.detach()
-
-        snrs = self.get_snr(t)
-        weights = get_weightings(self.weight_schedule, snrs, self.sigma_data)
-        if self.loss_norm == "l1":
-            diffs = torch.abs(distiller - distiller_target)
-            loss = mean_flat(diffs) * weights
-        elif self.loss_norm == "l2":
-            diffs = (distiller - distiller_target) ** 2
-            loss = mean_flat(diffs) * weights
-        elif self.loss_norm == "l2-32":
-            distiller = F.interpolate(distiller, size=32, mode="bilinear")
-            distiller_target = F.interpolate(
-                distiller_target,
-                size=32,
-                mode="bilinear",
-            )
-            diffs = (distiller - distiller_target) ** 2
-            loss = mean_flat(diffs) * weights
-        elif self.loss_norm == "lpips":
-            if x_start.shape[-1] < 256:
-                distiller = F.interpolate(distiller, size=224, mode="bilinear")
-                distiller_target = F.interpolate(
-                    distiller_target, size=224, mode="bilinear"
-                )
-
-            loss = (
-                self.lpips_loss(
-                    (distiller + 1) / 2.0,
-                    (distiller_target + 1) / 2.0,
-                )
-                * weights
-            )
-        else:
-            raise ValueError(f"Unknown loss norm {self.loss_norm}")
-
-        terms = {}
-        terms["loss"] = loss
-
-        return terms
-
-    def progdist_losses(
-        self,
-        model,
-        x_start,
-        num_scales,
-        model_kwargs=None,
-        teacher_model=None,
-        teacher_diffusion=None,
-        noise=None,
-    ):
-        if model_kwargs is None:
-            model_kwargs = {}
-        if noise is None:
-            noise = torch.randn_like(x_start)
-
-        dims = x_start.ndim
-
-        def denoise_fn(x, t):
-            return self.denoise(model, x, t, **model_kwargs)[1]
-
-        @torch.no_grad()
-        def teacher_denoise_fn(x, t):
-            return teacher_diffusion.denoise(teacher_model, x, t, **model_kwargs)[1]
-
-        @torch.no_grad()
-        def euler_solver(samples, t, next_t):
-            x = samples
-            denoiser = teacher_denoise_fn(x, t)
-            d = (x - denoiser) / append_dims(t, dims)
-            samples = x + d * append_dims(next_t - t, dims)
-
-            return samples
-
-        @torch.no_grad()
-        def euler_to_denoiser(x_t, t, x_next_t, next_t):
-            denoiser = x_t - append_dims(t, dims) * (x_next_t - x_t) / append_dims(
-                next_t - t, dims
-            )
-            return denoiser
-
-        indices = torch.randint(0, num_scales, (x_start.shape[0],), device=x_start.device)
-
-        t = self.sigma_max ** (1 / self.rho) + indices / num_scales * (
-            self.sigma_min ** (1 / self.rho) - self.sigma_max ** (1 / self.rho)
-        )
-        t = t**self.rho
-
-        t2 = self.sigma_max ** (1 / self.rho) + (indices + 0.5) / num_scales * (
-            self.sigma_min ** (1 / self.rho) - self.sigma_max ** (1 / self.rho)
-        )
-        t2 = t2**self.rho
-
-        t3 = self.sigma_max ** (1 / self.rho) + (indices + 1) / num_scales * (
-            self.sigma_min ** (1 / self.rho) - self.sigma_max ** (1 / self.rho)
-        )
-        t3 = t3**self.rho
-
-        x_t = x_start + noise * append_dims(t, dims)
-
-        denoised_x = denoise_fn(x_t, t)
-
-        x_t2 = euler_solver(x_t, t, t2).detach()
-        x_t3 = euler_solver(x_t2, t2, t3).detach()
-
-        target_x = euler_to_denoiser(x_t, t, x_t3, t3).detach()
-
-        snrs = self.get_snr(t)
-        weights = get_weightings(self.weight_schedule, snrs, self.sigma_data)
-        if self.loss_norm == "l1":
-            diffs = torch.abs(denoised_x - target_x)
-            loss = mean_flat(diffs) * weights
-        elif self.loss_norm == "l2":
-            diffs = (denoised_x - target_x) ** 2
-            loss = mean_flat(diffs) * weights
-        elif self.loss_norm == "lpips":
-            if x_start.shape[-1] < 256:
-                denoised_x = F.interpolate(denoised_x, size=224, mode="bilinear")
-                target_x = F.interpolate(target_x, size=224, mode="bilinear")
-            loss = (
-                self.lpips_loss(
-                    (denoised_x + 1) / 2.0,
-                    (target_x + 1) / 2.0,
-                )
-                * weights
-            )
-        else:
-            raise ValueError(f"Unknown loss norm {self.loss_norm}")
-
-        terms = {}
-        terms["loss"] = loss
-
-        return terms
-
-    def denoise(self, model, x_t, sigmas, **model_kwargs):
-        import torch.distributed as dist
-
-        if not self.distillation:
-            c_skip, c_out, c_in = [
-                append_dims(x, x_t.ndim) for x in self.get_scalings(sigmas)
-            ]
-        else:
-            c_skip, c_out, c_in = [
-                append_dims(x, x_t.ndim)
-                for x in self.get_scalings_for_boundary_condition(sigmas)
-            ]
-        rescaled_t = 1000 * 0.25 * torch.log(sigmas + 1e-44)
-        model_output = model(c_in * x_t, rescaled_t, **model_kwargs)
-        denoised = c_out * model_output + c_skip * x_t
-        return model_output, denoised
+            log_sigmas = self.p_mean + self.p_std * th.randn(bs, device=device)
+        sigmas = th.exp(log_sigmas)
+        weights = th.ones_like(sigmas)
+        return sigmas, weights

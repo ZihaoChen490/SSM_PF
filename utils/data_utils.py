@@ -2,7 +2,7 @@
 
 import torch
 from datasets import get_gts_dataset
-from arch.god_dynamight import god_dynamight
+from arch.god_dynamight import god_dynamight, consistency_god_dynamight
 
 from gluonts.dataset.split import OffsetSplitter
 from .train_utils import create_transforms_multifeatures,create_transforms
@@ -27,7 +27,7 @@ import diff_configs
 
 
 def create_dynamight_model(config):
-    model = god_dynamight(
+    model = consistency_god_dynamight(
         **getattr(diff_configs, config["diffusion_config"]),
         freq=config["freq"],
         use_features=config["use_features"],

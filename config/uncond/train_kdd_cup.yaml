@@ -15,8 +15,8 @@ num_batches_per_epoch: 128
 batch_size: 64
 # Used only in callback,
 # the final evaluation uses 100 samples
-num_samples: 16
-sampler: ddpm
+num_samples: 100
+sampler: csm
 sampler_params:
   guidance: quantile
   scale: 1
@@ -39,3 +39,4 @@ pretrain_epochs: 100
 fast_dev_run: false
 num_sanity_val_steps: 0
 ckpt_path: null
+do_consistency: true

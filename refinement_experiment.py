@@ -145,7 +145,7 @@ def forecast_guidance(
         **base_model_kwargs,
     ).get_predictor(
         input_transform=test_splitter,
-        batch_size=1280 // config["num_samples"],
+        batch_size=360 // config["num_samples"],
         device=config["device"],
     )
     print('now we start the fcst_iter')

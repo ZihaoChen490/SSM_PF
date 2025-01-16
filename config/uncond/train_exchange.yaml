@@ -38,3 +38,4 @@ seed: 42
 missing_data_configs: null
 log_dir: "diffbyol"
 ckpt_path: null
+do_consistency: true
