@@ -27,7 +27,7 @@ from sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance # Ensure corr
 from sampler.consistency_guidance import ConsistencyGuidance
 guidance_map = {
     "ddpm": latentDDPMGuidance,
-    "ddim": DDIMGuidance,
+    "ddim": latentDDIMGuidance,
     "csm": ConsistencyGuidance,  # Add your guidance class here
 }
 from gluonts.transform import Chain, AddObservedValuesIndicator, InstanceSplitter

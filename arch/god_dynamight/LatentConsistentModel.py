@@ -202,7 +202,7 @@ class god_dynamight(pl.LightningModule):
             ),
             init_skip=init_skip,
         )
-        self.flow = ConditionalFlow(latent_dim=11, num_flows=56)
+        self.flow = ConditionalFlow(latent_dim=13, num_flows=5)
 
         print('encoder_input_features', (self.num_feat_static_real
                 + self.num_feat_static_cat
@@ -526,9 +526,9 @@ class god_dynamight(pl.LightningModule):
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
 
         # Encode
-        z0, mu, log_var = self.encoder(x, t=t, features=features)
+        z, mu, log_var = self.encoder(x, t=t, features=features)
         
-        z, log_det = self.flow(z0, condition=features)  # condition can be chosen as needed
+        #z, log_det = self.flow(z, condition=features)  # condition can be chosen as needed
 
         # Decode
         x_recon = self.decoder(z, features)
@@ -539,14 +539,14 @@ class god_dynamight(pl.LightningModule):
         # Adjust KL divergence with the flow transformation (Change of variables)
         # The final KL becomes:
         #    KL(q(z|x) || p(z)) = KL(q(z0|x) || p(z)) - log_det
-        kl_loss = base_kl - log_det  # Depending on your sign conventions, you might add instead
+        #kl_loss = base_kl - log_det  # Depending on your sign conventions, you might add instead
         # Adversarial Loss (Assuming you have a discriminator `self.discriminator`)
         D_real = self.discriminator(x, t)
         D_fake = self.discriminator(x_recon.detach(), t)
         adv_loss = -torch.mean(torch.log(D_real) + torch.log(1. - D_fake))
         # print('adv_loss', adv_loss)
         # print('recon_loss', recon_loss)
-        # # Regularization Loss
+        # Regularization Loss
         if self.regularization == 'kl':
             kl_loss = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp())
         elif self.regularization == 'vq':
@@ -554,7 +554,7 @@ class god_dynamight(pl.LightningModule):
             vq_loss = 0.0  # Your VQ loss implementation
         else:
             kl_loss = 0.0
-        
+        kl_loss = torch.mean(kl_loss)
         # Total Autoencoder Loss
         total_loss = recon_loss + self.adv_weight * adv_loss + self.regularization_weight * kl_loss
         
