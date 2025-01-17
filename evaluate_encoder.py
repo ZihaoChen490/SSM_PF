@@ -47,12 +47,7 @@ import pandas as pd
 from utils.data_utils import prepare_dataset_and_transforms
 from sampler._base import explore_latent_noise
 
-
-
-
 guidance_map = {"ddpm": latentDDPMGuidance, "ddim": latentDDIMGuidance}
-
-
 
 
 def evaluate_guidance(
