@@ -119,7 +119,7 @@ def evaluate_guidance(
         print('Now we know the late was because the predictor')
         predictor = sampler.get_predictor(
             test_transform,
-            batch_size=1280 // num_samples,#1280 // num_samples,
+            batch_size=360 // num_samples,#1280 // num_samples,
             device=config["device"],
         )
         forecast_it, ts_it = make_evaluation_predictions(
@@ -401,7 +401,6 @@ def run_training(cfg: DictConfig):
         model.consistency_mode = False
         print("Consistency Training Complete!")
     config_dict = OmegaConf.to_container(cfg, resolve=True)
-    
     metrics = (evaluate_guidance(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
         if cfg.get("do_final_eval", True)
         else "Final eval not performed")

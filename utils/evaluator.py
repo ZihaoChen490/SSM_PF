@@ -285,11 +285,14 @@ def evaluate_autoencoder(
     save_dir="./evaluation_results",
     wandb_logger=None,
     num_examples=5,
-    channels_to_plot=3,):
+    channels_to_plot=3,
+):
+    from pytorch_fid.fid_score import calculate_fid_given_paths  # Ensure you've installed pytorch-fid
+
     device = next(model.encoder.parameters()).device
     model.eval()
-    real_series_dir = save_dir/ "real_samples"
-    generated_series_dir = save_dir / "generated_samples"
+    real_series_dir = os.path.join(save_dir, "real_samples")
+    generated_series_dir = os.path.join(save_dir, "generated_samples")
     os.makedirs(save_dir, exist_ok=True)
     os.makedirs(real_series_dir, exist_ok=True)
     os.makedirs(generated_series_dir, exist_ok=True)
@@ -305,7 +308,10 @@ def evaluate_autoencoder(
 
     with torch.no_grad():
         for batch_idx, batch in enumerate(data_loader):
-            batch = {k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
+            batch = {
+                k: v.to(device) if isinstance(v, torch.Tensor) else v
+                for k, v in batch.items()
+            }
 
             x, _, features = model._extract_features(batch)
             if features is not None:
@@ -325,29 +331,44 @@ def evaluate_autoencoder(
 
             # Save real and generated time series for analysis
             for i in range(x.size(0)):
-                # Save time series as CSV
-                real_series_path = os.path.join(real_series_dir, f"real_{batch_idx}_{i}.csv")
-                generated_series_path = os.path.join(generated_series_dir, f"generated_{batch_idx}_{i}.csv")
+                # Save time series as CSV (for time series analysis)
+                real_series_path = os.path.join(
+                    real_series_dir, f"real_{batch_idx}_{i}.csv"
+                )
+                generated_series_path = os.path.join(
+                    generated_series_dir, f"generated_{batch_idx}_{i}.csv"
+                )
 
-                pd.DataFrame(x[i].cpu().numpy()).to_csv(real_series_path, index=False, header=False)
-                pd.DataFrame(recon[i].cpu().numpy()).to_csv(generated_series_path, index=False, header=False)
+                pd.DataFrame(x[i].cpu().numpy()).to_csv(
+                    real_series_path, index=False, header=False
+                )
+                pd.DataFrame(recon[i].cpu().numpy()).to_csv(
+                    generated_series_path, index=False, header=False
+                )
 
                 # Optionally, save time series as plots
                 if examples_saved < num_examples:
                     plt.figure()
-                    for ch in range(min(channels_to_plot, x.size(1))):  # Plot a few channels
+                    for ch in range(min(channels_to_plot, x.size(1))):
                         plt.plot(x[i, ch].cpu().numpy(), label=f"Real Channel {ch}")
-                        plt.plot(recon[i, ch].cpu().numpy(), label=f"Generated Channel {ch}", linestyle="dashed")
+                        plt.plot(
+                            recon[i, ch].cpu().numpy(),
+                            label=f"Generated Channel {ch}",
+                            linestyle="dashed",
+                        )
                     plt.legend()
                     plt.title(f"Time Series Comparison (Sample {batch_idx}_{i})")
-                    plt.savefig(os.path.join(save_dir, f"comparison_{batch_idx}_{i}.png"))
+                    plt.savefig(
+                        os.path.join(save_dir, f"comparison_{batch_idx}_{i}.png")
+                    )
                     plt.close()
                     examples_saved += 1
 
             # Compute Correlational Score
             for i in range(x.size(0)):
                 corr_real, _ = pearsonr(
-                    x[i].cpu().numpy().flatten(), recon[i].cpu().numpy().flatten()
+                    x[i].cpu().numpy().flatten(),
+                    recon[i].cpu().numpy().flatten(),
                 )
                 correlation_scores.append(corr_real)
 
@@ -355,14 +376,18 @@ def evaluate_autoencoder(
             if hasattr(model, "discriminator"):
                 real_preds = model.discriminator(x, t)
                 fake_preds = model.discriminator(recon.detach(), t)
-                disc_score = -torch.mean(torch.log(real_preds) + torch.log(1.0 - fake_preds)).item()
+                disc_score = (
+                    -torch.mean(torch.log(real_preds) + torch.log(1.0 - fake_preds)).item()
+                )
                 discriminator_scores.append(disc_score)
 
             # Predictive Score (if predictor available)
             if hasattr(model, "predictor"):
                 pred_real = model.predictor(x)
                 pred_fake = model.predictor(recon)
-                pred_score = mean_squared_error(pred_real.cpu().numpy(), pred_fake.cpu().numpy())
+                pred_score = mean_squared_error(
+                    pred_real.cpu().numpy(), pred_fake.cpu().numpy()
+                )
                 predictive_scores.append(pred_score)
 
             # Save Reconstructions
@@ -376,7 +401,10 @@ def evaluate_autoencoder(
 
                     plt.figure(figsize=(10, 4))
                     for channel in range(min(channels_to_plot, original.shape[1])):
-                        plt.plot(original[:, channel], label=f"Original Channel {channel+1}")
+                        plt.plot(
+                            original[:, channel],
+                            label=f"Original Channel {channel+1}",
+                        )
                         plt.plot(
                             reconstructed[:, channel],
                             linestyle="--",
@@ -388,26 +416,43 @@ def evaluate_autoencoder(
                     plt.xlabel("Time Steps")
                     plt.ylabel("Value")
 
-                    plot_path = os.path.join(save_dir, f"reconstruction_{examples_saved + 1}.png")
+                    plot_path = os.path.join(
+                        save_dir, f"reconstruction_{examples_saved + 1}.png"
+                    )
                     plt.savefig(plot_path)
                     plt.close()
 
                     if wandb_logger is not None:
-                        wandb_logger.experiment.log({f"Reconstruction {examples_saved + 1}": wandb.Image(plot_path)})
+                        wandb_logger.experiment.log(
+                            {
+                                f"Reconstruction {examples_saved + 1}": wandb.Image(
+                                    plot_path
+                                )
+                            }
+                        )
 
                     examples_saved += 1
 
     # Compute Final Metrics
     mse = total_loss / total_samples
 
-    # # FID Score Calculation
-    # fid_score = calculate_fid_given_paths(
-    #     [real_series_dir, generated_series_dir],
-    #     batch_size=50,
-    #     device=device,
-    #     dims=2048,
-    #     num_workers=4,
-    # )
+    # 1) FID Score Calculation (note this is for images, so we are using CSV
+    #    directories, which won't work by default for `calculate_fid_given_paths`.
+    #    If you truly want FID for time series, see instructions below for adapting
+    #    a time-series feature extractor.
+    fid_score = None
+    try:
+        # Adapt the next line if you have actual image data or have converted
+        # your time series to images. For CSV-based data, you'll need a custom pipeline.
+        fid_score = calculate_fid_given_paths(
+            [real_series_dir, generated_series_dir],
+            batch_size=50,
+            device=device.type,
+            dims=2048,
+            num_workers=4,
+        )
+    except Exception as e:
+        print("Error computing FID (likely due to non-image data):", e)
 
     avg_corr = np.mean(correlation_scores)
     avg_disc = np.mean(discriminator_scores) if discriminator_scores else None
@@ -415,7 +460,7 @@ def evaluate_autoencoder(
 
     metrics = {
         "MSE": mse,
-        #"FID": fid_score,
+        "FID": fid_score,
         "Correlational Score": avg_corr,
         "Discriminative Score": avg_disc,
         "Predictive Score": avg_pred,

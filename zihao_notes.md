@@ -100,9 +100,9 @@ use a UNET model.
 
 Updated 0115
 
-1 Time series encoder test, a better VAE, the difference between other vae like beta-vae and the f-VAE
+1 Time series encoder test, a better VAE, the difference between other vae like beta-vae and the f-VAE ??(test)
 
-2 the metric, each metric figure it out, which is good, which is bad, and why.
+2 the metric, each metric figure it out, which is good, which is bad, and why. (FID)
 
 3 the consistent guidance and cm model, make sure it works.
 
