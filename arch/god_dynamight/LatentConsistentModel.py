@@ -553,10 +553,14 @@ class god_dynamight(pl.LightningModule):
         # Adversarial Loss (Assuming you have a discriminator `self.discriminator`)
         D_real = self.discriminator(x, t)
         D_fake = self.discriminator(x_recon.detach(), t)
+        D_real = torch.clamp(D_real, 1e-7, 1.0 - 1e-7)
+        D_fake = torch.clamp(D_fake, 1e-7, 1.0 - 1e-7)
         adv_loss = -torch.mean(torch.log(D_real) + torch.log(1 - D_fake))
         # print('adv_loss', adv_loss)
         # print('recon_loss', recon_loss)
         # Regularization Loss
+        # print('mu', mu.max())
+        # print('log_var', log_var.max())
         if self.regularization == 'kl':
             kl_loss = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp())
         elif self.regularization == 'vq':
@@ -564,9 +568,11 @@ class god_dynamight(pl.LightningModule):
             vq_loss = 0.0  # Your VQ loss implementation
         else:
             kl_loss = 0.0
-        kl_loss = torch.mean(kl_loss)
         # Total Autoencoder Loss
         total_loss = recon_loss + self.adv_weight * adv_loss + self.regularization_weight * kl_loss
+        # print("recon_loss =", recon_loss, "loss_kl =", total_loss)
+        # print('adv_loss',adv_loss)
+        # print('kl_loss', kl_loss)
         safe_check(total_loss, "total_loss")
         # Log losses
         self.log("autoencoder_recon_loss", recon_loss)
