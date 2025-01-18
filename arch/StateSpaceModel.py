@@ -259,7 +259,7 @@ class DynamightEncoder(nn.Module):
         # You may need some pooling if hidden has dimension [B, L, C]. E.g. mean across L:
         #hidden_mean = hidden.mean(dim=1)             # shape [B, hidden_dim]
         mu = self.mu_linear(hidden)             # shape [B, latent_dim]
-        log_var = self.log_var_linear(hidden)   # shape [B, latent_dim]
+        log_var = torch.clamp(self.log_var_linear(hidden), min=-10., max=10.)
         # print('mu:', mu.shape)
         # print('log_var:', log_var.shape)
         # Reparameterization trick

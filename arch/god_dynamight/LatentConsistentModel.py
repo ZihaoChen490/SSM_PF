@@ -39,7 +39,14 @@ def update_ema(target_state_dict, source_state_dict, rate=0.99):
             )
 from gluonts.torch.model.predictor import PyTorchPredictor
 
-
+def safe_check(tensor, name="tensor"):
+    if torch.isnan(tensor).any():
+        raise ValueError(f"{name} has NaNs!")
+    if torch.isinf(tensor).any():
+        raise ValueError(f"{name} has Infs!")
+    # Optionally, check extremely large values:
+    if (torch.abs(tensor) > 1e8).any():
+        raise ValueError(f"{name} has some >1e8 values. Potential explosion.")
 
 PREDICTION_INPUT_NAMES = [
     "past_target",
@@ -274,8 +281,9 @@ class god_dynamight(pl.LightningModule):
     def configure_optimizers(self):
         if self.pretrain_mode:
             monitor = "pretrain_loss"
-            optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
+            optimizer = torch.optim.Adam(self.parameters(), lr=self.lr, weight_decay=1e-5)
             scheduler = ReduceLROnPlateau( optimizer, mode="min", factor=0.5, patience=int(1e12)  )
+            
             return [optimizer], {"scheduler": scheduler, "monitor": monitor}
         elif self.consistency_mode:
             optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
@@ -500,10 +508,7 @@ class god_dynamight(pl.LightningModule):
             self.log("pretrain_loss", pretrain_loss)
             return pretrain_loss
         else:
-            if isinstance(data, dict):
-                x, _, features = self._extract_features(data)
-            else:
-                x, _ = self.scaler(data, torch.ones_like(data))
+            x, _, features = self._extract_features(data)
 
             t = torch.randint(
                 0, self.timesteps, (x.shape[0],), device=device
@@ -523,11 +528,14 @@ class god_dynamight(pl.LightningModule):
     def autoencoder_training_step(self, batch, batch_idx):
         device = next(self.encoder.parameters()).device
         x, _, features = self._extract_features(batch)
+        safe_check(x, "input_x")
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
 
         # Encode
         z, mu, log_var = self.encoder(x, t=t, features=features)
-        
+        safe_check(z, "z after encoder")
+        safe_check(mu, "mu")
+        safe_check(log_var, "log_var")
         #z, log_det = self.flow(z, condition=features)  # condition can be chosen as needed
 
         # Decode
@@ -535,7 +543,9 @@ class god_dynamight(pl.LightningModule):
         #print('x_recon', x_recon.shape, 'x', x.shape)
         # Reconstruction Loss
         recon_loss = F.mse_loss(x_recon, x, reduction='mean')
-        base_kl = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp())
+        safe_check(x_recon, "x_recon")
+
+        #base_kl = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp())
         # Adjust KL divergence with the flow transformation (Change of variables)
         # The final KL becomes:
         #    KL(q(z|x) || p(z)) = KL(q(z0|x) || p(z)) - log_det
@@ -543,7 +553,10 @@ class god_dynamight(pl.LightningModule):
         # Adversarial Loss (Assuming you have a discriminator `self.discriminator`)
         D_real = self.discriminator(x, t)
         D_fake = self.discriminator(x_recon.detach(), t)
-        adv_loss = -torch.mean(torch.log(D_real) + torch.log(1. - D_fake))
+
+        D_real = torch.clamp(D_real, 1e-7, 1-1e-7)
+        D_fake = torch.clamp(D_fake, 1e-7, 1-1e-7)
+        adv_loss = -torch.mean(torch.log(D_real) + torch.log(1 - D_fake))
         # print('adv_loss', adv_loss)
         # print('recon_loss', recon_loss)
         # Regularization Loss
@@ -557,7 +570,7 @@ class god_dynamight(pl.LightningModule):
         kl_loss = torch.mean(kl_loss)
         # Total Autoencoder Loss
         total_loss = recon_loss + self.adv_weight * adv_loss + self.regularization_weight * kl_loss
-        
+        safe_check(total_loss, "total_loss")
         # Log losses
         self.log("autoencoder_recon_loss", recon_loss)
         self.log("autoencoder_adv_loss", adv_loss)
