@@ -553,9 +553,6 @@ class god_dynamight(pl.LightningModule):
         # Adversarial Loss (Assuming you have a discriminator `self.discriminator`)
         D_real = self.discriminator(x, t)
         D_fake = self.discriminator(x_recon.detach(), t)
-
-        D_real = torch.clamp(D_real, 1e-7, 1-1e-7)
-        D_fake = torch.clamp(D_fake, 1e-7, 1-1e-7)
         adv_loss = -torch.mean(torch.log(D_real) + torch.log(1 - D_fake))
         # print('adv_loss', adv_loss)
         # print('recon_loss', recon_loss)
@@ -574,6 +571,8 @@ class god_dynamight(pl.LightningModule):
         # Log losses
         self.log("autoencoder_recon_loss", recon_loss)
         self.log("autoencoder_adv_loss", adv_loss)
+        self.log('adv_loss', adv_loss)
+        self.log("autoencoder_kl_loss", kl_loss)
         if self.regularization == 'kl':
             self.log("autoencoder_kl_loss", kl_loss)
         

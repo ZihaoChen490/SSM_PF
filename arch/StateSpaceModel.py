@@ -237,18 +237,18 @@ class DynamightEncoder(nn.Module):
         num_features,
         residual_block="s4",
         dropout=0.0,
-        init_skip=True,
+        init_skip=False,
     ):
         super().__init__()
         # Same as before, define your backbone, residual blocks, etc.
         # Just add two separate linear layers for mu and log_var.
         self.main_backbone = BackboneModel(
-            input_dim, hidden_dim, output_dim,  # output_dim 
+            input_dim, hidden_dim, hidden_dim,  # output_dim 
             step_emb, num_residual_blocks, num_features,
-            residual_block, dropout, init_skip,
+            residual_block, dropout, init_skip=False,
         )
-        self.mu_linear = nn.Linear(output_dim, output_dim)
-        self.log_var_linear = nn.Linear(output_dim, output_dim)
+        self.mu_linear = nn.Linear(hidden_dim, output_dim)
+        self.log_var_linear = nn.Linear(hidden_dim, output_dim)
 
     def forward(self, x, t, features=None):
         # print("x device:", x.device)
@@ -260,8 +260,8 @@ class DynamightEncoder(nn.Module):
         #hidden_mean = hidden.mean(dim=1)             # shape [B, hidden_dim]
         mu = self.mu_linear(hidden)             # shape [B, latent_dim]
         log_var = torch.clamp(self.log_var_linear(hidden), min=-10., max=10.)
-        # print('mu:', mu.shape)
-        # print('log_var:', log_var.shape)
+        # print('mu:', mu.max(),mu.min())
+        # print('log_var:', log_var.max(),log_var.min(), log_var)
         # Reparameterization trick
         std = torch.exp(0.5 * log_var) 
         eps = torch.randn_like(std, device=std.device)
