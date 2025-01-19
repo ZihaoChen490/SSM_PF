@@ -32,7 +32,7 @@ from utils import (
     plot_past_and_predicted,
     light_Evaluator,
 )
-from utils.evaluator import evaluate_autoencoder
+from utils import evaluate_autoencoder
 import diff_configs
 from callback import EvaluateCallback
 from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
@@ -132,7 +132,7 @@ def evaluate_guidance(
         forecasts = list(tqdm(forecast_it, total=len(transformed_testdata)))
         tss = list(ts_it)
 
-        evaluator = light_Evaluator(calculate_owa=False,num_workers=4 )
+        evaluator = light_Evaluator(calculate_owa=False,num_workers=12 )
         print('now we know the late was due to the evaluator')
         metrics, _ = evaluator(tss, forecasts)
         past_targets = []
@@ -325,7 +325,7 @@ def run_training(cfg: DictConfig):
     checkpoint_callback = ModelCheckpoint(
         dirpath= str(save_dir),
         save_top_k=-1,               # Save all checkpoints
-        every_n_epochs=100,           # Save every 100 epochs
+        every_n_epochs=5,           # Save every 100 epochs
         monitor=f"{log_monitor}",
         mode="min",
         filename="diff_{epoch:03d}",
@@ -338,7 +338,7 @@ def run_training(cfg: DictConfig):
     #plot_first(data_loader,wandb_logger,save_dir,name="original_test_sample")
     diff_trainer = pl.Trainer(
         logger=wandb_logger,
-        default_root_dir=str(save_dir),
+        default_root_dir=save_dir,
         check_val_every_n_epoch=100,#cfg.eval_every,
         max_epochs=cfg["max_epochs"],
         callbacks=diff_callbacks,
@@ -353,25 +353,21 @@ def run_training(cfg: DictConfig):
 
     
     config_epoch = cfg["max_epochs"]
-    best_file_path = dataset_name+f"-epoch={str(int(config_epoch)-1)}.ckpt"
+    
     print('dataset_name: ',dataset_name)
-    diffusion_ckpt_path = save_dir / best_file_path
+
+    diffusion_ckpt_path = save_dir / f"diff_epoch_{config_epoch}.ckpt"
     print('diffusion_ckpt_path: ',diffusion_ckpt_path)
     
     if diffusion_ckpt_path.exists():
         logger.info(f"Loading {diffusion_ckpt_path}.")
         model=load_pretrained_model(model, diffusion_ckpt_path, device)
-    
     else:
         diff_trainer.fit(model,  train_dataloaders=data_loader)
-        # After training, you can check the save directory:
-        print("Checkpoint directory contents:", list(save_dir.glob("*.ckpt")))
-        best_ckpt_path = save_dir / "best_checkpoint.ckpt"
-        # if not best_ckpt_path.exists():
-        #     print('checkpoint_callback.best_model_path: ',checkpoint_callback.best_model_path)
-        #     torch.save(torch.load(checkpoint_callback.best_model_path)["state_dict"], best_ckpt_path)    
-        # best_state_dict = torch.load(best_ckpt_path)
-        # model.load_state_dict(best_state_dict, strict=True)
+        best_file_path = diff_callbacks[1].best_model_path
+        if best_file_path:
+            model = model.load_from_checkpoint(best_file_path)
+    model = model.to(device)
     logger.info("Diffusion Training completed.")
 
     if cfg.get("do_consistency", False):

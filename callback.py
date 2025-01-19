@@ -210,6 +210,11 @@ class EvaluateCallback(Callback):
 
     def on_train_epoch_end(self, trainer, pl_module):
         if (pl_module.current_epoch + 1) % self.eval_every == 0:
+            ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_epoch_{pl_module.current_epoch}.ckpt"
+            torch.save(
+                pl_module.state_dict(),
+                ckpt_path_2,
+            )
             device = next(pl_module.denoiser.parameters()).device
             self.original_state_dict = deepcopy(
                 pl_module.denoiser.state_dict()
@@ -270,10 +275,12 @@ class EvaluateCallback(Callback):
                     ckpt_path = (
                         Path(trainer.default_root_dir) / "best_checkpoint.ckpt"
                     )
+
                     torch.save(
                         pl_module.state_dict(),
                         ckpt_path,
                     )
+
                 pl_module.log_dict(
                     {
                         f"val_{metric}{label}": metrics_pytorch[metric]
@@ -286,7 +293,6 @@ class EvaluateCallback(Callback):
             pl_module.denoiser.load_state_dict(
                 self.original_state_dict, strict=True
             )
-            ckpt_path = Path(trainer.default_root_dir) / f"diff_epoch_{pl_module.current_epoch+1}.ckpt"
             pl_module.train()
 
 
