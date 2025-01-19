@@ -3,9 +3,10 @@
 This is the repo for the test platform for neuron latent diffusion, which implements the BLaDE scheduler (See:https://openreview.net/pdf?id=cLijWz05L2) and PatchTST (See:https://github.com/yuqinie98/PatchTST?tab=readme-ov-file). For energy-based model like Myow (See: https://nerdslab.github.io/myow/). 
 
 ```bash
-python3 -m venv venv
-source venv/activate
+conda create --name tsdiff --yes python=3.11 && conda activate tsdiff
+conda activate tsdiff
 pip install aeon torch einops omegaconf wandb lightning hydra-core
+
 ```
 
 
@@ -46,7 +47,6 @@ TSDiff requires Python 3.8 or higher.
 
 * Create a conda environment (optional, but recommended).
 ```sh
-conda create --name tsdiff --yes python=3.8 && conda activate tsdiff
 ```
 * Install this package.
 ```sh
@@ -65,16 +65,19 @@ Train models using the `train_model.py` and `train_cond_model.py` scripts for `T
 Example commands for regular (i.e., no missing values) forecasting:
 ```sh
 # Train TSDiff on the Uber dataset for regular forecasting
-python train_model.py -c configs/train_tsdiff/train_uber_tlc.yaml
+CUDA_VISIBLE_DEVICES=2 python train_model.py --config-path config/uncond --config-name train_m4.yaml  wandb.name="m4_ud3"  pretrain_epochs=400 max_epochs=400 num_samples=20 # ckpt_path=diffbyol/diffbyol/m4_uncond_nn1/best_checkpoint.ckpt
 
 # Train TSDiff on the M4 dataset for regular forecasting
-python train_model.py -c configs/train_tsdiff/train_m4.yaml
+CUDA_VISIBLE_DEVICES=3 python train_model.py  --config-path config/uncond --config-name train_uber_tlc.yaml wandb.name="uber_ud4" do_pretrain=true  pretrain_epochs=400 max_epochs=400 num_samples=30  sampler_params.scale=1.2
 
 # Train TSDiff-Cond on the Uber dataset for regular forecasting
-python train_cond_model.py -c configs/train_tsdiff-cond/uber_tlc_hourly.yaml
+CUDA_VISIBLE_DEVICES=7 python train_cond_model.py --config-path config/cond --config-name wiki2000_nips.yaml  wandb.name="wiki_cd_flow1"  pretrain_epochs=1000 max_epochs=500 num_samples=20 do_pretrain=true
 
 # Train TSDiff-Cond on the M4 dataset for regular forecasting
-python train_cond_model.py -c configs/train_tsdiff-cond/m4_hourly.yaml
+CUDA_VISIBLE_DEVICES=3 python train_cond_model.py  --config-path config/cond --config-name uber_tlc_hourly.yaml wandb.name="uber_cd_n1" do_pretrain=true  pretrain_epochs=200 max_epochs=400 num_samples=20  #sampler_params.scale=1.2
+
+
+
 ```
 
 Example commands for forecasting with missing values:

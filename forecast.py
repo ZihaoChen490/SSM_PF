@@ -23,7 +23,7 @@ from arch.god_dynamight import god_dynamight
 import diff_configs
 from utils import create_transforms, create_splitter, MaskInput
 from datasets import get_gts_dataset
-from sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance # Ensure correct import path
+from sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance # Ensure correct import path
 from sampler.consistency_guidance import ConsistencyGuidance
 guidance_map = {
     "ddpm": latentDDPMGuidance,
