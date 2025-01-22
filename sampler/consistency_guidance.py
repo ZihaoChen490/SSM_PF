@@ -50,7 +50,7 @@ def append_zero(x):
 class ConsistencyGuidance(latentGuidance):
     def __init__(
         self,
-        model: consistency_god_dynamight,
+        model: god_dynamight,
         prediction_length: int,
         scale: float = 1.0,
         num_samples: int = 1,

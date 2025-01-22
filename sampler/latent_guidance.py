@@ -264,7 +264,7 @@ class latentDDPMGuidance(latentGuidance):
                 observation_mask=observation_mask,
                 features=features,
             )
-        seq = self.model.decoder(seq, features)
+            seq = self.model.decoder(seq, features)
 
         return seq
 

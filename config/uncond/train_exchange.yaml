@@ -21,7 +21,7 @@ sampler_params:
   guidance: quantile
   scale: 8
 use_validation_set: True
-eval_every: 50
+eval_every: 100
 device: cuda:0
 setup: forecasting
 #####################
@@ -31,11 +31,11 @@ wandb:
   project: "diffbyol"
   entity: "956646192"
 do_pretrain: true
-pretrain_epochs: 100
+pretrain_epochs: 200
 fast_dev_run: false
 num_sanity_val_steps: 0
 seed: 42
 missing_data_configs: null
 log_dir: "diffbyol"
 ckpt_path: null
-do_consistency: true
+do_consistency: false

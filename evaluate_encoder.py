@@ -1,4 +1,3 @@
-from utils.evaluator import evaluate_autoencoder
 import logging
 from omegaconf import DictConfig, OmegaConf
 import torch
@@ -33,7 +32,7 @@ from utils import (
     plot_past_and_predicted,
     light_Evaluator,
 )
-from utils.evaluator import evaluate_autoencoder
+from utils import evaluate_autoencoder
 import diff_configs
 from callback import EvaluateCallback
 from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance

@@ -39,5 +39,5 @@ wandb:
 
 ckpt_path: null
 missing_data_configs: null
-do_consistency: true
+do_consistency: false
 do_pretrain: true

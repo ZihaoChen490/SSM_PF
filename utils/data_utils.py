@@ -27,7 +27,7 @@ import diff_configs
 
 
 def create_dynamight_model(config):
-    model = consistency_god_dynamight(
+    model = god_dynamight(
         **getattr(diff_configs, config["diffusion_config"]),
         freq=config["freq"],
         use_features=config["use_features"],

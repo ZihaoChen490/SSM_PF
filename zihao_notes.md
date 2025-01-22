@@ -1,5 +1,37 @@
 Zihao_notes:
 
+
+Update 0119:
+1 What do you want to achieve, the process.
+  1.1 guidance
+       guidance is just guidance, useless, already added.
+  1.2 refinement
+  1.3 tstr_experiment
+
+
+2 
+
+3 
+
+
+
+
+
+
+
+
+
+Updated 0115
+
+1 Time series encoder test, a better VAE, the difference between other vae like beta-vae and the f-VAE ??(test)
+
+2 the metric, each metric figure it out, which is good, which is bad, and why. (FID)
+
+3 the consistent guidance and cm model, make sure it works.
+
+
+
+
 We need to figure out how many modules we need:
 
 1  Data_modules:
@@ -98,13 +130,6 @@ use a UNET model.
 3
 
 
-Updated 0115
-
-1 Time series encoder test, a better VAE, the difference between other vae like beta-vae and the f-VAE ??(test)
-
-2 the metric, each metric figure it out, which is good, which is bad, and why. (FID)
-
-3 the consistent guidance and cm model, make sure it works.
 
 
 

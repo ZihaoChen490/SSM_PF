@@ -66,7 +66,7 @@ def load_model(config):
 
 def sample_synthetic(
     model: TSDiff,
-    num_samples: int = 10_000,
+    num_samples: int = 10000,
     batch_size: int = 1000,
 ):
     synth_samples = []
@@ -84,7 +84,7 @@ def sample_synthetic(
 def sample_real(
     data_loader,
     n_timesteps: int,
-    num_samples: int = 10_000,
+    num_samples: int = 10000,
     batch_size: int = 1000,
 ):
     real_samples = []

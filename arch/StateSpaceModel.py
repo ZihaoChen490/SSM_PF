@@ -201,6 +201,11 @@ class DynamightDisciminator(BackboneModel):
         self.class_activation = nn.Softmax(dim=-1)  # Optional: Use if you need probabilities
         
     def forward(self, input, t, features=None):
+        if self.training:
+            # Create a mask of the same shape as input, with probability p for keeping elements.
+            p_keep = 0.9  # for example, keep 90% of the values
+            mask = (torch.rand_like(input) < p_keep).float()
+            input = input * mask
         x = self.input_init(input)  # B, L ,C
         t = self.time_init(self.step_embedding(t))
         x = x.transpose(-1, -2)
@@ -220,7 +225,7 @@ class DynamightDisciminator(BackboneModel):
         class_logits = self.class_linear(out)
         class_probs = self.class_activation(class_logits)  # Optional
 
-        return class_probs
+        return class_logits, class_probs
     
 import torch
 import torch.nn as nn
@@ -229,50 +234,97 @@ import torch.nn.functional as F
 class DynamightEncoder(nn.Module):
     def __init__(
         self,
-        input_dim,
-        hidden_dim,
-        output_dim,
-        step_emb,
+        input_dim,         # Raw time series feature dimension
+        hidden_dim,        # Hidden dimension for SSM backbone
+        output_dim,        # Latent dimension (for mu, log_var)
+        step_emb,          # Time embedding dimension (for diffusion, not necessarily Fourier)
         num_residual_blocks,
         num_features,
         residual_block="s4",
         dropout=0.0,
         init_skip=False,
+        fourier_hidden_dim=32,   # New hyperparameter for Fourier branch
+        fourier_output_dim=32    # New hyperparameter for Fourier branch output
     ):
         super().__init__()
-        # Same as before, define your backbone, residual blocks, etc.
-        # Just add two separate linear layers for mu and log_var.
+        # Standard backbone using SSM or similar
         self.main_backbone = BackboneModel(
-            input_dim, hidden_dim, hidden_dim,  # output_dim 
+            input_dim, hidden_dim, output_dim,  # output_dim replaced by hidden_dim for encoder
             step_emb, num_residual_blocks, num_features,
-            residual_block, dropout, init_skip=False,
+            residual_block, dropout, init_skip=init_skip,
         )
+        
+        # Additional Fourier branch. Here we assume that x has shape [B, T, input_dim],
+        # and we want to extract Fourier features from it.
+        self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
+        
+        # We'll fuse the SSM branch features and the Fourier branch features.
+        # Suppose we apply average pooling to the SSM output over time:
+        self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
+        
+        # Finally, linear layers to produce mu and log_var:
         self.mu_linear = nn.Linear(hidden_dim, output_dim)
         self.log_var_linear = nn.Linear(hidden_dim, output_dim)
-
+    
     def forward(self, x, t, features=None):
-        # print("x device:", x.device)
-        # print("t device:", t.device)
-        # print("features device:", features.device if features is not None else None)
-        hidden = self.main_backbone(x, t, features)  # shape [B, L, hidden_dim]
-        #print('hidden:', hidden.shape)
-        # You may need some pooling if hidden has dimension [B, L, C]. E.g. mean across L:
-        #hidden_mean = hidden.mean(dim=1)             # shape [B, hidden_dim]
-        mu = self.mu_linear(hidden)             # shape [B, latent_dim]
-        log_var = torch.clamp(self.log_var_linear(hidden), min=-10., max=10.)
-        # print('mu:', mu.max(),mu.min())
-        # print('log_var:', log_var.max(),log_var.min(), log_var)
-        # Reparameterization trick
-        std = torch.exp(0.5 * log_var) 
-        eps = torch.randn_like(std, device=std.device)
-        z = mu + eps * std  # sampled latent
+        """
+        x: [B, T, input_dim]
+        t: [B] or similar.
+        """
+        # Get features from the SSM-based backbone.
+        ssm_features = self.main_backbone(x, t, features)  # [B, T, hidden_dim]
+        # Use average pooling over the sequence dimension to get a global vector:
+        
+        # Get Fourier branch features directly from the input x.
+        fourier_features = self.fourier_branch(x)  # [B, fourier_output_dim]
+        
+        # Concatenate along the last dimension and fuse:
+        fused_features = torch.cat([ssm_features, fourier_features], dim=-1)
+        fused = self.fusion_fc(fused_features)  # [B, hidden_dim]
+        
+        # Then produce mu and log_var:
+        mu = self.mu_linear(fused)              
+        raw_log_var = self.log_var_linear(fused)
+        log_var = torch.clamp(raw_log_var, min=-10, max=20)
 
-        # print("hidden device:", hidden.device)
-        # print("mu device:", mu.device)
-        # print("log_var device:", log_var.device)
-        # print("eps device:", eps.device)
-        # print("z device:", z.device)
-        #print('z:', z.shape)
+        # Use a softplus-based trick for stability:
+        #std = torch.sqrt(log_var)
+        std = torch.exp(0.5 * log_var) 
+        eps = torch.randn_like(std)
+        z = mu + eps * std
         return z, mu, log_var
 
 
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+class FourierBranch(nn.Module):
+    def __init__(self, input_dim, fourier_hidden_dim, output_dim):
+        """
+        A simple branch that computes the FFT along the time dimension,
+        extracts the amplitude, and processes it with some layers.
+        """
+        super().__init__()
+        # For example, a linear layer to reduce the FFT amplitude features:
+        self.fc1 = nn.Linear(input_dim, fourier_hidden_dim)
+        self.relu = nn.ReLU()
+        self.fc2 = nn.Linear(fourier_hidden_dim, output_dim)
+    
+    def forward(self, x):
+        # x: [B, T, C_in] ; assume T is the time dimension
+        # Compute FFT along the time axis (dim=1) for each channel.
+        fft_x = torch.fft.fft(x, dim=1)  # shape: [B, T, C_in], complex-valued
+        # We take the amplitude:
+        amplitude = torch.abs(fft_x)     # [B, T, C_in]
+        # Optionally, you could take the average or select high-frequency components:
+        # For instance, take a global average over time, or only use the high-frequency part:
+        # high_freq = amplitude[:, T//2:, :] # last half, if high frequencies lie there.
+        # For simplicity, let’s compute a mean amplitude over time:
+        amp_features = amplitude
+
+        # Process through a small network:
+        out = self.fc1(amp_features)  # [B, fourier_hidden_dim]
+        out = self.relu(out)
+        out = self.fc2(out)           # [B, output_dim]
+        return out

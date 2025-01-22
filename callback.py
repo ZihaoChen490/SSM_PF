@@ -210,11 +210,7 @@ class EvaluateCallback(Callback):
 
     def on_train_epoch_end(self, trainer, pl_module):
         if (pl_module.current_epoch + 1) % self.eval_every == 0:
-            ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_epoch_{pl_module.current_epoch}.ckpt"
-            torch.save(
-                pl_module.state_dict(),
-                ckpt_path_2,
-            )
+
             device = next(pl_module.denoiser.parameters()).device
             self.original_state_dict = deepcopy(
                 pl_module.denoiser.state_dict()
@@ -248,7 +244,7 @@ class EvaluateCallback(Callback):
                 )
                 predictor_pytorch = og.get_predictor(
                     prediction_splitter,
-                    batch_size=360 // self.num_samples,
+                    batch_size=200 // self.num_samples,
                     device=device,
                 )
                 evaluator = Evaluator()
@@ -270,6 +266,11 @@ class EvaluateCallback(Callback):
                     tss_pytorch, forecasts_pytorch
                 )
                 metrics_pytorch["CRPS"] = metrics_pytorch["mean_wQuantileLoss"]
+                ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_epoch_{pl_module.current_epoch}.ckpt"
+                torch.save(
+                    pl_module.state_dict(),
+                    ckpt_path_2,
+                )
                 if metrics_pytorch["CRPS"] < pl_module.best_crps:
                     pl_module.best_crps = metrics_pytorch["CRPS"]
                     ckpt_path = (

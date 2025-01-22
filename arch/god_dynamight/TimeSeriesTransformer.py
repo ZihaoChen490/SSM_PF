@@ -3,8 +3,6 @@ from arch.transformer import Transformer
 from gluonts.time_feature import time_features_from_frequency_str
 
 
-
-
 class TimeSeriesTransformer(nn.Module):
     def __init__(self,
         input_size,  # Number of input features per time step
@@ -59,11 +57,7 @@ class TimeSeriesTransformer(nn.Module):
         self,
         past_values,
         past_time_features = None,
-        future_time_features=None,  # 3
-        static_features=None,       # 4
-        forecast_start=None,        # 5
-        prediction_length=None,     # 6
-        num_samples=None,           # 7
+        past_observed_mask = None,
     ):
         batch_size, sequence_length = past_values.shape[:2]
 
@@ -95,3 +89,4 @@ class TimeSeriesTransformer(nn.Module):
         predictions = self.projection(x)  # Only project prediction window
 
         return predictions
+    
