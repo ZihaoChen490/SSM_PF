@@ -244,7 +244,7 @@ class EvaluateCallback(Callback):
                 )
                 predictor_pytorch = og.get_predictor(
                     prediction_splitter,
-                    batch_size=200 // self.num_samples,
+                    batch_size=400 // self.num_samples,
                     device=device,
                 )
                 evaluator = Evaluator()

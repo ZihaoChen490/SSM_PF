@@ -1,14 +1,14 @@
 
 
 import torch
-from datasets import get_gts_dataset
-from arch.god_dynamight import god_dynamight, consistency_god_dynamight
+from src.datasets import get_gts_dataset
+from arch.god_dynamight import god_dynamight
 
 from gluonts.dataset.split import OffsetSplitter
 from .train_utils import create_transforms_multifeatures,create_transforms
 #from arch.tsdiff import TSDiff
 
-import diff_configs
+from src import diff_configs
 
 # def create_model(config):
 #     model = TSDiff(

@@ -33,8 +33,8 @@ from utils import (
     light_Evaluator,
 )
 from utils import evaluate_autoencoder
-import diff_configs
-from callback import EvaluateCallback
+import src.diff_configs
+from src.callback import EvaluateCallback
 from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
 
 import wandb
@@ -295,7 +295,7 @@ def run_training(cfg: DictConfig):
                 transformation=transformation,
                 test_dataset=dataset.test,
                 val_dataset=val_data,
-                eval_every=cfg["eval_every"],
+                eval_every=100,#cfg["eval_every"],
             )
         ]
     else:
@@ -330,7 +330,7 @@ def run_training(cfg: DictConfig):
     checkpoint_callback = ModelCheckpoint(
         dirpath= str(save_dir),
         save_top_k=-1,               # Save all checkpoints
-        every_n_epochs=5,           # Save every 100 epochs
+        every_n_epochs=100,           # Save every 100 epochs
         monitor=f"{log_monitor}",
         mode="min",
         filename="diff_{epoch:03d}",
@@ -415,7 +415,7 @@ def run_training(cfg: DictConfig):
         )
 
 
-@hydra.main(version_base="1.3", config_path="./configs", config_name="ucr_train.yaml")
+@hydra.main(version_base="1.3", config_path="./configs", config_name=None)
 def main(cfg: DictConfig):
     run_training(cfg)
 
