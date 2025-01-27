@@ -128,15 +128,15 @@ class god_dynamight(pl.LightningModule):
         self.losses_running_mean = torch.ones(timesteps, requires_grad=False)
         self.lr = lr
         self.best_crps = np.inf
-        
-        self.encoder = DynamightEncoder(
-            **backbone_parameters,
-            num_features=(
+        num_features=(
                 self.num_feat_static_real
                 + self.num_feat_static_cat
                 + self.num_feat_dynamic_real
-                + 1   
-            ),
+                + 1  
+            )
+        self.encoder = DynamightEncoder(
+            **backbone_parameters,
+            num_features=num_features,
             init_skip=True,
         )
         #self.flow = ConditionalFlow(latent_dim=13, num_flows=5)
@@ -163,26 +163,17 @@ class god_dynamight(pl.LightningModule):
             num_feat_dynamic_real=self.num_feat_dynamic_real,
             num_feat_static_cat=self.num_feat_static_cat,
             num_feat_static_real=self.num_feat_static_real,
+            num_time_features=num_features,
         )
 
         self.denoiser = BackboneModel(
             **backbone_parameters,
-            num_features=(
-                self.num_feat_static_real
-                + self.num_feat_static_cat
-                + self.num_feat_dynamic_real
-                + 1  
-            ),
+            num_features=num_features,
             init_skip=init_skip,
         )
         self.discriminator = DynamightDisciminator(
             **backbone_parameters,
-            num_features=(
-                self.num_feat_static_real
-                + self.num_feat_static_cat
-                + self.num_feat_dynamic_real
-                + 1  
-            ),
+            num_features=num_features,
             init_skip=init_skip,
             )
         self.ema_rate = []  # [0.9999]
