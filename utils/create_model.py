@@ -4,7 +4,9 @@ from arch.god_dynamight import god_dynamight,god_dynamight_cond
 
 
 def create_dynamight_model(config):
-    if config["noise_observed"]:
+    noise_observed = config.get("noise_observed", False)
+
+    if noise_observed:
         model = god_dynamight_cond(
             **getattr(diff_configs, config["diffusion_config"]),
             freq=config["freq"],
@@ -15,9 +17,9 @@ def create_dynamight_model(config):
             prediction_length=config["prediction_length"],
             lr=config["lr"],
             init_skip=config["init_skip"],
-            noise_observed=config["noise_observed"],
-        )
-    else:
+            noise_observed=noise_observed,
+        ) 
+    else:   
         model = god_dynamight(
             **getattr(diff_configs, config["diffusion_config"]),
             freq=config["freq"],
