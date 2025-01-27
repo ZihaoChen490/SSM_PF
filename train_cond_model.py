@@ -30,7 +30,14 @@ import hydra
 from utils.data_utils import prepare_dataset_and_transforms
 from utils.evaluate_encoder import evaluate_autoencoder
 
-from utils import light_Evaluator
+from utils import (
+    create_splitter,
+    filter_metrics,
+    MaskInput,
+    plot_first,
+    plot_past_and_predicted,
+    light_Evaluator,
+)
 
 from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance
 guidance_map = {"ddpm": latentDDPMGuidance, "ddim": latentDDIMGuidance}
@@ -43,6 +50,8 @@ def evaluate_conditional(
     model: god_dynamight_cond,
     test_dataset,
     transformation,
+    save_dir ='./',
+    wandb_logger=None,
     num_samples=100,
 ):
     logger.info(f"Evaluating with {num_samples} samples.")
@@ -81,7 +90,35 @@ def evaluate_conditional(
     )
     forecasts = list(tqdm(forecast_it, total=len(transformed_testdata)))
     tss = list(ts_it)
+
     evaluator = light_Evaluator()
+
+    past_targets = []
+    pred_targets = []
+    pred_forecasts = []
+    cnt=0
+    for ts, fcst in zip(tss, forecasts):
+        # Extract past target data
+        past_data = evaluator.extract_past_data(ts, fcst)
+        pred_target = evaluator.extract_pred_target(ts, fcst)
+
+        context_data = past_data[-config["context_length"]:] 
+        # Print or process the extracted past targets
+        #print(f"Past target for series {fcst.item_id}: {past_data}")
+        past_targets.append(context_data)
+        pred_targets.append(pred_target)
+        pred_forecasts.append(fcst.samples)
+        if cnt>10:
+            break
+    plot_past_and_predicted(
+                past_targets=past_targets,
+                pred_targets=pred_targets,
+                pred_forecasts=pred_forecasts,
+                num_series_to_plot=10,  # Plot the first 5 series
+                save_dir=save_dir,    # Directory to save plots
+                name="Forecast samples",
+                wandb_logger=wandb_logger)
+    #plot_first([forecasts,past_targets], wandb_logger, save_dir,name="forecasts_sample",past_length=config["context_length"])
     metrics, _ = evaluator(tss, forecasts)
     metrics = filter_metrics(metrics)
     results.append(dict(**metrics))
@@ -184,7 +221,7 @@ def main(cfg: DictConfig):
                 enable_progress_bar=True,
                 gradient_clip_val=cfg.get("gradient_clip_val", None),
                 log_every_n_steps=5,
-                precision=16,
+                precision=32,
             )
             pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
 
@@ -294,7 +331,7 @@ def main(cfg: DictConfig):
     logger.info("Training completed.")
     config_dict = OmegaConf.to_container(cfg, resolve=True)
     metrics = (
-        evaluate_conditional(cfg, model, dataset.test, transformation, num_samples=cfg["num_samples"])
+        evaluate_conditional(cfg, model, dataset.test, transformation,save_dir, wandb_logger, num_samples=cfg["num_samples"])
         if cfg.get("do_final_eval", True)
         else "Final eval not performed"
     )
