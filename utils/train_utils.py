@@ -149,7 +149,6 @@ def get_lags_for_freq(freq_str: str):
         )
     return lags_seq
 
-
 def create_transforms(
     num_feat_dynamic_real,
     num_feat_static_cat,
@@ -221,7 +220,6 @@ def create_transforms(
             ),
         ]
     )
-
 
 def create_transforms_multifeatures(
     num_feat_dynamic_real,

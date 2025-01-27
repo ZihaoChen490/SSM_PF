@@ -39,9 +39,6 @@ from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGui
 
 import wandb
 
-import matplotlib.pyplot as plt
-import pandas as pd
-
 
 from utils.data_utils import prepare_dataset_and_transforms
 from sampler._base import explore_latent_noise
@@ -258,6 +255,7 @@ def run_training(cfg: DictConfig):
                 enable_progress_bar=True,
                 gradient_clip_val=cfg.get("gradient_clip_val", None),
                 log_every_n_steps=50,
+                precision=8,
             )
             pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
 
@@ -354,6 +352,7 @@ def run_training(cfg: DictConfig):
         enable_progress_bar=True,
         gradient_clip_val=cfg.get("gradient_clip_val", None),
         log_every_n_steps=100,
+        precision=8,
     )
 
     

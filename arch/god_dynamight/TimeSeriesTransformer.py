@@ -15,9 +15,12 @@ class TimeSeriesTransformer(nn.Module):
         num_feat_dynamic_real: int = 0,
         num_feat_static_cat: int = 0,
         num_feat_static_real: int = 0,
+        num_time_features=0,
         freq=None,
         dropout=0.0,  # Dropout rate
         emb_dropout=0.0,  # Embedding dropout
+        Conditional=False,  # Conditional model
+        use_lags=False,  # Use lagged values as input
     ):
         super(TimeSeriesTransformer, self).__init__()
         self.input_size = input_size
@@ -29,14 +32,10 @@ class TimeSeriesTransformer(nn.Module):
         self.num_feat_static_real = max(num_feat_static_real, 1)
         self.context_length = context_length
         self.prediction_length = prediction_length
-        self.num_time_features=(
-                self.num_feat_static_real
-                + self.num_feat_static_cat
-                + num_feat_dynamic_real
-                + 1  # log_scale
-            )
+        self.num_time_features=num_time_features
         # Positional embedding for time features
-        self.time_embedding = nn.Linear(self.num_time_features, latent_dim)
+        self.time_embedding = nn.Linear(num_time_features, latent_dim)
+
         self.past_values_embedding = nn.Linear(input_size, latent_dim)
 
         # Embedding for static categorical features

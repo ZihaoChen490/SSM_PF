@@ -1,5 +1,13 @@
-Zihao_notes:
 
+Zihao_notes:
+To do the FID:
+1 I need an embedder. It looks like the embedder should be the model itself. Rather than a new pretrianed model.
+ 
+2 
+
+3 
+
+4 
 
 Update 0119:
 1 What do you want to achieve, the process.

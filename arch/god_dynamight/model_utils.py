@@ -60,7 +60,6 @@ def update_ema(target_state_dict, source_state_dict, rate=0.99):
                 rate * ema_value + (1.0 - rate) * value.cpu(),
                 non_blocking=True,
             )
-from gluonts.torch.model.predictor import PyTorchPredictor
 
 def safe_check(tensor, name="tensor"):
     if torch.isnan(tensor).any():

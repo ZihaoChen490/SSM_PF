@@ -2,44 +2,15 @@
 
 import torch
 from src.datasets import get_gts_dataset
-from arch.god_dynamight import god_dynamight
 
 from gluonts.dataset.split import OffsetSplitter
 from .train_utils import create_transforms_multifeatures,create_transforms
 #from arch.tsdiff import TSDiff
-
-from src import diff_configs
-
-# def create_model(config):
-#     model = TSDiff(
-#         **getattr(diff_configs, config["diffusion_config"]),
-#         freq=config["freq"],
-#         use_features=config["use_features"],
-#         use_lags=config["use_lags"],
-#         normalization=config["normalization"],
-#         context_length=config["context_length"],
-#         prediction_length=config["prediction_length"],
-#         lr=config["lr"],
-#         init_skip=config["init_skip"],
-#     )
-#     model.to(config["device"])
-#     return model
+from utils.create_model import create_dynamight_model
 
 
-def create_dynamight_model(config):
-    model = god_dynamight(
-        **getattr(diff_configs, config["diffusion_config"]),
-        freq=config["freq"],
-        use_features=config["use_features"],
-        use_lags=config["use_lags"],
-        normalization=config["normalization"],
-        context_length=config["context_length"],
-        prediction_length=config["prediction_length"],
-        lr=config["lr"],
-        init_skip=config["init_skip"],
-    )
-    model.to(config["device"])
-    return model
+
+
 
 
 def prepare_dataset_and_transforms(cfg):

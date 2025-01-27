@@ -265,6 +265,9 @@ class DynamightEncoder(nn.Module):
         # Finally, linear layers to produce mu and log_var:
         self.mu_linear = nn.Linear(hidden_dim, output_dim)
         self.log_var_linear = nn.Linear(hidden_dim, output_dim)
+        # print('input_dim',input_dim)
+        # print('hidden_dim',hidden_dim)
+        # print('output_dim',output_dim)
     
     def forward(self, x, t, features=None):
         """
@@ -286,7 +289,7 @@ class DynamightEncoder(nn.Module):
         mu = self.mu_linear(fused)              
         raw_log_var = self.log_var_linear(fused)
         log_var = torch.clamp(raw_log_var, min=-10, max=20)
-
+        
         # Use a softplus-based trick for stability:
         #std = torch.sqrt(log_var)
         std = torch.exp(0.5 * log_var) 

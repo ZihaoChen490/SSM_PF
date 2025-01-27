@@ -1,1 +1,2 @@
 from .LatentConsistentModel import god_dynamight
+from .LatentConditionModel import god_dynamight_cond

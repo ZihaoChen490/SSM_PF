@@ -8,7 +8,6 @@ from gluonts.model import Forecast
 from gluonts.torch.batchify import batchify
 from gluonts.torch.model.predictor import PyTorchPredictor
 
-
 class PyTorchPredictorWGrads(PyTorchPredictor):
     def predict(
         self, dataset: Dataset, num_samples: Optional[int] = None

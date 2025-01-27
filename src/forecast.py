@@ -31,6 +31,7 @@ guidance_map = {
     "csm": ConsistencyGuidance,  # Add your guidance class here
 }
 from gluonts.transform import Chain, AddObservedValuesIndicator, InstanceSplitter
+matplotlib.use('Agg')  # Non-interactive backend
 
 
 def load_model(checkpoint_path: str, config: dict, device: torch.device):
