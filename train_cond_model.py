@@ -81,7 +81,7 @@ def evaluate_conditional(
     )
     forecasts = list(tqdm(forecast_it, total=len(transformed_testdata)))
     tss = list(ts_it)
-    evaluator = Evaluator()
+    evaluator = light_Evaluator()
     metrics, _ = evaluator(tss, forecasts)
     metrics = filter_metrics(metrics)
     results.append(dict(**metrics))

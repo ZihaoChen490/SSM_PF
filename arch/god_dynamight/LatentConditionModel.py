@@ -288,7 +288,7 @@ class god_dynamight_cond(god_dynamight):
                 i,
                 features,
             )
-        seq=self.decoder(seq, i, features)
+        seq=self.decoder(seq, features)
         return seq
 
     def forward(
