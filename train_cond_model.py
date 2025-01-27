@@ -184,6 +184,7 @@ def main(cfg: DictConfig):
                 enable_progress_bar=True,
                 gradient_clip_val=cfg.get("gradient_clip_val", None),
                 log_every_n_steps=5,
+                precision=16,
             )
             pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
 
@@ -269,6 +270,7 @@ def main(cfg: DictConfig):
         default_root_dir=save_dir,
         gradient_clip_val=cfg.get("gradient_clip_val", None),
         check_val_every_n_epoch=5,#cfg["eval_every"],
+        precision=16,
     )
     logger.info(f"Logging to {trainer.logger.log_dir}")
     best_ckpt_path = save_dir / "best_checkpoint.ckpt"
