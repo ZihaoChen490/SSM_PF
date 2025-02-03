@@ -2,7 +2,9 @@
 
 import torch
 from pathlib import Path
+import matplotlib
 import matplotlib.pyplot as plt
+
 import numpy as np
 from tokenization.Bubble import BubbleDecompositionTokenization  # Adjust import
 from predictor import PyTorchPredictorWGrads  # Adjust import path

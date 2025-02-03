@@ -6,6 +6,18 @@ from functools import partial
 import numpy as np
 import torch
 
+import os
+import torch
+import torch.nn.functional as F
+import matplotlib.pyplot as plt
+import matplotlib
+matplotlib.use("Agg")  # Use non-interactive backend
+
+
+import numpy as np
+
+from sklearn.decomposition import PCA
+from pathlib import Path
 
 def grad_fn(fn, x):
     x.requires_grad_(True)
@@ -292,14 +304,6 @@ def sample_latent_noise(model, shape, latent_scale=1.0, device=None):
 
 
 
-import os
-import torch
-import torch.nn.functional as F
-import matplotlib.pyplot as plt
-import numpy as np
-
-from sklearn.decomposition import PCA
-from pathlib import Path
 
 def explore_latent_noise(
     model,

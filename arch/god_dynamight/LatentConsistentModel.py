@@ -27,7 +27,7 @@ from gluonts.torch.modules.feature import FeatureEmbedder
 from gluonts.torch.modules.scaler import MeanScaler, NOPScaler
 
 from .TimeSeriesTransformer import TimeSeriesTransformer
-from arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder
+from arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder, DynamightDenoiser, DynamightDecoder
 #from .flowBlock import ConditionalFlow
 
 from .model_utils import debug_plot, update_ema, compute_sample_weights, select_interesting_sample, safe_check
@@ -153,10 +153,10 @@ class god_dynamight(pl.LightningModule):
             input_size=backbone_parameters["input_dim"],                   # Dimension of the input
             context_length=self.context_length,    # Length of the past context
             prediction_length=self.prediction_length,  # Length of the prediction horizon
-            latent_dim=64,                   # Embedding dimension
-            depth=8,                         # Transformer depth
+            latent_dim=32,                   # Embedding dimension
+            depth=3,                         # Transformer depth
             heads=4,                         # Number of attention heads
-            mlp_dim=128,                     # MLP hidden dimension
+            mlp_dim=64,                     # MLP hidden dimension
             freq=freq,
             dropout=0.2,                     # Dropout rate
             emb_dropout=0.2,                 # Embedding dropout
@@ -166,7 +166,7 @@ class god_dynamight(pl.LightningModule):
             num_time_features=num_features,
         )
 
-        self.denoiser = BackboneModel(
+        self.denoiser = DynamightDenoiser(
             **backbone_parameters,
             num_features=num_features,
             init_skip=init_skip,
@@ -176,6 +176,11 @@ class god_dynamight(pl.LightningModule):
             num_features=num_features,
             init_skip=init_skip,
             )
+        # self.decoder = DynamightDecoder(
+        #     **backbone_parameters,
+        #     num_features=num_features,
+        #     init_skip=init_skip,
+        # )
         self.ema_rate = []  # [0.9999]
         self.ema_state_dicts = [
             copy.deepcopy(self.denoiser.state_dict())
@@ -457,7 +462,7 @@ class god_dynamight(pl.LightningModule):
         #z, log_det = self.flow(z, condition=features)  # condition can be chosen as needed
 
         # Decode
-        x_recon = self.decoder(z,features)
+        x_recon = self.decoder(z, features)
         #print('x_recon', x_recon.shape, 'x', x.shape)
         # Reconstruction Loss
         #recon_loss = F.mse_loss(x_recon, x, reduction='mean')
@@ -497,8 +502,10 @@ class god_dynamight(pl.LightningModule):
         # safe_check(D_real, "D_real")
         # safe_check(D_fake, "D_fake")
 
-        adv_loss = -torch.mean(torch.log(D_real) + torch.log(1 - D_fake))
+        #adv_loss = -torch.mean(torch.log(D_real) + torch.log(1 - D_fake))
         # print('adv_loss', adv_loss)
+        eps = 1e-14
+        adv_loss = -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
         safe_check(adv_loss, "adv_loss")
 
         # print('recon_loss', recon_loss)

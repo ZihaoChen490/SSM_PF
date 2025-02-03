@@ -23,7 +23,7 @@ from gluonts.time_feature import (
 from gluonts.dataset.split import slice_data_entry
 from gluonts.transform import AdhocTransform, Chain
 
-from uncond_ts_diff.utils import (
+from utils import (
     ScaleAndAddMeanFeature,
     ScaleAndAddMinMaxFeature,
     GluonTSNumpyDataset,
@@ -34,18 +34,20 @@ from uncond_ts_diff.utils import (
     make_evaluation_predictions_with_scaling,
     filter_metrics,
 )
-from uncond_ts_diff.model import TSDiff, LinearEstimator
-from uncond_ts_diff.dataset import get_gts_dataset
-import uncond_ts_diff.configs as diffusion_configs
+from arch.god_dynamight import god_dynamight, god_dynamight_cond
+from arch.linear._estimator import LinearEstimator
+
+from src.datasets import get_gts_dataset
+import src.diff_configs as diff_configs
 
 DOWNSTREAM_MODELS = ["linear", "deepar", "transformer"]
 
 import hydra
 from omegaconf import OmegaConf, DictConfig
 def load_model(config):
-    model = TSDiff(
+    model = god_dynamight(
         **getattr(
-            diffusion_configs,
+            diff_configs,
             config.get("diffusion_config", "diffusion_small_config"),
         ),
         freq=config["freq"],
@@ -65,7 +67,7 @@ def load_model(config):
 
 
 def sample_synthetic(
-    model: TSDiff,
+    model: god_dynamight,
     num_samples: int = 10000,
     batch_size: int = 1000,
 ):

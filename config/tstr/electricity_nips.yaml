@@ -14,6 +14,6 @@ missing_data_configs: null
 log_dir: "diffbyol"
 wandb:
   enable: true
-  name: "chen_experiment_1"
+  name: "electricity_ud9"
   project: "diffbyol"
   entity: "956646192"

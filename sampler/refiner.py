@@ -89,7 +89,7 @@ class Refiner(torch.nn.Module):
         future_time_feat: torch.Tensor = None,
         stats: torch.Tensor = None,
     ):
-        device = next(self.model.backbone.parameters()).device
+        device = next(self.model.encoder.parameters()).device
         data = dict(
             feat_static_cat=feat_static_cat.to(device)
             if feat_static_cat is not None
@@ -226,7 +226,7 @@ class MostLikelyRefiner(Refiner):
         self.patience = patience
 
     def _most_likely(self, observation, observation_mask):
-        device = next(self.model.backbone.parameters()).device
+        device = next(self.model.encoder.parameters()).device
         observation = observation.to(device)
         seq = nn.Parameter(torch.clone(observation), requires_grad=True)
         optim = torch.optim.SGD([seq], lr=self.lr)
@@ -288,7 +288,7 @@ class MCMCRefiner(Refiner):
         self.method_kwargs: dict = method_kwargs
 
     def _mcmc(self, observation, observation_mask):
-        device = next(self.model.backbone.parameters()).device
+        device = next(self.model.encoder.parameters()).device
         observation = observation.to(device)
         seq = torch.clone(observation)
 

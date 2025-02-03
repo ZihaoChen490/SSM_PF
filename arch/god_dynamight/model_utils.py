@@ -1,5 +1,7 @@
 import torch
 import matplotlib.pyplot as plt
+import matplotlib
+matplotlib.use("Agg")
 import wandb
 
 
@@ -49,7 +51,7 @@ def debug_plot(x, x_recon, batch_idx, recon_loss, sample_idx=0, wandb_log=True, 
     else:
         # You could save or show locally
         plt.savefig(f"spike_batch{batch_idx}_sample{sample_idx}.png")
-        plt.show()
+        #plt.show()
         plt.close(fig)
 
 def update_ema(target_state_dict, source_state_dict, rate=0.99):

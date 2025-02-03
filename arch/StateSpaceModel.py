@@ -1,8 +1,10 @@
 import math
 import torch
-from torch import nn
+import torch.nn as nn
 from arch.s4 import S4
 
+import torch.nn.functional as F
+from einops import rearrange
 
 class SinusoidalPositionEmbeddings(nn.Module):
     def __init__(self, dim):
@@ -124,6 +126,8 @@ class BackboneModel(nn.Module):
         init_skip=True,
     ):
         super().__init__()
+        output_dim=1
+        input_dim=1
         if residual_block == "s4":
             residual_block = S4Block
         else:
@@ -197,39 +201,298 @@ class DynamightDisciminator(BackboneModel):
         residual_block,
         dropout,
         init_skip)
-        self.class_linear = nn.Linear(output_dim, 2)
+        self.class_linear = nn.Linear(1, 2)
         self.class_activation = nn.Softmax(dim=-1)  # Optional: Use if you need probabilities
         
+    # def forward(self, input, t, features=None):
+    #     if self.training:
+    #         # Create a mask of the same shape as input, with probability p for keeping elements.
+    #         p_keep = 0.9  # for example, keep 90% of the values
+    #         mask = (torch.rand_like(input) < p_keep).float()
+    #         input = input * mask
+    #     x = self.input_init(input)  # B, L ,C
+    #     t = self.time_init(self.step_embedding(t))
+    #     x = x.transpose(-1, -2)
+    #     if features is not None:
+    #         features = features.transpose(-1, -2)
+    #     skips = []
+    #     for layer in self.residual_blocks:
+    #         x, skip = layer(x, t, features)
+    #         skips.append(skip)
+
+    #     skip = torch.stack(skips).sum(0)
+    #     skip = skip.transpose(-1, -2)
+    #     out = self.out_linear(skip)
+    #     if self.init_skip:
+    #         out = out + input
+    #             # Classification layers
+    #     class_logits = self.class_linear(out)
+    #     class_probs = self.class_activation(class_logits)  # Optional
+
+    #     return class_logits, class_probs
+    
     def forward(self, input, t, features=None):
+        """
+        Args:
+            input: Tensor of shape [B, L, C] (B=batch, L=sequence length, C=channels)
+            t: Tensor of shape [B] (or similar time indices)
+            features: Optional auxiliary features.
+        
+        We will separate channels so that the effective input to the backbone becomes:
+            [B * C, L, 1]
+        """
+        B, L, C = input.shape
+        
         if self.training:
             # Create a mask of the same shape as input, with probability p for keeping elements.
             p_keep = 0.9  # for example, keep 90% of the values
             mask = (torch.rand_like(input) < p_keep).float()
             input = input * mask
-        x = self.input_init(input)  # B, L ,C
-        t = self.time_init(self.step_embedding(t))
-        x = x.transpose(-1, -2)
+        
+        # --- Channel Separation ---
+        # Reshape input from [B, L, C] to [B * C, L, 1]
+        input_sep = rearrange(input, 'b l c -> (b c) l 1')
+        
+        # Time embeddings: if t is [B] (or [B, ...]), replicate for each channel.
+        t_sep = t.unsqueeze(1).repeat(1, C).reshape(B * C)
+        
+        # Process auxiliary features if provided.
         if features is not None:
-            features = features.transpose(-1, -2)
+            # Assume features come in shape [B, L, F]. If these are per-sample features,
+            # replicate them for each channel.
+            features_sep = rearrange(features, 'b l f -> (b) l f')
+            features_sep = features_sep.unsqueeze(1).repeat(1, C, 1, 1).reshape(B * C, L, -1)
+        else:
+            features_sep = None
+        
+        # --- Processing through the Backbone ---
+        # Note: self.input_init is defined in BackboneModel.
+        x = self.input_init(input_sep)  # Expected shape: [B * C, L, hidden_dim]
+        
+        # Process time embedding.
+        t_emb = self.time_init(self.step_embedding(t_sep))
+        # t_emb should be of shape [B * C, hidden_dim] (or broadcastable later).
+        
+        # BackboneModel expects the feature dimension in a specific position.
+        # Here we transpose x from [B * C, L, hidden_dim] to [B * C, hidden_dim, L].
+        x = x.transpose(-1, -2)
+        if features_sep is not None:
+            features_sep = features_sep.transpose(-1, -2)
+        
+        # Pass through the residual blocks.
         skips = []
         for layer in self.residual_blocks:
-            x, skip = layer(x, t, features)
+            x, skip = layer(x, t_emb, features_sep)
             skips.append(skip)
-
+        
+        # Aggregate skip connections.
         skip = torch.stack(skips).sum(0)
-        skip = skip.transpose(-1, -2)
+        skip = skip.transpose(-1, -2)  # now [B * C, L, hidden_dim]
         out = self.out_linear(skip)
+        
+        # Optionally add the residual connection.
         if self.init_skip:
-            out = out + input
-                # Classification layers
-        class_logits = self.class_linear(out)
-        class_probs = self.class_activation(class_logits)  # Optional
-
+            out = out + input_sep  # Shapes must match: both [B * C, L, 1]
+        
+        # --- Classification ---
+        # Apply the classification layers.
+        class_logits = self.class_linear(out)  # Shape: [B * C, L, 2]
+        class_probs = self.class_activation(class_logits)  # [B * C, L, 2]
+        
+        # Optionally, if you wish to reassemble the channel outputs back to the original batch,
+        # you can reshape from [B * C, L, 2] to [B, C, L, 2] or combine channels in another way.
+        # For example:
+        # class_logits = class_logits.reshape(B, C, L, 2)
+        # class_probs = class_probs.reshape(B, C, L, 2)
+        
         return class_logits, class_probs
     
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
+    
+
+class DynamightDenoiser(BackboneModel):
+    def __init__(
+        self,
+        input_dim,
+        hidden_dim,
+        output_dim,
+        step_emb,
+        num_residual_blocks,
+        num_features,
+        residual_block="s4",
+        dropout=0.0,
+        init_skip=True,
+    ):
+        super().__init__(
+        input_dim,
+        hidden_dim,
+        output_dim,
+        step_emb,
+        num_residual_blocks,
+        num_features,
+        residual_block,
+        dropout,
+        init_skip)
+        self.class_linear = nn.Linear(output_dim, 2)
+        self.class_activation = nn.Softmax(dim=-1)  # Optional: Use if you need probabilities
+
+    
+    def forward(self, input, t, features=None):
+        """
+        Args:
+            input: Tensor of shape [B, L, C] (B=batch, L=sequence length, C=channels)
+            t: Tensor of shape [B] (or similar time indices)
+            features: Optional auxiliary features.
+        
+        We will separate channels so that the effective input to the backbone becomes:
+            [B * C, L, 1]
+        """
+        B, L, C = input.shape
+        
+        if self.training:
+            # Create a mask of the same shape as input, with probability p for keeping elements.
+            p_keep = 0.9  # for example, keep 90% of the values
+            mask = (torch.rand_like(input) < p_keep).float()
+            input = input * mask
+        
+        # --- Channel Separation ---
+        # Reshape input from [B, L, C] to [B * C, L, 1]
+        input_sep = rearrange(input, 'b l c -> (b c) l 1')
+        
+        # Time embeddings: if t is [B] (or [B, ...]), replicate for each channel.
+        t_sep = t.unsqueeze(1).repeat(1, C).reshape(B * C)
+        
+        # Process auxiliary features if provided.
+        if features is not None:
+            # Assume features come in shape [B, L, F]. If these are per-sample features,
+            # replicate them for each channel.
+            features_sep = rearrange(features, 'b l f -> (b) l f')
+            features_sep = features_sep.unsqueeze(1).repeat(1, C, 1, 1).reshape(B * C, L, -1)
+        else:
+            features_sep = None
+        
+        # --- Processing through the Backbone ---
+        # Note: self.input_init is defined in BackboneModel.
+        x = self.input_init(input_sep)  # Expected shape: [B * C, L, hidden_dim]
+        
+        # Process time embedding.
+        t_emb = self.time_init(self.step_embedding(t_sep))
+        # t_emb should be of shape [B * C, hidden_dim] (or broadcastable later).
+        
+        # BackboneModel expects the feature dimension in a specific position.
+        # Here we transpose x from [B * C, L, hidden_dim] to [B * C, hidden_dim, L].
+        x = x.transpose(-1, -2)
+        if features_sep is not None:
+            features_sep = features_sep.transpose(-1, -2)
+        
+        # Pass through the residual blocks.
+        skips = []
+        for layer in self.residual_blocks:
+            x, skip = layer(x, t_emb, features_sep)
+            skips.append(skip)
+        
+        # Aggregate skip connections.
+        skip = torch.stack(skips).sum(0)
+        skip = skip.transpose(-1, -2)  # now [B * C, L, hidden_dim]
+        out = self.out_linear(skip)
+        
+        # Optionally add the residual connection.
+        if self.init_skip:
+            out = out + input_sep  # Shapes must match: both [B * C, L, 1]
+        
+        return out.reshape(B, -1, C )
+    
+    
+
+
+class DynamightDecoder(BackboneModel):
+    def __init__(
+        self,
+        input_dim,
+        hidden_dim,
+        output_dim,
+        step_emb,
+        num_residual_blocks,
+        num_features,
+        residual_block="s4",
+        dropout=0.0,
+        init_skip=True,
+    ):
+        super().__init__(
+        input_dim,
+        hidden_dim,
+        output_dim,
+        step_emb,
+        num_residual_blocks,
+        num_features,
+        residual_block,
+        dropout,
+        init_skip)
+    
+    def forward(self, input, t, features=None):
+        """
+        Args:
+            input: Tensor of shape [B, L, C] (B=batch, L=sequence length, C=channels)
+            t: Tensor of shape [B] (or similar time indices)
+            features: Optional auxiliary features.
+        
+        We will separate channels so that the effective input to the backbone becomes:
+            [B * C, L, 1]
+        """
+        B, L, C = input.shape
+        
+        if self.training:
+            # Create a mask of the same shape as input, with probability p for keeping elements.
+            p_keep = 0.9  # for example, keep 90% of the values
+            mask = (torch.rand_like(input) < p_keep).float()
+            input = input * mask
+        
+        # --- Channel Separation ---
+        # Reshape input from [B, L, C] to [B * C, L, 1]
+        input_sep = rearrange(input, 'b l c -> (b c) l 1')
+        
+        # Time embeddings: if t is [B] (or [B, ...]), replicate for each channel.
+        t_sep = t.unsqueeze(1).repeat(1, C).reshape(B * C)
+        
+        # Process auxiliary features if provided.
+        if features is not None:
+            # Assume features come in shape [B, L, F]. If these are per-sample features,
+            # replicate them for each channel.
+            features_sep = rearrange(features, 'b l f -> (b) l f')
+            features_sep = features_sep.unsqueeze(1).repeat(1, C, 1, 1).reshape(B * C, L, -1)
+        else:
+            features_sep = None
+        
+        # --- Processing through the Backbone ---
+        # Note: self.input_init is defined in BackboneModel.
+        x = self.input_init(input_sep)  # Expected shape: [B * C, L, hidden_dim]
+        
+        # Process time embedding.
+        t_emb = self.time_init(self.step_embedding(t_sep))
+        # t_emb should be of shape [B * C, hidden_dim] (or broadcastable later).
+        
+        # BackboneModel expects the feature dimension in a specific position.
+        # Here we transpose x from [B * C, L, hidden_dim] to [B * C, hidden_dim, L].
+        x = x.transpose(-1, -2)
+        if features_sep is not None:
+            features_sep = features_sep.transpose(-1, -2)
+        
+        # Pass through the residual blocks.
+        skips = []
+        for layer in self.residual_blocks:
+            x, skip = layer(x, t_emb, features_sep)
+            skips.append(skip)
+        
+        # Aggregate skip connections.
+        skip = torch.stack(skips).sum(0)
+        skip = skip.transpose(-1, -2)  # now [B * C, L, hidden_dim]
+        out = self.out_linear(skip)
+        
+        # Optionally add the residual connection.
+        if self.init_skip:
+            out = out + input_sep  # Shapes must match: both [B * C, L, 1]
+        
+        return out.reshape(B, -1, C )
+
 
 class DynamightEncoder(nn.Module):
     def __init__(
@@ -249,41 +512,94 @@ class DynamightEncoder(nn.Module):
         super().__init__()
         # Standard backbone using SSM or similar
         self.main_backbone = BackboneModel(
-            input_dim, hidden_dim, output_dim,  # output_dim replaced by hidden_dim for encoder
+            1, hidden_dim, 1,  # output_dim replaced by hidden_dim for encoder
             step_emb, num_residual_blocks, num_features,
             residual_block, dropout, init_skip=init_skip,
         )
         
         # Additional Fourier branch. Here we assume that x has shape [B, T, input_dim],
         # and we want to extract Fourier features from it.
-        self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
+        self.fourier_branch = FourierBranch(1, fourier_hidden_dim, fourier_output_dim)
         
         # We'll fuse the SSM branch features and the Fourier branch features.
         # Suppose we apply average pooling to the SSM output over time:
-        self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
+        self.fusion_fc = nn.Linear(1 + fourier_output_dim, hidden_dim)
         
         # Finally, linear layers to produce mu and log_var:
-        self.mu_linear = nn.Linear(hidden_dim, output_dim)
-        self.log_var_linear = nn.Linear(hidden_dim, output_dim)
+        self.mu_linear = nn.Linear(hidden_dim, 1)
+        self.log_var_linear = nn.Linear(hidden_dim, 1)
         # print('input_dim',input_dim)
         # print('hidden_dim',hidden_dim)
         # print('output_dim',output_dim)
     
+    # def forward(self, x, t, features=None):
+    #     """
+    #     x: [B, T, input_dim]
+    #     t: [B] or similar.
+    #     """
+    #     # Get features from the SSM-based backbone.
+    #     ssm_features = self.main_backbone(x, t, features)  # [B, T, hidden_dim]
+    #     # Use average pooling over the sequence dimension to get a global vector:
+        
+    #     # Get Fourier branch features directly from the input x.
+    #     fourier_features = self.fourier_branch(x)  # [B, fourier_output_dim]
+        
+    #     # Concatenate along the last dimension and fuse:
+    #     fused_features = torch.cat([ssm_features, fourier_features], dim=-1)
+    #     fused = self.fusion_fc(fused_features)  # [B, hidden_dim]
+        
+    #     # Then produce mu and log_var:
+    #     mu = self.mu_linear(fused)              
+    #     raw_log_var = self.log_var_linear(fused)
+    #     log_var = torch.clamp(raw_log_var, min=-10, max=20)
+        
+    #     # Use a softplus-based trick for stability:
+    #     #std = torch.sqrt(log_var)
+    #     std = torch.exp(0.5 * log_var) 
+    #     eps = torch.randn_like(std)
+    #     z = mu + eps * std
+    #     return z, mu, log_var
+
     def forward(self, x, t, features=None):
         """
-        x: [B, T, input_dim]
+        x: [B, T, C]  where C is the number of channels.
         t: [B] or similar.
+        features: (optional) additional features.
         """
-        # Get features from the SSM-based backbone.
-        ssm_features = self.main_backbone(x, t, features)  # [B, T, hidden_dim]
-        # Use average pooling over the sequence dimension to get a global vector:
+        # Separate the channels: make each channel its own sample.
+        # New shape will be: [B * C, T, 1]
+        B, T, C = x.shape
+        # Using einops (or you can use standard PyTorch reshaping):
+        x_channel_sep = rearrange(x, 'b t c -> (b c) t 1')
         
-        # Get Fourier branch features directly from the input x.
-        fourier_features = self.fourier_branch(x)  # [B, fourier_output_dim]
+        # If your time embedding 't' is not channel-specific,
+        # you need to repeat it for each channel.
+        t_channel_sep = t.unsqueeze(1).repeat(1, C).reshape(B * C)
         
-        # Concatenate along the last dimension and fuse:
+        # Similarly, if features are provided and are per-sample, you should repeat them.
+        if features is not None:
+            # Assuming features originally have shape [B, T, F]
+            _, T_feat, F_feat = features.shape
+            features = rearrange(features, 'b t f -> (b f) t 1')  # This is only an example!
+            # Alternatively, if features should be repeated along the channel dimension:
+            features = features.unsqueeze(1).repeat(1, C, 1, 1).reshape(B * C, T_feat, -1)
+            # Adjust the above depending on the actual shape and meaning of your features.
+        
+        # Now feed the channel-separated input to the SSM backbone.
+        ssm_features = self.main_backbone(x_channel_sep, t_channel_sep, features)
+        # ssm_features is expected to be [B * C, T, hidden_dim]
+        
+        # Process the original channel-separated input through the Fourier branch.
+        fourier_features = self.fourier_branch(x_channel_sep)
+        # fourier_features is expected to be [B * C, fourier_output_dim]
+        
+        # Before fusion, you may need to pool the SSM features over time (if not done internally).
+        # For example, average pool over the time dimension:
+        # print('ssm_features',ssm_features.shape)
+        # print('fourier_features',fourier_features.shape)        
+        # Concatenate the pooled SSM features and Fourier features:
         fused_features = torch.cat([ssm_features, fourier_features], dim=-1)
-        fused = self.fusion_fc(fused_features)  # [B, hidden_dim]
+        fused = self.fusion_fc(fused_features)  # [B * C, hidden_dim]
         
         # Then produce mu and log_var:
         mu = self.mu_linear(fused)              
@@ -291,10 +607,16 @@ class DynamightEncoder(nn.Module):
         log_var = torch.clamp(raw_log_var, min=-10, max=20)
         
         # Use a softplus-based trick for stability:
-        #std = torch.sqrt(log_var)
         std = torch.exp(0.5 * log_var) 
         eps = torch.randn_like(std)
         z = mu + eps * std
+        
+        # If needed, you might want to reassemble the per-channel latent codes back to the original batch shape.
+        # For example, you could reshape z from [B * C, output_dim] back to [B, C, output_dim]:
+        z = z.reshape(B, -1, C)
+        mu = mu.reshape(B, -1, C  )
+        log_var = log_var.reshape(B, -1, C)
+        
         return z, mu, log_var
 
 

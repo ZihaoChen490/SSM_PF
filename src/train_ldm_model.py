@@ -63,11 +63,6 @@ guidance_map = {"ddpm": DDPMGuidance, "ddim": DDIMGuidance}
 from arch.tsdiff import TSDiff
 
 
-import matplotlib.pyplot as plt
-import pandas as pd
-
-
-
 
 def evaluate_guidance(
     config, model, test_dataset, transformation,save_dir ='./' ,wandb_logger=None, num_samples=100

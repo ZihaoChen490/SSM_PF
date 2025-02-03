@@ -18,7 +18,7 @@ from gluonts.dataset.loader import TrainDataLoader
 from gluonts.itertools import Cached
 from gluonts.torch.batchify import batchify
 import hydra
-from uncond_ts_diff.utils import (
+from utils import (
     create_transforms,
     create_splitter,
     get_next_file_num,
@@ -26,26 +26,32 @@ from uncond_ts_diff.utils import (
     filter_metrics,
 )
 
-from omegaconf import DictConfig, OmegaConf
-from uncond_ts_diff.model import TSDiff, LinearEstimator
-from uncond_ts_diff.dataset import get_gts_dataset
-from uncond_ts_diff.sampler import (
+from arch.god_dynamight import god_dynamight, god_dynamight_cond
+from arch.linear._estimator import LinearEstimator
+from src.datasets import get_gts_dataset
+from sampler import (
     MostLikelyRefiner,
     MCMCRefiner,
     DDPMGuidance,
     DDIMGuidance,
+    latentDDPMGuidance,
+    latentDDIMGuidance,
 )
-import uncond_ts_diff.configs as diffusion_configs
+import src.diff_configs as diff_configs
 from omegaconf import OmegaConf, DictConfig
 
-guidance_map = {"ddpm": DDPMGuidance, "ddim": DDIMGuidance}
+guidance_map = {"ddpm": latentDDPMGuidance, "ddim": latentDDIMGuidance}
 refiner_map = {"most_likely": MostLikelyRefiner, "mcmc": MCMCRefiner}
 
 
 def load_model(config):
-    model = TSDiff(
+
+
+
+
+    model = god_dynamight(
         **getattr(
-            diffusion_configs,
+            diff_configs,
             config.get("diffusion_config", "diffusion_small_config"),
         ),
         freq=config["freq"],
@@ -64,7 +70,7 @@ def load_model(config):
     return model
 
 
-def get_best_diffusion_step(model: TSDiff, data_loader, device):
+def get_best_diffusion_step(model: god_dynamight, data_loader, device):
     losses = np.zeros(model.timesteps)
     batch = {
         k: v.to(device)

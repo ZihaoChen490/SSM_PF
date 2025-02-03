@@ -30,9 +30,11 @@ refiner_configs:
   step_size: 0.1
 use_features: false
 use_lags: true
+
+
 log_dir: "diffbyol"
 wandb:
   enable: true
-  name: "chen_experiment_1"
+  name: "electricity_ud9"
   project: "diffbyol"
   entity: "956646192"

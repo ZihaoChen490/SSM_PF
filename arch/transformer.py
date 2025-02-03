@@ -65,6 +65,29 @@ class Attention(nn.Module):
         out = rearrange(out, 'b h n d -> b n (h d)')
         return self.to_out(out)
 
+from torch.utils.checkpoint import checkpoint
+
+# class Transformer(nn.Module):
+#     def __init__(self, dim, depth, heads, dim_head, mlp_dim, dropout=0.0, causal=False):
+#         super().__init__()
+#         self.norm = nn.LayerNorm(dim)
+#         self.layers = nn.ModuleList([])
+#         for _ in range(depth):
+#             self.layers.append(
+#                 nn.ModuleList(
+#                     [
+#                         Attention(dim, heads=heads, dim_head=dim_head, dropout=dropout, causal=causal),
+#                         FeedForward(dim, mlp_dim, dropout=dropout),
+#                     ]
+#                 )
+#             )
+
+#     def forward(self, x):
+#         for attn, ff in self.layers:
+#             # Wrap the attention block in checkpoint to save memory
+#             x = checkpoint(lambda inp: attn(inp) + inp, x)
+#             x = checkpoint(lambda inp: ff(inp) + inp, x)
+#         return self.norm(x)
 
 class Transformer(nn.Module):
     def __init__(self, dim, depth, heads, dim_head, mlp_dim, dropout=0.0, causal=False):
