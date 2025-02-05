@@ -213,6 +213,7 @@ class god_dynamight(pl.LightningModule):
             # Stage 1: Optimize only the encoder, decoder, and discriminator parameters.
             stage1_params = list(self.encoder.parameters()) + list(self.decoder.parameters()) + list(self.discriminator.parameters())
             # You can choose to use SGD or Adam here; using SGD as in your original snippet:
+            self.lr=1e-4
             optimizer = torch.optim.Adam(stage1_params, lr=self.lr)
             total_steps = int(128) * int(self.trainer.max_epochs) //2
             scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps)

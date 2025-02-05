@@ -1160,5 +1160,48 @@ def hierarchical_contrastive_loss(z1, z2, alpha=0.5, temporal_unit=0):
 # #     plt.axis('off')
 # #     plt.show()
 # #     plt.close()
+import random
 
-
+def plot_dataset_samples(dataset, num_samples=5,save_dir="./", name="Datasets_Overview"):
+    """
+    Plot a few samples from a GluonTS dataset.
+    
+    Parameters:
+    -----------
+    dataset : iterable
+        A GluonTS dataset. Each item should be a dictionary containing at least a "target"
+        key with a time series (e.g., a numpy array or list) and optionally a "start" key.
+    num_samples : int, optional
+        The number of random samples to plot (default is 5).
+    """
+    # Randomly select samples (if the dataset is large)
+    dataset = list(dataset)
+    if len(dataset) < num_samples:
+        num_samples = len(dataset)
+    sample_indices = random.sample(range(len(dataset)), num_samples)
+    
+    # Create the plots
+    fig, axes = plt.subplots(num_samples, 1, figsize=(12, 3*num_samples), sharex=True)
+    
+    # Ensure axes is a list even if num_samples==1.
+    if num_samples == 1:
+        axes = [axes]
+    
+    for ax, idx in zip(axes, sample_indices):
+        sample = dataset[idx]
+        target = sample["target"]
+        
+        # Create a time axis. If the sample has a "start" key with a datetime,
+        # you might want to convert it to a proper time axis. Here, we simply use indices.
+        time_axis = range(len(target))
+        
+        ax.plot(time_axis, target, marker='o', linestyle='-')
+        ax.set_title(f"Sample index {idx}")
+        ax.set_xlabel("Time step")
+        ax.set_ylabel("Value")
+    
+    plt.tight_layout()
+    # Save plot
+    plot_path = f"{save_dir}/{name}_Datasets.png"
+    plt.savefig(plot_path)
+    # plt.show()  

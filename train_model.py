@@ -30,6 +30,7 @@ from utils import (
     MaskInput,
     plot_first,
     plot_past_and_predicted,
+    plot_dataset_samples,
     light_Evaluator,
 )
 from utils import evaluate_autoencoder
@@ -175,6 +176,7 @@ def evaluate_guidance(
 def run_training(cfg: DictConfig):
     training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(cfg)
     print('Hey, we load the datasets')
+
     save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
     save_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")
@@ -255,7 +257,7 @@ def run_training(cfg: DictConfig):
                 enable_progress_bar=True,
                 gradient_clip_val=cfg.get("gradient_clip_val", None),
                 log_every_n_steps=50,
-                precision=32,
+                precision=16,
             )
             pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
 
