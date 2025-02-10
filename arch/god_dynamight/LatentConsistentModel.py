@@ -32,6 +32,9 @@ from arch.StateSpaceModel import BackboneModel, DynamightDisciminator, Dynamight
 
 from .model_utils import debug_plot, update_ema, compute_sample_weights, select_interesting_sample, safe_check
 
+from mamba_ssm import Mamba
+
+
 PREDICTION_INPUT_NAMES = [
     "past_target",
     "past_observed_values",
@@ -213,7 +216,7 @@ class god_dynamight(pl.LightningModule):
             # Stage 1: Optimize only the encoder, decoder, and discriminator parameters.
             stage1_params = list(self.encoder.parameters()) + list(self.decoder.parameters()) + list(self.discriminator.parameters())
             # You can choose to use SGD or Adam here; using SGD as in your original snippet:
-            self.lr=1e-4
+            self.lr=1e-3
             optimizer = torch.optim.Adam(stage1_params, lr=self.lr)
             total_steps = int(128) * int(self.trainer.max_epochs) //2
             scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps)
@@ -419,6 +422,7 @@ class god_dynamight(pl.LightningModule):
     def fast_denoise(self, zt, t, features=None, noise=None):
         if noise is None:
             noise = self.denoiser(zt, t, features)
+        # print('noise', noise.shape)
         sqrt_one_minus_alphas_cumprod_t = extract(
             self.sqrt_one_minus_alphas_cumprod, t, zt.shape
         )
@@ -457,6 +461,7 @@ class god_dynamight(pl.LightningModule):
 
         # Encode
         z, mu, log_var = self.encoder(x, t=t, features=features)
+        #print('z', z)
         safe_check(z, "z after encoder")
         safe_check(mu, "mu")
         safe_check(log_var, "log_var")

@@ -120,7 +120,7 @@ def evaluate_guidance(
         print('Now we know the late was because the predictor')
         predictor = sampler.get_predictor(
             test_transform,
-            batch_size=360 // num_samples,#1280 // num_samples,
+            batch_size=100 // num_samples,#1280 // num_samples,
             device=config["device"],
         )
         forecast_it, ts_it = make_evaluation_predictions(
@@ -201,7 +201,7 @@ def run_training(cfg: DictConfig):
             save_dir = str(save_dir)
         )
         print(f"Wandb ID: {wandb_logger.version}")
-    pretrain_epochs = cfg.get("pretrain_epochs", 25)
+    pretrain_epochs = cfg.get("pretrain_epochs", 100)
     pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(pretrain_epochs)-1)}.ckpt"    
         # 2) If user wants pretrain stage0
     if cfg.get("do_pretrain", False):
@@ -239,7 +239,7 @@ def run_training(cfg: DictConfig):
                     mode="min",
                     filename="pretrain_{epoch}",
                     save_top_k=-1,               # Save all checkpoints
-                    every_n_epochs=20,           # Save every 100 epochs
+                    every_n_epochs=100,           # Save every 100 epochs
                     save_on_train_epoch_end=True
                 ),
                 RichProgressBar(),
@@ -257,7 +257,7 @@ def run_training(cfg: DictConfig):
                 enable_progress_bar=True,
                 gradient_clip_val=cfg.get("gradient_clip_val", None),
                 log_every_n_steps=50,
-                precision=16,
+                precision=32,
             )
             pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
 
@@ -273,7 +273,7 @@ def run_training(cfg: DictConfig):
     model.pretrain_mode = False   
     diff_callbacks = []
     model = model.to(device)
-
+    print('num_rolling_evals',num_rolling_evals)
     if cfg["use_validation_set"]:
         idx=1
         transformed_data = transformation.apply(training_data, is_train=True)
@@ -284,6 +284,7 @@ def run_training(cfg: DictConfig):
         val_data = val_gen.generate_instances(
             cfg["prediction_length"], num_rolling_evals
         )
+        print('Hey, we load the validation set')
         diff_callbacks = [
             EvaluateCallback(
                 context_length=cfg["context_length"],
@@ -353,7 +354,7 @@ def run_training(cfg: DictConfig):
         devices=[int(cfg["device"].split(":")[-1])],
         enable_progress_bar=True,
         gradient_clip_val=cfg.get("gradient_clip_val", None),
-        log_every_n_steps=100,
+        log_every_n_steps=5,
         precision=16,
     )
 

@@ -5,6 +5,8 @@ from arch.s4 import S4
 
 import torch.nn.functional as F
 from einops import rearrange
+from mamba_ssm import Mamba
+
 
 class SinusoidalPositionEmbeddings(nn.Module):
     def __init__(self, dim):
@@ -527,12 +529,18 @@ class DynamightEncoder(nn.Module):
     ):
         super().__init__()
         # Standard backbone using SSM or similar
-        self.main_backbone = BackboneModel(
-            input_dim, hidden_dim, output_dim,  # output_dim replaced by hidden_dim for encoder
-            step_emb, num_residual_blocks, num_features,
-            residual_block, dropout, init_skip=init_skip,
-        )
-        
+        # self.main_backbone = BackboneModel(
+        #     input_dim, hidden_dim, output_dim,  # output_dim replaced by hidden_dim for encoder
+        #     step_emb, num_residual_blocks, num_features,
+        #     residual_block, dropout, init_skip=init_skip,
+        # )
+        self.main_backbone = Mamba(
+            # This module uses roughly 3 * expand * d_model^2 parameters
+            d_model= input_dim, # Model dimension d_model
+            d_state=32,  # SSM state expansion factor
+            d_conv=20,    # Local convolution width
+            expand=4,    # Block expansion factor
+        ).to("cuda")
         # Additional Fourier branch. Here we assume that x has shape [B, T, input_dim],
         # and we want to extract Fourier features from it.
         self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
@@ -542,8 +550,8 @@ class DynamightEncoder(nn.Module):
         self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
         
         # Finally, linear layers to produce mu and log_var:
-        self.mu_linear = nn.Linear(hidden_dim, output_dim)
-        self.log_var_linear = nn.Linear(hidden_dim, output_dim)
+        self.mu_linear = nn.Linear(output_dim, output_dim)
+        self.log_var_linear = nn.Linear(output_dim, output_dim)
         # print('input_dim',input_dim)
         # print('hidden_dim',hidden_dim)
         # print('output_dim',output_dim)
@@ -554,20 +562,23 @@ class DynamightEncoder(nn.Module):
         t: [B] or similar.
         """
         # Get features from the SSM-based backbone.
-        ssm_features = self.main_backbone(x, t, features)  # [B, T, hidden_dim]
+        ssm_features = self.main_backbone(x)  # [B, T, hidden_dim]
+        # print('ssm_features',ssm_features)
+        # print('ssm_features',ssm_features.shape)
         # Use average pooling over the sequence dimension to get a global vector:
         
         # Get Fourier branch features directly from the input x.
-        fourier_features = self.fourier_branch(x)  # [B, fourier_output_dim]
-        
+        #fourier_features = self.fourier_branch(x)  # [B, fourier_output_dim]
+        #safety = torch.isnan(fourier_features).sum()
+        # print('safety',safety)
         # Concatenate along the last dimension and fuse:
-        fused_features = torch.cat([ssm_features, fourier_features], dim=-1)
-        fused = self.fusion_fc(fused_features)  # [B, hidden_dim]
+        #fused_features = torch.cat([ssm_features, fourier_features], dim=-1)
+        #fused = self.fusion_fc(fused_features)  # [B, hidden_dim]
         
         # Then produce mu and log_var:
-        mu = self.mu_linear(fused)              
-        raw_log_var = self.log_var_linear(fused)
-        log_var = torch.clamp(raw_log_var, min=-10, max=10)
+        mu = self.mu_linear(ssm_features)              
+        raw_log_var = self.log_var_linear(ssm_features)
+        log_var = torch.clamp(raw_log_var, min=-8, max=8)
         
         # Use a softplus-based trick for stability:
         #std = torch.sqrt(log_var)

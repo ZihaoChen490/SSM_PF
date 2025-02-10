@@ -16,6 +16,7 @@ from pytorch_lightning import Callback
 from sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance
 from score import linear_pred_score
 from utils.train_utils import ConcatDataset
+from utils import light_Evaluator
 import wandb
 from pytorch_lightning.loggers import WandbLogger
 
@@ -244,10 +245,10 @@ class EvaluateCallback(Callback):
                 )
                 predictor_pytorch = og.get_predictor(
                     prediction_splitter,
-                    batch_size=400 // self.num_samples,
+                    batch_size=100 // self.num_samples,
                     device=device,
                 )
-                evaluator = Evaluator()
+                evaluator = light_Evaluator()
 
                 transformed_valdata = self.transformation.apply(
                     ConcatDataset(self.val_data), is_train=False
