@@ -14,7 +14,6 @@ from torchvision.utils import save_image
 import wandb
 
 # Context FID calculation helper
-from pytorch_fid.fid_score import calculate_fid_given_paths
 import json
 import numpy as np
 from scipy.stats import norm
@@ -67,7 +66,7 @@ def evaluate_autoencoder(
     num_examples=5,
     channels_to_plot=3,
 ):
-    from pytorch_fid.fid_score import calculate_fid_given_paths  # Ensure you've installed pytorch-fid
+    #from pytorch_fid.fid_score import calculate_fid_given_paths  # Ensure you've installed pytorch-fid
 
     device = next(model.encoder.parameters()).device
     model.eval()

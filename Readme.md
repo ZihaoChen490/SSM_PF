@@ -6,8 +6,13 @@ This is the repo we based on the the official implementation of the NeurIPS 2023
 ```bash
 conda create --name tsdiff --yes python=3.11 && conda activate tsdiff
 conda activate tsdiff
-pip install aeon torch einops omegaconf wandb lightning hydra-core
-
+pip install gluonts==0.12.8
+pip install aeon torch einops omegaconf  lightning hydra-core matplotlib seaborn 
+pip install wandb==0.18.7
+pip install torchvision==0.20.1
+pip install dtaidistance PyWavelets opt_einsum
+pip install -U rich
+pip install pytorch-lightning==1.9.5
 ```
 
 
