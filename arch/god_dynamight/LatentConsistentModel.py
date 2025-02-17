@@ -221,7 +221,7 @@ class god_dynamight(pl.LightningModule):
         self.save_dir=None
         self.wandb_logger= None
         self.visualization_frames = {}  # Initialize the dictionary for accumulating frames
-
+        self.mode= 'Gaussian'
         # self.cm = BackboneModel(
         #     **backbone_parameters,
         #     num_features=(
@@ -338,7 +338,6 @@ class god_dynamight(pl.LightningModule):
         3. Optionally, plot frequency spectra for these quantities.
         """
         sample_idx = 0  # choose a sample from the batch
-        import random
         t_index =self.timesteps - 1
 
         # Extract one sample from the batch
@@ -612,8 +611,10 @@ class god_dynamight(pl.LightningModule):
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
 
         # Encode, decode, etc.
-        #z, mu, log_var = self.encoder(x, t=t, features=features)
-        z, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
+        if self.mode== 'Gaussian':
+            z, mu, log_var = self.encoder(x, t=t, features=features)
+        else:
+            z, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
         safe_check(z, "z after encoder")
         safe_check(mu, "mu")
         safe_check(log_var, "log_var")
@@ -634,12 +635,15 @@ class god_dynamight(pl.LightningModule):
         safe_check(adv_loss, "adv_loss")
         
         if self.regularization == 'kl':
-            chosen_mu = torch.gather(mu, 1, comp_idx)       # [B, latent_dim]
-            chosen_log_var = torch.gather(log_var, 1, comp_idx)  # [B, latent_dim]
+            if self.mode== 'Gaussian':
+                kl_loss = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp())
+            else:
+                chosen_mu = torch.gather(mu, 1, comp_idx)       # [B, latent_dim]
+                chosen_log_var = torch.gather(log_var, 1, comp_idx)  # [B, latent_dim]
             # print('chosen_mu', chosen_mu.shape)
             # print('chosen_log_var', chosen_log_var.shape)
             # print('pi', pi[0].shape)
-            kl_loss = kl_divergence_mixture(chosen_mu, chosen_log_var, pi)
+                kl_loss = kl_divergence_mixture(chosen_mu, chosen_log_var, pi)
         else:
             kl_loss = 0.0
         total_loss = recon_loss + self.adv_weight * adv_loss + 0.8 * kl_loss
@@ -708,8 +712,12 @@ class god_dynamight(pl.LightningModule):
         _, _, features = self._extract_features(batch)
         device = next(self.encoder.parameters()).device
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # use t=0 for pretraining
-        #z, mu, log_var = self.encoder(x, t=t, features=features)
-        z, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
+        #
+        if self.mode== 'Gaussian':
+            z, mu, log_var = self.encoder(x, t=t, features=features)
+        else:
+            z, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)   
+        
         # Choose the sample from the batch
         z_np = z[sample_idx].detach().cpu().numpy()       # latent feature map; assume shape (C, T) or (T, C)
         mu_np = mu[sample_idx].detach().cpu().numpy()
