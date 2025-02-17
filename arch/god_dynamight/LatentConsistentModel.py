@@ -29,11 +29,18 @@ from gluonts.torch.modules.scaler import MeanScaler, NOPScaler
 from .TimeSeriesTransformer import TimeSeriesTransformer
 from arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder, DynamightDenoiser, DynamightDecoder
 #from .flowBlock import ConditionalFlow
-
-from .model_utils import debug_plot, update_ema, compute_sample_weights, select_interesting_sample, safe_check
-
+from .model_utils import update_ema, compute_sample_weights, select_interesting_sample, safe_check
+from utils import debug_plot
 from mamba_ssm import Mamba
 
+from utils.data_visualization import plot_full_series_with_batch_segments, plot_series_with_windows, pad_frame_to_multiple
+import matplotlib.pyplot as plt
+import numpy as np
+from pathlib import Path
+import wandb
+import imageio
+import tempfile
+import os
 
 PREDICTION_INPUT_NAMES = [
     "past_target",
@@ -43,7 +50,27 @@ PREDICTION_INPUT_NAMES = [
     "past_time_feat",
     "future_time_feat",
 ]
-
+def kl_divergence_mixture(chosen_mu, chosen_log_var, pi, eps=1e-8):
+    """
+    chosen_mu, chosen_log_var: [B, T, latent_dim]，对应选中组件的参数
+    pi: [B, T, num_components]，混合权重
+    计算：
+      KL = KL( q(z|x)_{chosen} || N(0,I) ) + KL( pi(x) || Uniform )
+    对于每个时间步，分别计算 KL，然后对 batch 和时间平均
+    """
+    # 对于每个时间步，计算高斯 KL：对隐变量维度求和
+    kl_gaussian = -0.5 * torch.sum(
+        1 + chosen_log_var - chosen_mu.pow(2) - torch.exp(chosen_log_var), 
+        dim=-1).squeeze(-1)  # 形状 [B, T, 1]
+    
+    # 混合权重与均匀分布的 KL：对最后一个维度（组件维度）求和
+    K = pi.shape[-1]
+    kl_pi = torch.sum(pi * torch.log(pi * K + eps), dim=-1)  # 形状 [B, T]
+    #print('kl_pi.shape',kl_pi.shape)
+    #print('kl_gaussian',kl_gaussian.shape)
+    # 将两部分相加，然后对 batch 和时间维度取平均
+    kl = torch.mean(kl_gaussian + kl_pi)
+    return kl
 
 class god_dynamight(pl.LightningModule):
     def __init__(
@@ -103,6 +130,7 @@ class god_dynamight(pl.LightningModule):
             cardinalities=cardinalities,
             embedding_dims=[min(50, (cat + 1) // 2) for cat in cardinalities],
         )
+        self.freq=freq
         self.time_features = (
             time_features_from_frequency_str(freq) if freq is not None else []
         )
@@ -189,6 +217,11 @@ class god_dynamight(pl.LightningModule):
             copy.deepcopy(self.denoiser.state_dict())
             for _ in range(len(self.ema_rate))
         ]
+        self.full_series_dict = {}
+        self.save_dir=None
+        self.wandb_logger= None
+        self.visualization_frames = {}  # Initialize the dictionary for accumulating frames
+
         # self.cm = BackboneModel(
         #     **backbone_parameters,
         #     num_features=(
@@ -270,8 +303,8 @@ class god_dynamight(pl.LightningModule):
         reduction="mean",
     ):
         device = next(self.denoiser.parameters()).device
-        z_start, mu, log_var = self.encoder(x, t, features)
-        
+        #z_start, mu, log_var = self.encoder(x, t, features)
+        z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
         if noise is None:
             noise = torch.randn_like(z_start, device=device)
 
@@ -294,7 +327,121 @@ class god_dynamight(pl.LightningModule):
         else:
             raise NotImplementedError()
 
-        return loss, z_denoised, predicted_noise
+        return loss, z_denoised, (predicted_noise, log_var)
+
+
+    def meta_diffusion(self, x, x_recon, batch, batch_idx, t, features=None):
+        """
+        Visualize the diffusion process for one sample:
+        1. Plot the evolution of the noisy sample at time t and its reconstruction.
+        2. Compare the true noise (used in q_sample) with the predicted noise.
+        3. Optionally, plot frequency spectra for these quantities.
+        """
+        sample_idx = 0  # choose a sample from the batch
+        import random
+        t_index =self.timesteps - 1
+
+        # Extract one sample from the batch
+        batch_sample = {}
+        for key, value in batch.items():
+            if torch.is_tensor(value):
+                batch_sample[key] = value[sample_idx].detach().cpu().numpy()
+            else:
+                batch_sample[key] = value[sample_idx] if isinstance(value, (list, tuple)) else value
+
+        item_id = batch_sample.get("item_id", f"item_{batch_sample.get('start', 'unknown')}")
+        save_dir = Path(self.save_dir) / "visualizations" / str(item_id)
+        save_dir.mkdir(parents=True, exist_ok=True)
+
+        past_idx_dict = batch_sample.get("past_indices")
+        future_idx_dict = batch_sample.get("future_indices")
+        if past_idx_dict is None or future_idx_dict is None:
+            print("Index fields are missing!")
+            return
+        past_start, past_end = past_idx_dict["start"], past_idx_dict["end"]
+        future_start, future_end = future_idx_dict["start"], future_idx_dict["end"]
+        full_series = self.full_series_dict.get(item_id)
+        if full_series is None:
+            print(f"Warning: No full series found for item_id: {item_id}")
+            return        
+        
+        #z_start, mu, log_var = self.encoder(x, t, features)
+        z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
+        predicted_noise = self.denoiser(z_start, t, features)
+
+        # Compute the noised sample at time t and the corresponding denoised sample.
+        # For instance, use self.q_sample to get x_noisy and then self.p_sample to get x_denoised.
+        z_noisy = self.q_sample(z_start, t=t)
+        z_denoised = self.p_sample(z_noisy, t, t_index=0, features=features)
+        z_recon = self.decoder(z_denoised, features)
+
+        # Convert to numpy for plotting (select one sample and one channel)
+        x_noisy_sample = x[sample_idx, :, 0].detach().cpu().numpy()
+        z_recon_sample = z_recon[sample_idx, :, 0].detach().cpu().numpy()
+
+        # Create a 1x2 figure for this diffusion visualization
+        fig, axs = plt.subplots(1, 4, figsize=(12, 4))
+
+        # Subplot 1: Time series evolution
+        full_time_axis = np.arange(len(full_series))
+        axs[0].plot(full_time_axis, full_series, color="black", label="Full Series")
+        axs[0].axvspan(past_start, past_end + 1, color="blue", alpha=0.3, label="Past Window")
+        axs[0].axvspan(future_start, future_end + 1, color="red", alpha=0.3, label="Future Window")
+        axs[0].set_title("Input Time Series with Windows")
+        axs[0].legend()
+
+        # Subplot 2: Noise comparison via FFT (if applicable)
+        # Compute FFT of true noise and predicted noise
+        # Assume you have stored the true noise and predicted noise during p_losses
+        # (If not, you can recompute them or plot their difference in time domain)
+
+        # 子图2：绘制原始信号与重构信号
+        axs[1].plot(x_noisy_sample, color="purple", label="Original x")
+        axs[1].plot(z_recon_sample, color="orange", label="Reconstruction x")
+        axs[1].set_title("Original vs Reconstruction Signal")
+        axs[1].legend()
+        # 子图3：展示隐变量 z_denoised 与原始噪声的关系
+        # 取第一个样本第一通道的隐变量表示
+        z_denoised_sample = z_denoised[0, :, 0].detach().cpu().numpy()
+        z_noised_sample = z_noisy[0, :, 0].detach().cpu().numpy()
+        x_indices = np.arange(len(z_denoised_sample))
+        #axs[2].plot(z_noised_sample, color="purple", label="z_denoised")
+        #axs[2].plot(z_denoised_sample, color="green", label="Latent (z_denoised)")
+        axs[2].scatter(x_indices, z_noised_sample, color="purple", label="noisy latent", marker='x')
+        axs[2].scatter(x_indices, z_denoised_sample, color="green", label="Denoised latent", marker='o')
+
+        axs[2].set_title("Window: Original vs Latent")
+        axs[2].legend()
+
+
+
+
+
+        # Subplot 3: log_var vs Predicted Noise
+        # Also extract log_var and predicted_noise for the chosen sample and channel.
+        #print('log_var', log_var.shape,predicted_noise.shape)
+        log_var_sample = np.exp(log_var[sample_idx, :, 0].detach().cpu().numpy())
+        predicted_noise_sample = predicted_noise[sample_idx, :, 0].detach().cpu().numpy()
+        x_indices = np.arange(len(log_var_sample))
+
+
+        axs[3].plot(x_indices, log_var_sample, color="blue", label="vae_var")
+        axs[3].plot(x_indices, predicted_noise_sample, color="red", label="Predicted Noise")
+        axs[3].set_title("Encoder Uncertainty vs Denoiser Noise")
+        #axs[3].legend()
+
+
+
+
+        fig.suptitle(f"Diffusion Meta Plot for item {item_id} at t={t_index} (epoch {self.current_epoch})")
+        fig.tight_layout(rect=[0, 0.03, 1, 0.95])
+        meta_plot_path = save_dir / f"meta_diffusion_epoch_{self.current_epoch:04d}_t_{t_index}.png"
+        fig.savefig(str(meta_plot_path))
+
+
+        plt.close(fig)
+        wandb.log({f"meta_diffusion_{item_id}": wandb.Image(str(meta_plot_path), 
+                                                            caption=f"Diffusion Meta Plot for {item_id} at t={t_index} (epoch {self.current_epoch})")})
 
     @torch.no_grad()
     def p_sample(self, z, t, t_index, features=None):
@@ -443,8 +590,13 @@ class god_dynamight(pl.LightningModule):
         else:
             x, _, features = self._extract_features(data)
             t = torch.randint(0, self.timesteps, (x.shape[0],), device=device).long()
+            #t = torch.randint(0, self.timesteps, (x.shape[0],), device=device).long()
             elbo_loss, xt, noise = self.p_losses(x, t, features, loss_type="l2")
             self.log("diffusion_loss", elbo_loss)
+            if self.current_epoch % 5 == 0 and idx == 0:
+                # 假设你选择 t 中的一个固定时刻进行可视化，例如 t=some_t
+                self.meta_diffusion(x, xt, data, idx, t, features)
+
             return {
                 "loss": elbo_loss,
                 "elbo_loss": elbo_loss,
@@ -459,105 +611,233 @@ class god_dynamight(pl.LightningModule):
         safe_check(x, "input_x")
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
 
-        # Encode
-        z, mu, log_var = self.encoder(x, t=t, features=features)
-        #print('z', z)
+        # Encode, decode, etc.
+        #z, mu, log_var = self.encoder(x, t=t, features=features)
+        z, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
         safe_check(z, "z after encoder")
         safe_check(mu, "mu")
         safe_check(log_var, "log_var")
-        #z, log_det = self.flow(z, condition=features)  # condition can be chosen as needed
-
-        # Decode
         x_recon = self.decoder(z, features)
-        #print('x_recon', x_recon.shape, 'x', x.shape)
-        # Reconstruction Loss
-        #recon_loss = F.mse_loss(x_recon, x, reduction='mean')
         safe_check(x_recon, "x_recon")
-        #weight_mask = compute_change_weights(x, window=x.shape[1] // 2).mean(dim=-1)  # [B]
-        #recon_loss = (recon_loss * weight_mask).sum()
-        mse_loss_sample = F.mse_loss(x_recon, x, reduction='none')  # shape [B, T, C]
-        mse_loss_sample = mse_loss_sample.mean(dim=(-1, -2))  # Average over T and C --> [B]
-
-        # Compute sample weights based on change energy. For example, using a window equal to half the sequence length.
-        weight_mask = compute_sample_weights(x, window=x.shape[1] // 2, power=1.5)  # Shape: [B]
-        # You might experiment with the power parameter (e.g., 1.5 or 2.0) to emphasize differences.
-    
-        # Apply weights: weighted_loss is a scalar reflecting per-sample loss weighted by the interestingness.
-        self.weighted_loss = (mse_loss_sample * weight_mask).mean()  # averaged over batch.
+        
+        mse_loss_sample = torch.nn.functional.mse_loss(x_recon, x, reduction='none')
+        mse_loss_sample = mse_loss_sample.mean(dim=(-1, -2))
+        
+        weight_mask = compute_sample_weights(x, window=x.shape[1] // 2, power=1.5)
+        self.weighted_loss = (mse_loss_sample * weight_mask).mean()
         recon_loss = self.weighted_loss
-        #base_kl = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp())
-        # Adjust KL divergence with the flow transformation (Change of variables)
-        # The final KL becomes:
-        #    KL(q(z|x) || p(z)) = KL(q(z0|x) || p(z)) - log_det
-        #kl_loss = base_kl - log_det  # Depending on your sign conventions, you might add instead
-        # Adversarial Loss (Assuming you have a discriminator `self.discriminator`)
+
+        eps = 1e-14
         real_logits, D_real = self.discriminator(x, t)
         fake_logits, D_fake = self.discriminator(x_recon.detach(), t)
-        # D_real = torch.clamp(D_real, 1e-32, 1.0 - 1e-32)
-        # D_fake = torch.clamp(D_fake, 1e-32, 1.0 - 1e-32)
-        # # Create target tensors
-        # real_targets = torch.ones_like(real_logits)  # shape same as real_logits, filled with 1's
-        # fake_targets = torch.zeros_like(fake_logits)  # filled with 0's
-
-        # # Compute the BCE loss with logits for real and fake samples
-        # adv_loss_real = F.binary_cross_entropy_with_logits(real_logits, real_targets)
-        # adv_loss_fake = F.binary_cross_entropy_with_logits(fake_logits, fake_targets)
-        # adv_loss =  adv_loss_real + adv_loss_fake
-        # # print('D_real', D_real)
-        # # print('D_fake', D_fake)
-        # safe_check(D_real, "D_real")
-        # safe_check(D_fake, "D_fake")
-
-        #adv_loss = -torch.mean(torch.log(D_real) + torch.log(1 - D_fake))
-        # print('adv_loss', adv_loss)
-        eps = 1e-14
         adv_loss = -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
         safe_check(adv_loss, "adv_loss")
-
-        # print('recon_loss', recon_loss)
-        # #Regularization Loss
-        # print('mu', mu.max())
-        # print('log_var', log_var.max())
+        
         if self.regularization == 'kl':
-            kl_loss = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp())
-        elif self.regularization == 'vq':
-            # Implement Vector Quantization loss if using VQ
-            vq_loss = 0.0  # Your VQ loss implementation
+            chosen_mu = torch.gather(mu, 1, comp_idx)       # [B, latent_dim]
+            chosen_log_var = torch.gather(log_var, 1, comp_idx)  # [B, latent_dim]
+            # print('chosen_mu', chosen_mu.shape)
+            # print('chosen_log_var', chosen_log_var.shape)
+            # print('pi', pi[0].shape)
+            kl_loss = kl_divergence_mixture(chosen_mu, chosen_log_var, pi)
         else:
             kl_loss = 0.0
-        # Total Autoencoder Loss
-        warmup_epochs = 10
-        #kl_weight = min(0.8, self.current_epoch / warmup_epochs)
         total_loss = recon_loss + self.adv_weight * adv_loss + 0.8 * kl_loss
-        if self.current_epoch % 5 == 0 and batch_idx == 0:
-            
-            interesting_sample_idx = select_interesting_sample(x, window=x.shape[1] // 2)
-            debug_plot(
-                x,
-                x_recon,
-                batch_idx=batch_idx,
-                recon_loss=recon_loss.item(),
-                sample_idx=interesting_sample_idx,      # plot first sample of the batch
-                wandb_log=True,
-                max_channels=4
-            )
 
-
-        # print("recon_loss =", recon_loss, "total_loss =", total_loss)
-        # print('adv_loss',adv_loss)
-        # print('kl_loss', kl_loss)
+        if self.current_epoch % 5 == 0:
+            self.meta_pretrain(x, x_recon, recon_loss, batch, batch_idx)
         safe_check(total_loss, "total_loss")
-        # Log losses
         self.log("autoencoder_recon_loss", recon_loss)
         self.log("autoencoder_adv_loss", adv_loss)
         self.log("autoencoder_kl_loss", kl_loss)
-        # if self.regularization == 'kl':
-        #     self.log("autoencoder_kl_loss", kl_loss)
-        
         return total_loss
 
 
+    def meta_pretrain(self, x, x_recon, recon_loss, batch, batch_idx):
+        """
+        For one sample in the batch, this function:
+        1. Plots the full time series with past/future windows.
+        2. Computes and plots the frequency spectrum (via FFT) of the input time series.
+        3. Creates a 2D scatter plot comparing the input time series and the latent feature (first channel of z).
+        4. Overlays histograms of the latent distribution (mu and log_var).
+        The combined figure is saved in a folder organized by item_id and logged to wandb.
+        """
+        sample_idx = 0  # choose a sample from the batch
 
+        # ----------------------------
+        # 1. Extract one sample from the batch
+        # ----------------------------
+        batch_sample = {}
+        for key, value in batch.items():
+            if torch.is_tensor(value):
+                batch_sample[key] = value[sample_idx].detach().cpu().numpy()
+            elif isinstance(value, (list, tuple)):
+                try:
+                    batch_sample[key] = value[sample_idx]
+                except Exception:
+                    batch_sample[key] = value
+            else:
+                batch_sample[key] = value
+
+        # Get the item_id; if not provided, create one from the "start" key.
+        item_id = batch_sample.get("item_id", f"item_{batch_sample.get('start', 'unknown')}")
+        
+        # Create a directory for this item_id under self.save_dir/visualizations/
+        save_dir = Path(self.save_dir) / "visualizations" / str(item_id)
+        save_dir.mkdir(parents=True, exist_ok=True)
+
+        # ----------------------------
+        # 2. Extract window indices and full series from the batch sample
+        # ----------------------------
+        past_idx_dict = batch_sample.get("past_indices")
+        future_idx_dict = batch_sample.get("future_indices")
+        if past_idx_dict is None or future_idx_dict is None:
+            print("Index fields are missing!")
+            return
+        past_start, past_end = past_idx_dict["start"], past_idx_dict["end"]
+        future_start, future_end = future_idx_dict["start"], future_idx_dict["end"]
+        full_series = self.full_series_dict.get(item_id)
+        if full_series is None:
+            print(f"Warning: No full series found for item_id: {item_id}")
+            return
+
+        # ----------------------------
+        # 3. Run the encoder to get latent representations
+        # ----------------------------
+        # We use _extract_features to get additional inputs if needed.
+        _, _, features = self._extract_features(batch)
+        device = next(self.encoder.parameters()).device
+        t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # use t=0 for pretraining
+        #z, mu, log_var = self.encoder(x, t=t, features=features)
+        z, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
+        # Choose the sample from the batch
+        z_np = z[sample_idx].detach().cpu().numpy()       # latent feature map; assume shape (C, T) or (T, C)
+        mu_np = mu[sample_idx].detach().cpu().numpy()
+        log_var_np = log_var[sample_idx].detach().cpu().numpy()
+
+        # For our 2D scatter plot, assume the input full_series and the latent feature time series have the same length.
+        # If not, you might need to interpolate.
+        # Assume the latent representation z_np is of shape (C, T) (channels first); use the first channel.
+        if z_np.ndim == 2:
+            latent_ts = z_np[0, :]  # first channel
+        elif z_np.ndim == 3:
+            # If shape is (B, C, T) then adjust accordingly (but we already selected sample_idx)
+            latent_ts = z_np[0, 0, :]  
+        else:
+            latent_ts = z_np
+
+        # ----------------------------
+        # 4. Create a combined 2x2 figure
+        # ----------------------------
+        fig, axs = plt.subplots(2, 2, figsize=(14, 10))
+        
+        # Subplot 1: Full time series with past/future windows
+        time_axis = np.arange(len(full_series))
+        axs[0, 0].plot(time_axis, full_series, color="black", label="Full Series")
+        axs[0, 0].axvspan(past_start, past_end + 1, color="blue", alpha=0.3, label="Past Window")
+        axs[0, 0].axvspan(future_start, future_end + 1, color="red", alpha=0.3, label="Future Window")
+        axs[0, 0].set_title("Input Time Series with Windows")
+        axs[0, 0].legend()
+        
+        # # Subplot 2: Frequency spectrum of the input time series
+        # fft_input = np.fft.fft(full_series)
+        # fft_shift = np.fft.fftshift(fft_input)
+        # magnitude_input = np.abs(fft_shift)
+        # axs[0, 1].plot(np.log1p(magnitude_input), color="purple")
+        # axs[0, 1].set_title("Frequency Spectrum of Input")
+        # 子图1：完整时间序列及窗口
+        # 假设 full_series 为输入信号，recon_series 为重构信号（均为1D数组）
+        # Subplot 2: Frequency spectrum comparison
+        # 选取第一个样本的第一个通道
+        x_sample = x[0, :, 0].detach().cpu().numpy()       # 1D array, length T
+        x_recon_sample = x_recon[0, :, 0].detach().cpu().numpy()
+
+        # 对 x_sample 进行 FFT
+        fft_input = np.fft.fft(x_sample)
+        fft_input_shift = np.fft.fftshift(fft_input)
+        magnitude_input = np.abs(fft_input_shift)
+
+        # 对 x_recon_sample 进行 FFT
+        fft_recon = np.fft.fft(x_recon_sample)
+        fft_recon_shift = np.fft.fftshift(fft_recon)
+        magnitude_recon = np.abs(fft_recon_shift)
+
+        # 在 subplot2 中绘制对数幅度谱对比图
+        axs[0, 1].plot(np.log1p(magnitude_input), color="purple", label="Input")
+        axs[0, 1].plot(np.log1p(magnitude_recon), color="orange", label="Reconstruction")
+        axs[0, 1].set_title("Frequency Spectrum")
+        axs[0, 1].legend()
+
+        # Subplot 3: 2D scatter plot: Input vs latent feature (first channel)
+        # This visualizes the correlation between the input sequence and the latent representation.
+        # If lengths differ, you might need to interpolate latent_ts to match full_series length.
+        debug_plot(x, x_recon, batch_idx=batch_idx, recon_loss=recon_loss.item(), sample_idx=sample_idx, ax=axs[1, 0], max_channels=1)
+
+        # if len(full_series) == len(latent_ts):
+        #     axs[1, 0].scatter(full_series, latent_ts, s=5, alpha=0.7)
+        #     corr_coef = np.corrcoef(full_series, latent_ts)[0, 1]
+        #     axs[1, 0].set_title(f"Input vs Latent (Corr: {corr_coef:.2f})")
+        #     axs[1, 0].set_xlabel("Input Value")
+        #     axs[1, 0].set_ylabel("Latent Feature Value")
+        # else:
+        #     axs[1, 0].text(0.5, 0.5, "Length mismatch", ha="center", va="center")
+        #     axs[1, 0].set_title("Input vs Latent")
+        
+        # Subplot 4: Latent distribution histograms (mu and log_var)
+        axs[1, 1].hist(mu_np.flatten(), bins=50, alpha=0.7, label="mu", color="blue")
+        axs[1, 1].hist(log_var_np.flatten(), bins=50, alpha=0.7, label="log_var", color="red")
+        axs[1, 1].set_title("Latent Distribution")
+        axs[1, 1].legend()
+        
+        fig.suptitle(f"Meta Plot for item {item_id} at epoch {self.current_epoch}")
+        fig.tight_layout(rect=[0, 0.03, 1, 0.95])
+        
+        # ----------------------------
+        # 5. Save and log the combined figure
+        # ----------------------------
+        meta_plot_path = save_dir / f"meta_plot_epoch_{self.current_epoch:04d}.png"
+        fig.savefig(str(meta_plot_path))
+        plt.close(fig)
+        
+        wandb.log({f"meta_plot_{item_id}": wandb.Image(str(meta_plot_path), 
+                                                        caption=f"Meta Plot for {item_id} at epoch {self.current_epoch}")})
+
+
+    def log_video_for_item(self, item_id, image_dir="./visualizations"):
+        """Combine saved images for an item_id into a video file and log it to wandb."""
+        from glob import glob
+        import os
+        # Get sorted list of image file paths in the directory
+        image_files = sorted(glob(os.path.join(str(image_dir), "*.png")))
+        if not image_files:
+            print(f"No images found in {image_dir} for {item_id}")
+            return
+
+        # Read the images into a list of numpy arrays, ensuring each is RGB and padded.
+        frames = []
+        for img_path in image_files:
+            img = imageio.imread(img_path)
+            # Ensure the image has 3 channels (convert grayscale or RGBA if necessary)
+            if img.ndim == 2:
+                img = np.stack([img] * 3, axis=-1)
+            elif img.shape[-1] == 4:
+                img = img[..., :3]
+            # Pad the image so that dimensions are divisible by 16
+            img = pad_frame_to_multiple(img, multiple=16)
+            frames.append(img)
+        
+        # Define the video file path (a single file)
+        video_path = os.path.join(str(image_dir), f"{item_id}_video.mp4")
+        
+        # Write frames to the video file (adjust fps as needed)
+        imageio.mimwrite(video_path, frames, fps=2)
+        
+        # Log the video file to wandb (wandb.Video expects a single video file path)
+        wandb.log({f"video_{item_id}": wandb.Video(video_path, caption=f"Visualization Video for {item_id}")})
+
+
+
+    # You can then continue with the rest of your meta_pretrain logic...
 
 
 

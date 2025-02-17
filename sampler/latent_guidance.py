@@ -68,7 +68,7 @@ class latentGuidance(torch.nn.Module):
             #print('y:', y.shape)
             #z = self.model.encoder(y, t, features)
             z_denoised = self.model.fast_denoise(z, t, features)
-            print('z_denoised:', z_denoised.shape)
+            # print('z_denoised:', z_denoised.shape)
             #print('z:', z.shape)
             #y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
             y_reconstructed = self.model.decoder(z_denoised, features)

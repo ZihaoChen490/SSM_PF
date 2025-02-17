@@ -1,7 +1,4 @@
 
-
-import matplotlib.pyplot as plt
-import wandb
 import torch
 import os
 import torch
@@ -101,7 +98,7 @@ def evaluate_autoencoder(
             t = torch.zeros(x.shape[0], device=device, dtype=torch.long)
 
             # Encode and Decode
-            z, mu, log_var = model.encoder(x, t, features)
+            z, pi, mu, log_var, comp_idx = model.encoder(x, t, features)
             recon = model.decoder(z, features)
             # Compute MSE
             loss = F.mse_loss(recon, x, reduction="sum").item()

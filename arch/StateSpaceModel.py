@@ -6,7 +6,10 @@ from arch.s4 import S4
 import torch.nn.functional as F
 from einops import rearrange
 from mamba_ssm import Mamba
-
+try:
+    from causal_conv1d import causal_conv1d_fn
+except ImportError:
+    causal_conv1d_fn = None
 
 class SinusoidalPositionEmbeddings(nn.Module):
     def __init__(self, dim):
@@ -26,7 +29,92 @@ class SinusoidalPositionEmbeddings(nn.Module):
 
 
 
-
+class S6Layer(nn.Module):
+    def __init__(self, d_model, kernel_size=3, dropout=0.0):
+        """
+        d_model: dimension of the S4 layer output.
+        kernel_size: for the causal conv.
+        dropout: dropout rate.
+        """
+        super().__init__()
+        # S4 layer to get a time-dependent representation.
+        self.s4 = S4Layer(d_model, dropout=dropout)
+        # 1D convolution parameters (using causal conv if available)
+        self.kernel_size = kernel_size
+        self.conv1d_weight = nn.Parameter(torch.randn(d_model, 1, kernel_size))
+        self.conv1d_bias = nn.Parameter(torch.zeros(d_model))
+        # Projection to obtain a “doubled” representation.
+        self.x_proj_weight = nn.Parameter(torch.randn(d_model, d_model))
+        # For delta, we use a projection that produces a vector of the same size as d_model.
+        self.delta_proj_weight = nn.Parameter(torch.randn(d_model, d_model))
+        # Output projection after selective scan.
+        self.out_proj_weight = nn.Parameter(torch.randn(d_model, d_model))
+        self.out_proj_bias = nn.Parameter(torch.zeros(d_model))
+        # For the selection mechanism, we assume a single learned A matrix.
+        # In Mamba’s code, A is of shape (d_model, N); here we set N = d_model for simplicity.
+        self.A = nn.Parameter(torch.randn(d_model, d_model))
+        # For simplicity, we use None for B, C, D and delta_bias.
+        self.delta_softplus = True
+        self.checkpoint_lvl = 1
+        # (Optional: you can add RMS normalization parameters as in Mamba.)
+    
+    def forward(self, x):
+        """
+        x: [B, L, d_model] – a time series input.
+        We assume x is in the time domain.
+        """
+        B, L, d = x.shape
+        # First, rearrange x to [B, d_model, L] as expected by the S4 layer.
+        x = x.transpose(-1, -2)
+        # Get the S4 output (with residual connection)
+        s4_out, _ = self.s4(x)  # shape: [B, d_model, L]
+        
+        # Apply a causal convolution to s4_out.
+        # Use causal_conv1d_fn if available; otherwise, use a standard conv1d.
+        if causal_conv1d_fn is not None:
+            conv_out = causal_conv1d_fn(s4_out, rearrange(self.conv1d_weight, "d 1 w -> d w"), self.conv1d_bias, activation="silu")
+        else:
+            # For same padding, pad manually
+            pad = self.kernel_size // 2
+            conv_out = F.conv1d(s4_out, self.conv1d_weight, self.conv1d_bias, padding=pad)
+        
+        # Now, flatten conv_out over batch and length to prepare for projection.
+        # conv_out: [B, d_model, L] -> [B*L, d_model]
+        x_dbl = rearrange(conv_out, "b d l -> (b l) d")
+        # Project x_dbl with x_proj_weight
+        x_dbl = F.linear(x_dbl, self.x_proj_weight)  # shape: [B*L, d_model]
+        
+        # Compute delta: project a portion of x_dbl with delta_proj_weight.
+        # Here we use all d_model dimensions; you can choose a lower rank if desired.
+        delta = self.delta_proj_weight @ x_dbl.t()  # shape: [d_model, B*L]
+        # Rearrange delta to [B, d_model, L]
+        delta = rearrange(delta, "d (b l) -> b d l", l=L)
+        
+        # Prepare a dummy z (for example, zeros) of the same shape as conv_out.
+        z = torch.zeros_like(conv_out)
+        
+        # Now, call the selective scan function (Mamba's selection mechanism).
+        # In Mamba, selective_scan_fn expects:
+        # u: [B, d_model, L] (we use conv_out)
+        # delta: computed above
+        # A: learned parameter, B, C, D can be None for now.
+        out = selective_scan_fn(
+            u=conv_out,
+            delta=delta,
+            A=self.A,
+            B=None,
+            C=None,
+            D=None,
+            z=z,
+            delta_bias=None,
+            delta_softplus=self.delta_softplus,
+            return_last_state=False,
+        )
+        # Now, out is expected to be [B, d_model, L] (or similar).
+        # Apply an output projection: first rearrange to [B, L, d_model]
+        out = rearrange(out, "b d l -> b l d")
+        out = F.linear(out, self.out_proj_weight, self.out_proj_bias)  # [B, L, d_model]
+        return out
 
 
 def Conv1dKaiming(in_channels, out_channels, kernel_size):
@@ -512,80 +600,80 @@ class DynamightDecoder(BackboneModel):
         return out.reshape(B, -1, C )
 
 
-class DynamightEncoder(nn.Module):
-    def __init__(
-        self,
-        input_dim,         # Raw time series feature dimension
-        hidden_dim,        # Hidden dimension for SSM backbone
-        output_dim,        # Latent dimension (for mu, log_var)
-        step_emb,          # Time embedding dimension (for diffusion, not necessarily Fourier)
-        num_residual_blocks,
-        num_features,
-        residual_block="s4",
-        dropout=0.0,
-        init_skip=False,
-        fourier_hidden_dim=32,   # New hyperparameter for Fourier branch
-        fourier_output_dim=32    # New hyperparameter for Fourier branch output
-    ):
-        super().__init__()
-        # Standard backbone using SSM or similar
-        # self.main_backbone = BackboneModel(
-        #     input_dim, hidden_dim, output_dim,  # output_dim replaced by hidden_dim for encoder
-        #     step_emb, num_residual_blocks, num_features,
-        #     residual_block, dropout, init_skip=init_skip,
-        # )
-        self.main_backbone = Mamba(
-            # This module uses roughly 3 * expand * d_model^2 parameters
-            d_model= input_dim, # Model dimension d_model
-            d_state=32,  # SSM state expansion factor
-            d_conv=20,    # Local convolution width
-            expand=4,    # Block expansion factor
-        ).to("cuda")
-        # Additional Fourier branch. Here we assume that x has shape [B, T, input_dim],
-        # and we want to extract Fourier features from it.
-        self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
+# class DynamightEncoder(nn.Module):
+#     def __init__(
+#         self,
+#         input_dim,         # Raw time series feature dimension
+#         hidden_dim,        # Hidden dimension for SSM backbone
+#         output_dim,        # Latent dimension (for mu, log_var)
+#         step_emb,          # Time embedding dimension (for diffusion, not necessarily Fourier)
+#         num_residual_blocks,
+#         num_features,
+#         residual_block="s4",
+#         dropout=0.0,
+#         init_skip=False,
+#         fourier_hidden_dim=32,   # New hyperparameter for Fourier branch
+#         fourier_output_dim=32    # New hyperparameter for Fourier branch output
+#     ):
+#         super().__init__()
+#         # Standard backbone using SSM or similar
+#         self.main_backbone = BackboneModel(
+#             input_dim, hidden_dim, output_dim,  # output_dim replaced by hidden_dim for encoder
+#             step_emb, num_residual_blocks, num_features,
+#             residual_block, dropout, init_skip=init_skip,
+#         )
+#         # self.main_backbone = Mamba(
+#         #     # This module uses roughly 3 * expand * d_model^2 parameters
+#         #     d_model= input_dim, # Model dimension d_model
+#         #     d_state=32,  # SSM state expansion factor
+#         #     d_conv=20,    # Local convolution width
+#         #     expand=4,    # Block expansion factor
+#         # ).to("cuda")
+#         # Additional Fourier branch. Here we assume that x has shape [B, T, input_dim],
+#         # and we want to extract Fourier features from it.
+#         self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
         
-        # We'll fuse the SSM branch features and the Fourier branch features.
-        # Suppose we apply average pooling to the SSM output over time:
-        self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
+#         # We'll fuse the SSM branch features and the Fourier branch features.
+#         # Suppose we apply average pooling to the SSM output over time:
+#         self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
         
-        # Finally, linear layers to produce mu and log_var:
-        self.mu_linear = nn.Linear(output_dim, output_dim)
-        self.log_var_linear = nn.Linear(output_dim, output_dim)
-        # print('input_dim',input_dim)
-        # print('hidden_dim',hidden_dim)
-        # print('output_dim',output_dim)
+#         # Finally, linear layers to produce mu and log_var:
+#         self.mu_linear = nn.Linear(output_dim, output_dim)
+#         self.log_var_linear = nn.Linear(output_dim, output_dim)
+#         # print('input_dim',input_dim)
+#         # print('hidden_dim',hidden_dim)
+#         # print('output_dim',output_dim)
     
-    def forward(self, x, t, features=None):
-        """
-        x: [B, T, input_dim]
-        t: [B] or similar.
-        """
-        # Get features from the SSM-based backbone.
-        ssm_features = self.main_backbone(x)  # [B, T, hidden_dim]
-        # print('ssm_features',ssm_features)
-        # print('ssm_features',ssm_features.shape)
-        # Use average pooling over the sequence dimension to get a global vector:
+#     def forward(self, x, t, features=None):
+#         """
+#         x: [B, T, input_dim]
+#         t: [B] or similar.
+#         """
+#         # Get features from the SSM-based backbone.
+#         ssm_features = self.main_backbone(x ,t ,features)  # [B, T, hidden_dim]
+#         # print('ssm_features',ssm_features)
+#         # print('ssm_features',ssm_features.shape)
+#         # Use average pooling over the sequence dimension to get a global vector:
         
-        # Get Fourier branch features directly from the input x.
-        #fourier_features = self.fourier_branch(x)  # [B, fourier_output_dim]
-        #safety = torch.isnan(fourier_features).sum()
-        # print('safety',safety)
-        # Concatenate along the last dimension and fuse:
-        #fused_features = torch.cat([ssm_features, fourier_features], dim=-1)
-        #fused = self.fusion_fc(fused_features)  # [B, hidden_dim]
+#         # Get Fourier branch features directly from the input x.
+#         #fourier_features = self.fourier_branch(x)  # [B, fourier_output_dim]
+#         #safety = torch.isnan(fourier_features).sum()
+#         # print('safety',safety)
+#         # Concatenate along the last dimension and fuse:
+#         #fused_features = torch.cat([ssm_features, fourier_features], dim=-1)
+#         #fused = self.fusion_fc(fused_features)  # [B, hidden_dim]
         
-        # Then produce mu and log_var:
-        mu = self.mu_linear(ssm_features)              
-        raw_log_var = self.log_var_linear(ssm_features)
-        log_var = torch.clamp(raw_log_var, min=-8, max=8)
+#         # Then produce mu and log_var:
+#         mu = self.mu_linear(ssm_features)              
+#         raw_log_var = self.log_var_linear(ssm_features)
+#         log_var = torch.clamp(raw_log_var, min=-8, max=8)
         
-        # Use a softplus-based trick for stability:
-        #std = torch.sqrt(log_var)
-        std = torch.exp(0.5 * log_var) 
-        eps = torch.randn_like(std)
-        z = mu + eps * std
-        return z, mu, log_var
+#         # Use a softplus-based trick for stability:
+#         #std = torch.sqrt(log_var)
+#         std = torch.exp(0.5 * log_var) 
+#         eps = torch.randn_like(std)
+#         z = mu + eps * std
+#         return z, mu, log_var
 
     # def forward(self, x, t, features=None):
     #     """
@@ -646,7 +734,96 @@ class DynamightEncoder(nn.Module):
         
     #     return z, mu, log_var
 
+class DynamightEncoder(nn.Module):
+    def __init__(
+        self,
+        input_dim,         # Raw time series feature dimension
+        hidden_dim,        # Hidden dimension for SSM backbone
+        output_dim,        # Latent dimension for each Gaussian component
+        step_emb,          # Time embedding dimension
+        num_residual_blocks,
+        num_features,
+        num_components=5,  # 混合组件数量
+        residual_block="s4",
+        dropout=0.0,
+        init_skip=False,
+        fourier_hidden_dim=32,
+        fourier_output_dim=32
+    ):
+        super().__init__()
+        self.num_components = num_components
+        # SSM 分支（保持不变）
+        self.main_backbone = BackboneModel(
+            input_dim, hidden_dim, output_dim,  # 注意：这里 latent_dim 用作中间特征维度
+            step_emb, num_residual_blocks, num_features,
+            residual_block, dropout, init_skip=init_skip,
+        )
+        # 可选的 Fourier 分支（如需要，可拼接使用）
+        self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
+        # 融合层（可选）
+        self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
+        
+        # 下面三个线性层分别用于输出混合模型参数：
+        # 输出混合权重的 logits，shape: [B, num_components]
+        self.pi_linear = nn.Linear(output_dim, num_components)
+        # 输出均值，输出维度为 num_components * latent_dim
+        self.mu_linear = nn.Linear(output_dim, num_components * output_dim)
+        # 输出对数方差，输出维度为 num_components * latent_dim
+        self.log_var_linear = nn.Linear(output_dim, num_components * output_dim)
+    
+    def forward(self, x, t, features=None):
+        """
+        x: [B, T, input_dim]
+        Outputs:
+        z: [B, T, latent_dim] — sampled latent variables at each timestep.
+        pi: [B, T, num_components] — mixture weights.
+        mu: [B, T, num_components, latent_dim] — means for all components.
+        log_var: [B, T, num_components, latent_dim] — log variances for all components.
+        comp_idx_expanded: [B, T, 1, latent_dim] — expanded indices of chosen components.
+        """
+        # 1. Get SSM features, shape: [B, T, latent_dim]
+        ssm_features = self.main_backbone(x, t, features)
 
+        # 2. Predict mixture parameters
+        pi_logits = self.pi_linear(ssm_features)  # [B, T, num_components]
+        # print("pi_logits shape:", pi_logits.shape)
+        pi = torch.softmax(pi_logits, dim=-1)      # [B, T, num_components]
+        #print("pi shape:", pi.shape)
+
+        # 3. Predict mu and log_var in flattened form then reshape
+        B, T, _ = ssm_features.shape
+        mu_flat = self.mu_linear(ssm_features)           # [B, T, num_components * latent_dim]
+        #print("mu_flat shape:", mu_flat.shape)
+        log_var_flat = self.log_var_linear(ssm_features)  # [B, T, num_components * latent_dim]
+        #print("log_var_flat shape:", log_var_flat.shape)
+        latent_dim = mu_flat.shape[-1] // self.num_components
+        mu = mu_flat.view(B, T, self.num_components, latent_dim)           # [B, T, K, latent_dim]
+        #print("mu shape:", mu.shape)
+        log_var = log_var_flat.view(B, T, self.num_components, latent_dim)  # [B, T, K, latent_dim]
+        #print("log_var shape:", log_var.shape)
+
+        # 4. Compute standard deviation
+        std = torch.exp(0.5 * log_var)  # [B, T, K, latent_dim]
+        #print("std shape:", std.shape)
+
+        # 5. Sample component indices per timestep
+        comp_idx = torch.multinomial(pi.view(-1, self.num_components), num_samples=1).view(B, T)
+        #print("comp_idx shape:", comp_idx.shape)
+
+        # 6. Expand indices for gathering, then gather the corresponding mu and std
+        comp_idx_expanded = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
+        #print("comp_idx_expanded shape:", comp_idx_expanded.shape)
+        chosen_mu = torch.gather(mu, 2, comp_idx_expanded).squeeze(2)   # [B, T, latent_dim]
+        #print("chosen_mu shape:", chosen_mu.shape)
+        chosen_std = torch.gather(std, 2, comp_idx_expanded).squeeze(2)  # [B, T, latent_dim]
+        #print("chosen_std shape:", chosen_std.shape)
+
+        # 7. Sample latent variable z using the reparameterization trick
+        eps = torch.randn_like(chosen_std)
+        z = chosen_mu + chosen_std * eps  # [B, T, latent_dim]
+        #print("z shape:", z.shape)
+
+        return z, pi, mu, log_var, comp_idx_expanded
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

@@ -39,7 +39,7 @@ from src.callback import EvaluateCallback
 from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
 
 import wandb
-
+import random
 
 from utils.data_utils import prepare_dataset_and_transforms
 from sampler._base import explore_latent_noise
@@ -179,6 +179,7 @@ def run_training(cfg: DictConfig):
 
     save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
     save_dir.mkdir(parents=True, exist_ok=True)
+    model.save_dir = save_dir
     device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")
 
     num_rolling_evals = int(len(dataset.test) / len(dataset.train))
@@ -285,6 +286,31 @@ def run_training(cfg: DictConfig):
             cfg["prediction_length"], num_rolling_evals
         )
         print('Hey, we load the validation set')
+        # diff_callbacks = [
+        #     EvaluateCallback(
+        #         context_length=cfg["context_length"],
+        #         prediction_length=cfg["prediction_length"],
+        #         sampler=cfg["sampler"],
+        #         sampler_kwargs=cfg["sampler_params"],
+        #         num_samples=cfg["num_samples"],
+        #         model=model,
+        #         transformation=transformation,
+        #         test_dataset=dataset.test,
+        #         val_dataset=val_data,
+        #         eval_every=100,#cfg["eval_every"],
+        #     )
+        # ]
+        subset_fraction = 0.02
+        num_instances = int(len(dataset.test) * subset_fraction)
+        num_val = int(len(val_data) * subset_fraction)
+
+
+        # If dataset.test is indexable (like a list), you can do:
+        sampled_test_dataset = random.sample(list(dataset.test), num_instances)
+        sampled_val_data = random.sample(list(val_data), num_val)
+
+
+        # Then pass sampled_test_dataset to your EvaluateCallback:
         diff_callbacks = [
             EvaluateCallback(
                 context_length=cfg["context_length"],
@@ -294,9 +320,9 @@ def run_training(cfg: DictConfig):
                 num_samples=cfg["num_samples"],
                 model=model,
                 transformation=transformation,
-                test_dataset=dataset.test,
-                val_dataset=val_data,
-                eval_every=100,#cfg["eval_every"],
+                test_dataset=sampled_test_dataset,  # use the sampled subset here
+                val_dataset=sampled_val_data,
+                eval_every=100,
             )
         ]
     else:

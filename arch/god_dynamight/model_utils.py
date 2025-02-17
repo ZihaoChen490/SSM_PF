@@ -1,58 +1,8 @@
 import torch
-import matplotlib.pyplot as plt
 import matplotlib
 matplotlib.use("Agg")
-import wandb
 
 
-def debug_plot(x, x_recon, batch_idx, recon_loss, sample_idx=0, wandb_log=True, max_channels=4):
-    """
-    x:        torch.Tensor, shape [B, T, C] or [B, T] 
-    x_recon:  torch.Tensor, same shape as x
-    batch_idx: int
-    recon_loss: float (or tensor.item())
-    sample_idx: which sample in the batch to plot
-    wandb_log: bool, whether to log to W&B or just show/save the plot
-    max_channels: max number of channels to plot
-    """
-    # 1) Convert to CPU numpy
-    original = x[sample_idx].detach().cpu().numpy()
-    reconstructed = x_recon[sample_idx].detach().cpu().numpy()
-
-    # Ensure we handle shape [T] or [T, C]
-    if original.ndim == 1:
-        # There's only 1 channel
-        original = original[:, None]       # shape [T, 1]
-        reconstructed = reconstructed[:, None] 
-    T, C = original.shape  # T = time, C = channels
-
-    # If more channels than max_channels, truncate
-    C_to_plot = min(C, max_channels)
-
-    fig, axes = plt.subplots(C_to_plot, 1, figsize=(8, 2*C_to_plot), sharex=True)
-    if C_to_plot == 1:
-        axes = [axes]  # make it iterable
-
-    for i in range(C_to_plot):
-        ax = axes[i]
-        ax.plot(original[:, i], label=f"Original (chan {i})", linestyle='-', color='blue')
-        ax.plot(reconstructed[:, i], label=f"Reconstruction (chan {i})",
-                linestyle=':', color='orange')  # dotted line style
-
-        ax.legend()
-        ax.set_title(f"Batch {batch_idx}, Sample {sample_idx}, channel={i}, loss={recon_loss:.4f}")
-
-    plt.tight_layout()
-
-    if wandb_log:
-        # Log to wandb
-        wandb.log({"spike_batch_samples": wandb.Image(fig)})
-        plt.close(fig)  # close after logging to free resources
-    else:
-        # You could save or show locally
-        plt.savefig(f"spike_batch{batch_idx}_sample{sample_idx}.png")
-        #plt.show()
-        plt.close(fig)
 
 def update_ema(target_state_dict, source_state_dict, rate=0.99):
     with torch.no_grad():
