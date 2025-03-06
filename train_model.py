@@ -53,6 +53,9 @@ def load_pretrained_model(model, pretrain_ckpt_path, device):
         state_dict = ckpt["state_dict"]
     else:
         state_dict = ckpt
+    missing_keys, unexpected_keys = model.load_state_dict(state_dict, strict=False)
+    # print("Missing keys:", missing_keys)
+    # print("Unexpected keys:", unexpected_keys)
     #missing_cm_keys = [k for k in model.state_dict().keys() if k.startswith("cm.")]
     # for key in missing_cm_keys:
     #     # Map the cm key to an equivalent encoder key (modify as needed)
@@ -63,7 +66,7 @@ def load_pretrained_model(model, pretrain_ckpt_path, device):
     #         raise KeyError(
     #             f"Cannot find corresponding encoder key for '{key}' in checkpoint!"
     #         )            
-    model.load_state_dict(state_dict, strict=True)
+    #model.load_state_dict(state_dict, strict=True)
     return model
 
 
@@ -203,70 +206,70 @@ def run_training(cfg: DictConfig):
         )
         print(f"Wandb ID: {wandb_logger.version}")
     pretrain_epochs = cfg.get("pretrain_epochs", 100)
-    pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(pretrain_epochs)-1)}.ckpt"    
+    load_pretrain_epochs = cfg.get("load_pretrain_epochs", 0)
+    pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(load_pretrain_epochs)-1)}.ckpt"    
         # 2) If user wants pretrain stage0
+
+    print("Hey, we just loaded the pretrained stage.")
+    pretrain_loader = TrainDataLoader(
+            dataset=Cached(transformed_data),  # or a subset
+            batch_size=cfg["batch_size"],
+            stack_fn=batchify,
+            transform=training_splitter,
+            # maybe no transform if you only want direct autoencoder, or same transform
+            num_batches_per_epoch=cfg["num_batches_per_epoch"])
+    pretrain_callbacks = [
+        ModelCheckpoint(
+            dirpath= save_dir,
+            monitor="pretrain_loss",
+            mode="min",
+            filename="pretrain_{epoch}",
+            save_top_k=-1,               # Save all checkpoints
+            every_n_epochs=100,           # Save every 100 epochs
+            save_on_train_epoch_end=True
+        ),
+        RichProgressBar(),
+    ]
+    pretrain_trainer = pl.Trainer(
+        logger=wandb_logger,  # <--- important
+        default_root_dir=str(save_dir),
+        max_epochs=cfg.get("pretrain_epochs", 25),
+        callbacks=pretrain_callbacks,
+        num_sanity_val_steps=cfg.num_sanity_val_steps,
+        fast_dev_run=cfg.fast_dev_run,        
+        accelerator="gpu" if torch.cuda.is_available() else None,
+        devices=[int(cfg["device"].split(":")[-1])],
+        enable_progress_bar=True,
+        gradient_clip_val=cfg.get("gradient_clip_val", None),
+        log_every_n_steps=50,
+        precision=32,
+    )
     if cfg.get("do_pretrain", False):
         print('pretrain_ckpt_path',pretrain_ckpt_path)
         if pretrain_ckpt_path.exists():
             model=load_pretrained_model(model, pretrain_ckpt_path, device)
-            print("Hey, we just loaded the pretrained stage.")
-            pretrain_loader = TrainDataLoader(
-                    dataset=Cached(transformed_data),  # or a subset
-                    batch_size=cfg["batch_size"],
-                    stack_fn=batchify,
-                    transform=training_splitter,
-                    # maybe no transform if you only want direct autoencoder, or same transform
-                    num_batches_per_epoch=cfg["num_batches_per_epoch"]
-                )
-            evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
-
+            if load_pretrain_epochs == pretrain_epochs:          
+                evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+            else:
+                model.pretrain_mode = True
+                pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
+                # Save or use best checkpoint
+                best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
+                model = model.to(device)
+                evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+                # Optionally load best checkpoint to continue from that
+                if best_pretrain_ckpt:
+                    model = model.load_from_checkpoint(best_pretrain_ckpt)
         else:
             # Enable pretrain mode
             print("Pretraining model stage")
             model.pretrain_mode = True
-            pretrain_loader = TrainDataLoader(
-                    dataset=Cached(transformed_data),  # or a subset
-                    batch_size=cfg["batch_size"],
-                    stack_fn=batchify,
-                    transform=training_splitter,
-                    # maybe no transform if you only want direct autoencoder, or same transform
-                    num_batches_per_epoch=cfg["num_batches_per_epoch"]
-                )
             # Pretrain trainer
-            pretrain_callbacks = [
-                ModelCheckpoint(
-                    dirpath= save_dir,
-                    monitor="pretrain_loss",
-                    mode="min",
-                    filename="pretrain_{epoch}",
-                    save_top_k=-1,               # Save all checkpoints
-                    every_n_epochs=100,           # Save every 100 epochs
-                    save_on_train_epoch_end=True
-                ),
-                RichProgressBar(),
-            ]
-
-            pretrain_trainer = pl.Trainer(
-                logger=wandb_logger,  # <--- important
-                default_root_dir=str(save_dir),
-                max_epochs=cfg.get("pretrain_epochs", 25),
-                callbacks=pretrain_callbacks,
-                num_sanity_val_steps=cfg.num_sanity_val_steps,
-                fast_dev_run=cfg.fast_dev_run,        
-                accelerator="gpu" if torch.cuda.is_available() else None,
-                devices=[int(cfg["device"].split(":")[-1])],
-                enable_progress_bar=True,
-                gradient_clip_val=cfg.get("gradient_clip_val", None),
-                log_every_n_steps=50,
-                precision=32,
-            )
             pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
-
             # Save or use best checkpoint
             best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
             model = model.to(device)
             evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
-
             # Optionally load best checkpoint to continue from that
             if best_pretrain_ckpt:
                 model = model.load_from_checkpoint(best_pretrain_ckpt)
@@ -300,7 +303,7 @@ def run_training(cfg: DictConfig):
         #         eval_every=100,#cfg["eval_every"],
         #     )
         # ]
-        subset_fraction = 0.02
+        subset_fraction = 0.08
         num_instances = int(len(dataset.test) * subset_fraction)
         num_val = int(len(val_data) * subset_fraction)
 

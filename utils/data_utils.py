@@ -118,13 +118,5 @@ def prepare_dataset_and_transforms(cfg):
         prediction_length=prediction_length,
     )
     transformed_data = transformation.apply(training_data, is_train=True)
-    for sample in islice(transformed_data, 2):
-        print(sample.keys())
-        for key, value in sample.items():
-            if hasattr(value, "shape"):
-                print(f"{key}.shape: {value.shape}")
-            else:
-                print(f"{key} is of type {type(value)} and has value: {value}")
-
 
     return training_data, transformed_data, dataset, model, transformation

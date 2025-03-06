@@ -1,2 +1,3 @@
 from .LatentConsistentModel import god_dynamight
 from .LatentConditionModel import god_dynamight_cond
+from .RL_agent import LatentPolicy, LatentRewardModel,god_dynamight_cond_RL

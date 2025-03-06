@@ -137,11 +137,12 @@ class TimeSeriesTransformer(nn.Module):
 
     #     return predictions
 
+
+
     def forward(self, past_values, past_time_features=None, past_observed_mask=None):
         B, T, C = past_values.shape
         chunk_size = 1  # or any number smaller than C to limit memory usage
         outputs = []
-        
         for i in range(0, C, chunk_size):
             # Slice a chunk of channels
             past_values_chunk = past_values[:, :, i:i+chunk_size]
@@ -160,12 +161,15 @@ class TimeSeriesTransformer(nn.Module):
                 x = past_values_emb + time_features_emb
             else:
                 x = past_values_emb
-            
+            # print('x', x.shape)
             # Pass through transformer and projection for this chunk.
             x = self.transformer(x)
+            #print('transformer x', x.shape)
             predictions_chunk = self.projection(x)
             # Reshape back to [B, T, chunk_size]
+            #print('predictions_chunk', predictions_chunk.shape)
             predictions_chunk = predictions_chunk.reshape(B, chunk_size, T, 1).permute(0, 2, 1, 3).reshape(B, T, chunk_size)
+            
             outputs.append(predictions_chunk)
         
         # Concatenate along the channel dimension.

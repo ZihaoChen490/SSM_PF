@@ -946,24 +946,6 @@ def hierarchical_contrastive_loss(z1, z2, alpha=0.5, temporal_unit=0):
 # #         return lr_factor * base_lr
 # #     return get_lr
 
-# # def extract_features(model,params,dataset, save_file):
-# #         # Jit its forward pass for efficiency
-# #     apply_resnet = jax.jit(lambda imgs: model.apply(params, imgs, train=False))   
-# #     if not os.path.isfile(save_file):
-# #         data_loader = DataLoader(dataset, batch_size=128, shuffle=False, drop_last=False, 
-# #                                       collate_fn=lambda batch: np.stack([b[0] for b in batch], axis=0))
-# #         extracted_features = []
-# #         for imgs in tqdm(data_loader):
-# #             feats = apply_resnet(imgs)
-# #             # Average pooling on the last conv features to obtain a image-level feature vector
-# #             feats = feats['block4_2'].mean(axis=(1,2))
-# #             extracted_features.append(feats)
-# #         extracted_features = jnp.concatenate(extracted_features, axis=0)
-# #         extracted_features = jax.device_get(extracted_features)
-# #         np.savez_compressed(save_file, feats=extracted_features)
-# #     else:
-# #         extracted_features = np.load(save_file)['feats']
-# #     return extracted_features
 
 
 # # def visualize_exmp(indices, orig_dataset,SET_SIZE=10):

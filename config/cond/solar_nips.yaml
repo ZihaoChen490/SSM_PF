@@ -10,6 +10,7 @@ gradient_clip_val: 0.5
 init_skip: false
 lr: 0.001
 max_epochs: 100
+load_pretrain_epochs: None
 model: conditional
 noise_observed: true
 normalization: mean
@@ -39,3 +40,5 @@ fast_dev_run: false
 num_sanity_val_steps: 0
 missing_data_configs: None
 sampler: "ddpm"
+
+ckpt_path: null
