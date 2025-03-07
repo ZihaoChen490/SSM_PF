@@ -982,7 +982,7 @@ class god_dynamight(pl.LightningModule):
 
     def diffusion_training_step(self, data, idx):
         # (Optionally) freeze the encoder and decoder:
-        self.freeze_encoder_decoder()
+        #self.freeze_encoder_decoder()
         # Extract features from the batch.
         x, _, features = self._extract_features(data)
         device = next(self.encoder.parameters()).device

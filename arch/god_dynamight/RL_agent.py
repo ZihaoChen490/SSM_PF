@@ -89,7 +89,7 @@ class god_dynamight_cond_RL(god_dynamight_cond):
                          freq, normalization, use_features, use_lags, lr, init_skip,
                          pretrain_mode=False)
         # Assume latent_dim is the dimension output by the encoder (or used in the denoiser)
-        latent_dim = 11  # adjust as needed
+        latent_dim = 15  # adjust as needed
         self.rl_mode =False
         hidden_dim = 128
         # Add a latent reward model and a latent policy.
@@ -98,49 +98,49 @@ class god_dynamight_cond_RL(god_dynamight_cond):
         self.rl_actor = nn.Sequential(
                     nn.Linear(latent_dim, hidden_dim),
                     nn.ReLU(),
-                    nn.Linear(hidden_dim, latent_dim)
+                    nn.Linear(hidden_dim, 5)
                 )
-    def latent_rl_step(self, x, t, features):
-        """
-        Compute the latent state, select a continuous RL action, and compute a reward.
+    # def latent_rl_step(self, x, t, features):
+    #     """
+    #     Compute the latent state, select a continuous RL action, and compute a reward.
         
-        The RL actor outputs a continuous action vector that is added to the latent state.
-        The modified latent is then decoded, and the reward is defined as the negative reconstruction error.
+    #     The RL actor outputs a continuous action vector that is added to the latent state.
+    #     The modified latent is then decoded, and the reward is defined as the negative reconstruction error.
         
-        Args:
-            x (torch.Tensor): Input data.
-            t (torch.Tensor): Diffusion time step.
-            features (torch.Tensor): Additional features.
+    #     Args:
+    #         x (torch.Tensor): Input data.
+    #         t (torch.Tensor): Diffusion time step.
+    #         features (torch.Tensor): Additional features.
             
-        Returns:
-            z_modified (torch.Tensor): The modified latent state.
-            action (torch.Tensor): The continuous action chosen by the RL actor.
-            reward (torch.Tensor): The computed reward per sample.
-        """
-        device = next(self.encoder.parameters()).device
-        # Get latent representation (assume Gaussian mode for simplicity)
-        # Compute latent state from encoder/denoiser
-        if self.mode == 'Gaussian':
-            z_start, mu, log_var = self.encoder(x, t=t, features=features)
-            latent = mu  # or use a sample from N(mu, exp(0.5*log_var))
-        else:
-            z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
-            latent = torch.gather(mu, 2, comp_idx).squeeze(2)
-        # RL actor produces an action vector (of same shape as z_start)
-        # Make sure self.rl_actor is defined (e.g., a simple MLP mapping from latent to latent)
-        action = self.rl_actor(z_start)  # shape: [B, T, latent_dim]
-        # Modify the latent state with the continuous action:
-        z_modified = z_start + action
+    #     Returns:
+    #         z_modified (torch.Tensor): The modified latent state.
+    #         action (torch.Tensor): The continuous action chosen by the RL actor.
+    #         reward (torch.Tensor): The computed reward per sample.
+    #     """
+    #     device = next(self.encoder.parameters()).device
+    #     # Get latent representation (assume Gaussian mode for simplicity)
+    #     # Compute latent state from encoder/denoiser
+    #     if self.mode == 'Gaussian':
+    #         z_start, mu, log_var = self.encoder(x, t=t, features=features)
+    #         latent = mu  # or use a sample from N(mu, exp(0.5*log_var))
+    #     else:
+    #         z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
+    #         latent = torch.gather(mu, 2, comp_idx).squeeze(2)
+    #     # RL actor produces an action vector (of same shape as z_start)
+    #     # Make sure self.rl_actor is defined (e.g., a simple MLP mapping from latent to latent)
+    #     action = self.rl_actor(z_start)  # shape: [B, T, latent_dim]
+    #     # Modify the latent state with the continuous action:
+    #     z_modified = z_start + action
 
-        # Decode the modified latent state
-        x_recon = self.decoder(z_modified, features)
+    #     # Decode the modified latent state
+    #     x_recon = self.decoder(z_modified, features)
         
-        # Compute reconstruction error per sample (e.g., mean squared error)
-        rec_error = F.mse_loss(x_recon, x, reduction="none")  # shape: [B, T, input_dim]
-        # Average over time and features; then take negative to define reward (higher reward for lower error)
-        reward = -rec_error.mean(dim=[1, 2])  # shape: [B]
+    #     # Compute reconstruction error per sample (e.g., mean squared error)
+    #     rec_error = F.mse_loss(x_recon, x, reduction="none")  # shape: [B, T, input_dim]
+    #     # Average over time and features; then take negative to define reward (higher reward for lower error)
+    #     reward = -rec_error.mean(dim=[1, 2])  # shape: [B]
         
-        return z_modified, action, reward, x_recon
+    #     return z_modified, action, reward, x_recon
 
 
     def configure_optimizers(self):
@@ -235,6 +235,86 @@ class god_dynamight_cond_RL(god_dynamight_cond):
             self.plot_rl_reconstruction(x, x_recon, reward, data, idx, t, features, latent_state, action)
         return {"loss": rl_loss, "rl_loss": rl_loss}
 
+    def latent_rl_step(self, x, t, features):
+        """
+        Compute the latent state, select a Gaussian component based on the mixture parameters
+        using an RL actor, and sample noise accordingly. The chosen noise is added to the latent
+        state (here taken as the mean) to obtain a modified latent that is decoded. The reward is
+        defined as the negative reconstruction error.
+        
+        Args:
+            x (torch.Tensor): Input data, shape [B, T, input_dim].
+            t (torch.Tensor): Diffusion time steps, shape [B].
+            features (torch.Tensor): Additional features.
+        
+        Returns:
+            latent_state (torch.Tensor): Baseline latent state (mean), shape [B, T, latent_dim].
+            noise_selected (torch.Tensor): Noise sampled from the selected Gaussian, shape [B, T, latent_dim].
+            reward (torch.Tensor): Reward per sample, shape [B].
+            x_recon (torch.Tensor): Reconstruction from the modified latent.
+        """
+        device = next(self.encoder.parameters()).device
+        B = x.shape[0]
+        
+        # Assume we are in mixture mode.
+        # Encoder outputs:
+        #   - z_start: initial latent sample [B, T, latent_dim]
+        #   - pi: mixing weights [B, T, K]
+        #   - mu: means [B, T, K, latent_dim]
+        #   - log_var: log variances [B, T, K, latent_dim]
+        #   - comp_idx: (unused here)
+        z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
+        
+        # Compute a summary for each Gaussian component per time step.
+        # For example, take the mean of μ and log_var over the latent dimension.
+        mu_summary = mu.mean(dim=-1)         # [B, T, K]
+        log_var_summary = log_var.mean(dim=-1) # [B, T, K]
+        
+        # Concatenate the mixture weight and these summaries into a single tensor.
+        # This gives an input of shape [B, T, 3*K] for the RL actor.
+        rl_input = torch.cat([pi, mu_summary, log_var_summary], dim=-1)  # [B, T, 3*K]
+        
+        # RL actor produces selection logits over the K components.
+        # (Define self.rl_actor as an MLP that outputs logits of shape [B, T, K].)
+        selection_logits = self.rl_actor(rl_input)  # [B, T, K]
+        selected_comp = torch.argmax(selection_logits, dim=-1)  # [B, T] (discrete index for each time step)
+        
+        # Vectorized version
+        # selected_comp has shape [B, T]
+        # Expand selected_comp to match mu/log_var dimensions.
+        selected_comp_expanded = selected_comp.unsqueeze(-1).unsqueeze(-1).expand(B, mu.shape[1], 1, mu.size(-1))  # [B, T, 1, latent_dim]
+
+        # Gather the chosen mu and log_var along the component axis.
+        mu_selected = torch.gather(mu, dim=2, index=selected_comp_expanded).squeeze(2)        # [B, T, latent_dim]
+        log_var_selected = torch.gather(log_var, dim=2, index=selected_comp_expanded).squeeze(2)  # [B, T, latent_dim]
+
+        # Compute standard deviation.
+        std_selected = torch.exp(0.5 * log_var_selected)
+
+        # Generate noise from the selected Gaussian for each sample and time step.
+        noise_selected = mu_selected + std_selected * torch.randn_like(mu_selected)  # [B, T, latent_dim]
+
+        
+        # Define the baseline latent state; here we use the mean (aggregated over components).
+        # For instance, we can take the weighted average of μ using pi.
+        # (Alternatively, you might simply use z_start.)
+        weighted_mu = (pi.unsqueeze(-1) * mu).sum(dim=2)  # [B, T, latent_dim]
+        latent_state = weighted_mu
+
+        # Modify the latent state by adding the selected noise.
+        z_modified = latent_state + noise_selected
+
+        # Decode the modified latent state.
+        x_recon = self.decoder(z_modified, features)
+        
+        # Compute reconstruction error (MSE) and define reward as negative error.
+        #rec_error = F.mse_loss(x_recon, x, reduction="none")  # [B, T, input_dim]
+        #reward = -rec_error.mean(dim=[1, 2])  # [B]
+        reward = self.compute_complex_reward(x, x_recon, t, latent_state, noise_selected)
+        return latent_state, noise_selected, reward, x_recon
+
+
+
     def validation_step(self, data, idx):
         """
         Validation step: similar to training step, but used for evaluation.
@@ -325,36 +405,30 @@ class god_dynamight_cond_RL(god_dynamight_cond):
         })
         return best_action, rewards, mse_losses
 
+
+
+
     def plot_rl_reconstruction(self, x, x_recon, reward, batch, batch_idx, t, features=None, latent_state=None, action=None):
         """
-        Plot and visualize the reconstruction results generated in the RL stage.
+        Plot and visualize the RL reconstruction results.
         
-        This function creates a multi-panel figure that shows:
-        1. Original full time series with past/future windows.
-        2. The reconstructed signal.
-        3. The frequency spectrum (via FFT) comparison of the original and reconstructed signals.
-        4. A histogram of the reward distribution.
-        5. A bar plot of the first sample’s latent action (if available).
+        The figure contains a 3×3 grid of subplots:
+        (0,0): Original full time series with windows.
+        (0,1): Reconstruction (with original input as background).
+        (0,2): Frequency spectrum comparison.
+        (1,0): Reward distribution histogram.
+        (1,1): Latent action (bar plot).
+        (1,2): (Optional extra info or can be left blank).
+        (2,0): (Optional extra info or left blank).
+        (2,1): (Optional extra info or left blank).
+        (2,2): Weighted latent state over time (each component in a different color).
         
-        The figure is saved to disk and logged to wandb.
-        
-        Args:
-            x (Tensor): Original input data, shape [B, T, input_dim].
-            x_recon (Tensor): Reconstruction output from the decoder, shape [B, T, input_dim].
-            reward (Tensor): Reward values for each sample, shape [B].
-            batch (dict): The batch dictionary containing metadata (e.g., past/future indices).
-            batch_idx (int): Batch index for file naming.
-            t (Tensor): Diffusion time steps.
-            features (Tensor, optional): Additional features.
-            latent_state (Tensor, optional): Latent state used in RL (for further analysis).
-            action (Tensor, optional): The latent action sampled by the RL actor.
+        The figure is saved and logged to wandb.
         """
         self.eval()
-        sample_idx = 0  # Choose a sample from the batch for visualization.
+        sample_idx = 0  # choose a sample for visualization
         with torch.no_grad():
-            # ----------------------------
-            # 1. Extract one sample from the batch
-            # ----------------------------
+            # --- Extract sample metadata ---
             batch_sample = {}
             for key, value in batch.items():
                 if torch.is_tensor(value):
@@ -366,17 +440,13 @@ class god_dynamight_cond_RL(god_dynamight_cond):
                         batch_sample[key] = value
                 else:
                     batch_sample[key] = value
-            
-            # Get the item_id; if not provided, create one from the "start" key.
             item_id = batch_sample.get("item_id", f"item_{batch_sample.get('start', 'unknown')}")
             
-            # Create a directory for this item_id under self.save_dir/visualizations/
-            save_dir = Path(self.save_dir) / "visualizations" / str(item_id)
+            # --- Create save directory ---
+            save_dir = Path(self.save_dir) / "visualizations"
             save_dir.mkdir(parents=True, exist_ok=True)
             
-            # ----------------------------
-            # 2. Extract window indices and full series from the batch sample
-            # ----------------------------
+            # --- Extract window indices and full series ---
             past_idx_dict = batch_sample.get("past_indices")
             future_idx_dict = batch_sample.get("future_indices")
             if past_idx_dict is None or future_idx_dict is None:
@@ -388,69 +458,81 @@ class god_dynamight_cond_RL(god_dynamight_cond):
             if full_series is None:
                 print(f"Warning: No full series found for item_id: {item_id}")
                 return
-
-            # ----------------------------
-            # 3. Create the figure with subplots.
-            # ----------------------------
-            # Here we create a 3x2 grid:
-            # Row 0: Original full time series (left) and Reconstruction (right)
-            # Row 1: Frequency Spectrum (left) and Reward Distribution (right)
-            # Row 2: Latent Action (left) and (right unused)
-            fig, axs = plt.subplots(3, 2, figsize=(16, 18))
             
-            # --- Subplot (0,0): Original full time series with windows ---
-            time_axis = np.arange(len(full_series))
-            axs[0, 0].plot(time_axis, full_series, color="gray", lw=2, label="Full Series")
+            # --- Compute weighted latent state (weighted average of mu using pi) ---
+            # Assume the encoder (for non-Gaussian mode) produces mu of shape [B, T, K, latent_dim] and pi of shape [B, T, K].
+            # For Gaussian mode, you might simply use mu as the latent.
+            # if self.mode != 'Gaussian':
+            #     # Use the weighted average.
+            #     weighted_mu = (pi.unsqueeze(-1) * mu).sum(dim=2)  # [B, T, latent_dim]
+            # else:
+            #     weighted_mu = mu  # [B, T, latent_dim]
+            weighted_mu = latent_state
+            # --- Create a 3x3 grid of subplots ---
+            fig, axs = plt.subplots(3, 3, figsize=(20, 18))
+            
+            # Subplot (0,0): Original full time series with windows.
+            time_axis_full = np.arange(len(full_series))
+            axs[0, 0].plot(time_axis_full, full_series, color="gray", lw=2, label="Full Series")
             axs[0, 0].axvspan(past_start, past_end + 1, color="blue", alpha=0.3, label="Past Window")
             axs[0, 0].axvspan(future_start, future_end + 1, color="red", alpha=0.3, label="Future Window")
             axs[0, 0].set_title("Original Time Series")
             axs[0, 0].legend(fontsize="small")
             
-            # --- Subplot (0,1): Reconstruction ---
-            x_sample = x[sample_idx, :, 0].detach().cpu().numpy()  # original signal (for context)
-            x_recon_sample = x_recon[sample_idx, :, 0].detach().cpu().numpy()  # reconstructed signal
-            axs[0, 1].plot(np.arange(len(x_sample)), x_sample, color="lightgray", lw=2, label="Original (Background)")
+            # Subplot (0,1): Reconstruction.
+            x_orig = x[sample_idx, :, 0].detach().cpu().numpy()
+            x_recon_sample = x_recon[sample_idx, :, 0].detach().cpu().numpy()
+            axs[0, 1].plot(np.arange(len(x_orig)), x_orig, color="lightgray", lw=2, label="Original (Background)")
             axs[0, 1].plot(np.arange(len(x_recon_sample)), x_recon_sample, color="darkorange", lw=2, label="Reconstruction")
             axs[0, 1].set_title("Reconstruction")
             axs[0, 1].legend(fontsize="small")
             
-            # --- Subplot (1,0): Frequency Spectrum ---
-            fft_orig = np.fft.fft(x_sample)
+            # Subplot (0,2): Frequency Spectrum comparison.
+            fft_orig = np.fft.fft(x_orig)
             fft_recon = np.fft.fft(x_recon_sample)
             fft_orig_shift = np.fft.fftshift(fft_orig)
             fft_recon_shift = np.fft.fftshift(fft_recon)
-            axs[1, 0].plot(np.log1p(np.abs(fft_orig_shift)), color="dodgerblue", lw=2, label="Original")
-            axs[1, 0].plot(np.log1p(np.abs(fft_recon_shift)), color="orangered", lw=2, label="Reconstruction")
-            axs[1, 0].set_title("Frequency Spectrum")
-            axs[1, 0].legend(fontsize="small")
-            axs[1, 0].set_xlabel("Frequency Bin")
-            axs[1, 0].set_ylabel("Log Magnitude")
+            axs[0, 2].plot(np.log1p(np.abs(fft_orig_shift)), color="dodgerblue", lw=2, label="Original")
+            axs[0, 2].plot(np.log1p(np.abs(fft_recon_shift)), color="orangered", lw=2, label="Reconstruction")
+            axs[0, 2].set_title("Frequency Spectrum")
+            axs[0, 2].legend(fontsize="small")
+            axs[0, 2].set_xlabel("Frequency Bin")
+            axs[0, 2].set_ylabel("Log Magnitude")
             
-            # --- Subplot (1,1): Reward Distribution ---
-            reward_np = reward.detach().cpu().numpy()
-            axs[1, 1].hist(reward_np, bins=20, color="mediumpurple", alpha=0.7)
-            axs[1, 1].set_title("Reward Distribution")
-            axs[1, 1].set_xlabel("Reward")
-            axs[1, 1].set_ylabel("Frequency")
+            # Subplot (1,0): Reward Distribution.
+            reward_np = np.atleast_1d(reward.detach().cpu().numpy())
+            reward_np = np.nan_to_num(reward_np, nan=0.0, posinf=0.0, neginf=0.0)
+            axs[1, 0].hist(reward_np, bins=20, color="mediumpurple", alpha=0.7)
+            axs[1, 0].set_title("Reward Distribution")
+            axs[1, 0].set_xlabel("Reward")
+            axs[1, 0].set_ylabel("Frequency")
             
-            # --- Subplot (2,0): Latent Action Visualization ---
+            # Subplot (1,1): Latent Action Visualization.
             if action is not None:
                 action_np = action[sample_idx].detach().cpu().numpy()
-                # If action_np is 2D, select the first time step.
                 if action_np.ndim > 1:
                     action_plot = action_np[0]
                 else:
                     action_plot = action_np
-                axs[2, 0].bar(np.arange(len(action_plot)), action_plot, color="seagreen")
-                axs[2, 0].set_title("Latent Action (First Time Step)")
-                axs[2, 0].set_xlabel("Dimension")
-                axs[2, 0].set_ylabel("Value")
+                axs[1, 1].bar(np.arange(len(action_plot)), action_plot, color="seagreen")
+                axs[1, 1].set_title("Latent Action (First Time Step)")
+                axs[1, 1].set_xlabel("Dimension")
+                axs[1, 1].set_ylabel("Value")
             else:
-                axs[2, 0].text(0.5, 0.5, "No action provided", horizontalalignment="center", verticalalignment="center")
-                axs[2, 0].set_title("Latent Action")
+                axs[1, 1].text(0.5, 0.5, "No action provided", horizontalalignment="center", verticalalignment="center")
+                axs[1, 1].set_title("Latent Action")
             
-            # --- Subplot (2,1): (Unused) Clear or add extra info if desired.
-            axs[2, 1].axis('off')
+            # Subplot (1,2): (Optional) Leave blank or add extra info.
+            axs[1, 2].axis("off")
+            
+            # Subplot (2,0): (Optional) Another extra subplot (left blank here).
+            axs[2, 0].axis("off")
+            
+            # Subplot (2,1): (Optional) Another extra subplot (left blank here).
+            axs[2, 1].axis("off")
+            
+            # Subplot (2,2): Plot the weighted latent state over time.
+            plot_weighted_latent_on_ax(axs[2, 2], weighted_mu, sample_idx=sample_idx, title="Weighted Latent State Over Time")
             
             fig.suptitle(f"RL Reconstruction Evaluation for item {item_id} at epoch {self.current_epoch}", fontsize=18)
             fig.tight_layout(rect=[0, 0.03, 1, 0.95])
@@ -464,13 +546,16 @@ class god_dynamight_cond_RL(god_dynamight_cond):
             })
         self.train()
 
-    def compute_complex_reward(self, x, x_recon, latent_state, action):
+
+    def compute_complex_reward(self, x, x_recon, t, latent_state, action):
         """
         Compute a composite reward that combines multiple factors:
         - Reconstruction reward: higher if the reconstruction error is low.
         - Consistency reward: higher if the latent state changes smoothly over time.
-        - Realism reward: higher if a discriminator (or similar) judges the reconstruction as realistic.
+        - Realism reward: higher if a discriminator judges the reconstruction as realistic.
         - Diversity reward: higher if the latent actions are diverse.
+        
+        This version prints out each component so that you can inspect their values.
         
         Args:
             x (Tensor): Original input, shape [B, T, input_dim].
@@ -479,42 +564,94 @@ class god_dynamight_cond_RL(god_dynamight_cond):
             action (Tensor): RL action applied, shape [B, T, latent_dim] (or [B, latent_dim] if per-sample).
             
         Returns:
-            reward (Tensor): Composite reward per sample, shape [B].
+            reward (Tensor): Composite reward per sample (scalar).
         """
-        # 1. Reconstruction term: lower MSE means higher reward.
-        rec_error = F.mse_loss(x_recon, x, reduction="none").mean(dim=[1, 2])
-        rec_reward = -rec_error  # lower error yields higher reward
+        eps = 1e-22
 
-        # 2. Consistency term: measure smoothness over time.
-        # Compute differences between consecutive latent states.
-        # Assume latent_state is of shape [B, T, latent_dim]
+        # 1. Reconstruction term: lower MSE => higher reward.
+        rec_error = F.mse_loss(x_recon, x, reduction="none").mean(dim=[1, 2])  # [B]
+        rec_reward = -rec_error  # Note: If rec_error is high, rec_reward becomes very negative.
+        rec_reward_mean = rec_reward.mean().item()
+        # print(f"Reconstruction error (mean): {rec_error.mean().item():.4f}")
+        # print(f"Reconstruction reward (mean): {rec_reward_mean:.4f}")
+
+        # 2. Consistency term: penalize abrupt changes in latent state.
+        #print('latent_state',latent_state.size())
         if latent_state.size(1) > 1:
             diff = latent_state[:, 1:, :] - latent_state[:, :-1, :]
-            consistency_term = -diff.abs().mean(dim=[1,2])  # penalize abrupt changes
+            consistency_term = -diff.abs().mean(dim=[1, 2])  # [B]
         else:
             consistency_term = torch.zeros_like(rec_reward)
+        consistency_mean = consistency_term.mean().item()
+        #print(f"Consistency term (mean): {consistency_mean:.4f}")
 
-        # 3. Realism term: if a discriminator is available, use its output.
+        # 3. Realism term: use discriminator if available.
         if hasattr(self, "discriminator") and self.discriminator is not None:
-            # The discriminator should output higher scores for realistic reconstructions.
-            realism = self.discriminator(x_recon)  # assume shape [B, 1]
-            realism = realism.squeeze(1)  # shape: [B]
+            # Assume discriminator outputs scores for the reconstruction (higher is better).
+            _, D_fake = self.discriminator(x_recon, t)  # Expected shape [B, 1] or [B]
+            # We take log, so clamp to avoid log(0)
+            realism = -torch.log(D_fake.clamp(min=eps))
+            realism_mean = realism.mean().item()
+            #print(f"Realism term (mean): {realism_mean:.4f}")
         else:
             realism = torch.zeros_like(rec_reward)
+            realism_mean = 0.0
+            #print("Realism term: not computed (discriminator missing).")
 
-        # 4. Diversity term: encourage diverse latent actions.
-        # Here, we compute the per-sample standard deviation over time (if available).
+        # 4. Diversity term: encourage diverse actions (if available).
         if action.dim() > 2:
-            diversity = action.std(dim=1).mean(dim=1)
+            diversity = action.std(dim=1).mean(dim=1)  # [B]
         else:
             diversity = torch.zeros_like(rec_reward)
+        #diversity_mean = diversity.mean().item()
+        # print(f"Diversity term (mean): {diversity_mean:.4f}")
 
-        # Weight each component appropriately; these hyperparameters need tuning.
+        # Set weights for each component (these hyperparameters can be tuned).
         w_rec = 1.0
-        w_cons = 0.5
+        w_cons = 0.05
         w_real = 0.5
-        w_div = 0.1
+        w_div = 0.01
 
-        # Composite reward: higher is better.
-        reward = w_rec * rec_reward + w_cons * consistency_term + w_real * realism + w_div * diversity
+        # Reduce each component over the batch.
+        rec_reward_reduced = rec_reward.mean()
+        consistency_reduced = consistency_term.mean()
+        realism_reduced = realism.mean()  # Already scalar
+        diversity_reduced = diversity.mean()
+
+        # print("Weighted components:")
+        # print(f"  rec_reward: {w_rec * rec_reward_reduced.item():.4f}")
+        # print(f"  consistency: {w_cons * consistency_reduced.item():.4f}")
+        # print(f"  realism: {w_real * realism_reduced.item():.4f}")
+        # print(f"  diversity: {w_div * diversity_reduced.item():.4f}")
+
+        reward = (w_rec * rec_reward_reduced +
+                w_cons * consistency_reduced +
+                w_real * realism_reduced +
+                w_div * diversity_reduced)
+
+        #print(f"Composite reward: {reward.item():.4f}")
         return reward
+    
+import matplotlib.pyplot as plt
+import numpy as np
+
+def plot_weighted_latent_on_ax(ax, weighted_mu, sample_idx=0, title="Weighted Latent State Over Time"):
+    """
+    Plot the weighted latent state over time for a given sample on the provided axis.
+    
+    Args:
+        ax (matplotlib.axes.Axes): The axis to plot on.
+        weighted_mu (torch.Tensor): The weighted latent state tensor of shape [B, T, latent_dim].
+        sample_idx (int): Index of the sample to plot.
+        title (str): Title for the plot.
+    """
+    # Convert to numpy: shape becomes [T, latent_dim]
+    weighted_mu_sample = weighted_mu[sample_idx].detach().cpu().numpy()
+    T, latent_dim = weighted_mu_sample.shape
+    time_axis = np.arange(T)
+    for d in range(latent_dim):
+        ax.plot(time_axis, weighted_mu_sample[:, d], lw=2, label=f"Dim {d+1}")
+    ax.set_xlabel("Time Step")
+    ax.set_ylabel("Latent Value")
+    ax.set_title(title)
+    ax.legend(fontsize="small")
