@@ -221,7 +221,7 @@ class god_dynamight(pl.LightningModule):
         self.save_dir=None
         self.wandb_logger= None
         self.visualization_frames = {}  # Initialize the dictionary for accumulating frames
-        self.mode= 'Gaussian'
+        self.mode= ''
         # self.cm = BackboneModel(
         #     **backbone_parameters,
         #     num_features=(
