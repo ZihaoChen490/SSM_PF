@@ -795,6 +795,8 @@ class DynamightEncoder(nn.Module):
         mu = mu_flat.view(B, T, self.num_components, latent_dim)           # [B, T, K, latent_dim]
         #print("mu shape:", mu.shape)
         log_var = log_var_flat.view(B, T, self.num_components, latent_dim)  # [B, T, K, latent_dim]
+        log_var = torch.clamp(log_var, min=-10, max=20)
+
         #print("log_var shape:", log_var.shape)
 
         # 4. Compute standard deviation
@@ -845,3 +847,4 @@ class FourierBranch(nn.Module):
         out = self.relu(out)
         out = self.fc2(out)                       # [B, T, output_dim]
         return out
+

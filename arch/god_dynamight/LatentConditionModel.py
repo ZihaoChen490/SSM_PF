@@ -24,7 +24,19 @@ import torch
 from .TimeSeriesTransformer import TimeSeriesTransformer
 from arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder
 #from .flowBlock import ConditionalFlow
-
+from arch.god_dynamight.LatentRewardModel import LatentRewardModel
+# Optionally, you might also define a policy (controller) that operates in latent space:
+class LatentPolicy(nn.Module):
+    def __init__(self, latent_dim, action_dim, hidden_dim=128):
+        super(LatentPolicy, self).__init__()
+        self.fc = nn.Sequential(
+            nn.Linear(latent_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, action_dim),
+            nn.Tanh()  # if actions are bounded
+        )
+    def forward(self, latent):
+        return self.fc(latent)
 
 
 
@@ -43,162 +55,86 @@ import torch.nn.functional as F
 PREDICTION_INPUT_NAMES = PREDICTION_INPUT_NAMES + ["orig_past_target"]
 
 class god_dynamight_cond(god_dynamight):
-    def __init__(
-        self,
-        backbone_parameters,
-        timesteps,
-        diffusion_scheduler,
-        context_length,
-        prediction_length,
-        num_feat_dynamic_real: int = 0,
-        num_feat_static_cat: int = 0,
-        num_feat_static_real: int = 0,
-        cardinalities=None,
-        freq=None,
-        normalization="none",
-        use_features=False,
-        use_lags=True,
-        lr=1e-3,
-        init_skip=True,
-        noise_observed=True,
-    ):
-        super().__init__(
-            backbone_parameters,
-            timesteps=timesteps,
-            diffusion_scheduler=diffusion_scheduler,
-            context_length=context_length,
-            prediction_length=prediction_length,
-            num_feat_dynamic_real=num_feat_dynamic_real,
-            num_feat_static_cat=num_feat_static_cat,
-            num_feat_static_real=num_feat_static_real,
-            cardinalities=cardinalities,
-            freq=freq,
-            normalization=normalization,
-            use_features=use_features,
-            use_lags=use_lags,
-            lr=lr,
-            pretrain_mode=False,
-        )
-        num_features = (
-            (
-                self.num_feat_dynamic_real
-                + self.num_feat_static_cat
-                + self.num_feat_static_real
-                + 1
-            )
-            if use_features
-            else 0
-        )
-        self.encoder = DynamightEncoder(
-            **backbone_parameters,
-            num_features=(
-                num_features + 2 + (len(self.lags_seq) if use_lags else 0)
-            ),
-            init_skip=True,
-        )
+    def __init__(self, backbone_parameters, timesteps, diffusion_scheduler,
+                 context_length, prediction_length, num_feat_dynamic_real=0,
+                 num_feat_static_cat=0, num_feat_static_real=0, cardinalities=None,
+                 freq=None, normalization="none", use_features=True, use_lags=True,
+                 lr=1e-3, init_skip=True, noise_observed=True, action_dim=1,pretrain_mode=True):
+        super().__init__(backbone_parameters, timesteps, diffusion_scheduler,
+                         context_length, prediction_length, num_feat_dynamic_real,
+                         num_feat_static_cat, num_feat_static_real, cardinalities,
+                         freq, normalization, use_features, use_lags, lr, init_skip,
+                         pretrain_mode=False)
 
-        self.denoiser = BackboneModel(
-            **backbone_parameters,
-            num_features=(
-                num_features + 2 + (len(self.lags_seq) if use_lags else 0)
-            ),
-            init_skip=init_skip,
-        )
-        self.discriminator = DynamightDisciminator(
-            **backbone_parameters,
-            num_features=(
-                num_features + 2 + (len(self.lags_seq) if use_lags else 0)
-            ),
-            init_skip=init_skip,
-            )
-        self.decoder = TimeSeriesTransformer(
-            input_size=backbone_parameters["output_dim"],                   # Dimension of the input
-            context_length=self.context_length,    # Length of the past context
-            prediction_length=self.prediction_length,  # Length of the prediction horizon
-            latent_dim=64,                   # Embedding dimension
-            depth=8,                         # Transformer depth
-            heads=4,                         # Number of attention heads
-            mlp_dim=128,                     # MLP hidden dimension
-            freq=freq,
-            dropout=0.2,                     # Dropout rate
-            emb_dropout=0.2,                 # Embedding dropout
-            num_feat_dynamic_real=self.num_feat_dynamic_real,
-            num_feat_static_cat=self.num_feat_static_cat,
-            num_feat_static_real=self.num_feat_static_real,
-            num_time_features=(
-                num_features + 2 + (len(self.lags_seq) if use_lags else 0)
-            ),
-            Conditional=True,
-            use_lags=use_lags,
-        )
-        self.noise_observed = noise_observed
+        latent_dim = 55  # For example, choose an appropriate latent dimension.
+        self.latent_reward_model = LatentRewardModel(latent_dim, hidden_dim=128).to(self.device)
+        self.policy = LatentPolicy(latent_dim, action_dim, hidden_dim=128).to(self.device)
+
 
 
 
         
     def _extract_features(self, data):
+        self.use_features = True
         device = next(self.parameters()).device
         prior = data["past_target"][:, : -self.context_length]
         context = data["past_target"][:, -self.context_length :]
-        context_observed = data["past_observed_values"][
-            :, -self.context_length :
-        ]
+        context_observed = data["past_observed_values"][:, -self.context_length :]
         scaled_context, scale = self.scaler(context, context_observed)
         features = []
-
+        # print('prior', prior.shape)
+        # print('context', context.shape)
+        # print('context_observed', context_observed.shape)
         scaled_prior = prior / scale
         scaled_future = data["future_target"] / scale
         #print('data',data.keys())
-        scaled_orig_context = (
-            data["orig_past_target"][:, -self.context_length :]
-        ) / scale
+        scaled_orig_context = (data["orig_past_target"][:, -self.context_length :]) / scale
 
         x = torch.cat([scaled_orig_context, scaled_future], dim=1)
         observation_mask = torch.zeros_like(x, device=device)
         observation_mask[:, : -self.prediction_length] = data[
             "past_observed_values"
         ][:, -self.context_length :].data
-        x_past = torch.cat(
-            [scaled_context, torch.zeros_like(scaled_future)], dim=1
-        ).clone()
+        x_past = torch.cat([scaled_context, torch.zeros_like(scaled_future)], dim=1).clone()
 
         assert x.size() == x_past.size()
-
+        time_features = []
         if data["feat_static_cat"] is not None:
-            features.append(self.embedder(data["feat_static_cat"]))
+            time_features.append(self.embedder(data["feat_static_cat"]))
         if data["feat_static_real"] is not None:
-            features.append(data["feat_static_real"])
+            time_features.append(data["feat_static_real"])
         static_feat = torch.cat(
-            features,
+            time_features,
             dim=1,
         )
         expanded_static_feat = static_feat.unsqueeze(1).expand(
             -1, x.shape[1], -1
         )
-        features = []
+        #print('self.use_features',self.use_features)
         if self.use_features:
             features.append(expanded_static_feat)
-
             time_features = []
             if data["past_time_feat"] is not None:
-                time_features.append(
-                    data["past_time_feat"][:, -self.context_length :]
-                )
+                time_features.append(data["past_time_feat"][:, -self.context_length :])
             if data["future_time_feat"] is not None:
                 time_features.append(data["future_time_feat"])
             features.append(torch.cat(time_features, dim=1))
-        lags = lagged_sequence_values(
-            self.lags_seq,
-            scaled_prior,
-            torch.cat([scaled_context, scaled_future], dim=1),
-            dim=1,
-        )
+        lags = lagged_sequence_values(self.lags_seq,scaled_prior,torch.cat([scaled_context, scaled_future], dim=1),dim=1,       )
         if self.use_lags:
-            features.append(lags)
-        features.append(x_past[..., None])
-        features.append(observation_mask[..., None])
+            #features.append(lags)
+            x = torch.cat([x[:, :, None], lags], dim=-1)
+        #features.append(x_past[:,:, None])
+        features.append(observation_mask[:,:, None])
         features = torch.cat(features, dim=-1)
-        return x[..., None], scale[..., None], features
+        
+        
+        return x, scale[:,:, None], features
+
+
+
+
+
+
 
     def step(self, x, t, features, loss_mask):
         noise = torch.randn_like(x)
@@ -339,6 +275,31 @@ class god_dynamight_cond(god_dynamight):
 
         return pred[:, None, length - self.prediction_length :, 0]
 
+    def latent_rl_step(self, x, t, features):
+        """
+        A single step in latent space for RL.
+        This function first computes the latent state using your encoder/denoiser,
+        then uses the policy to choose an action, and finally predicts a reward.
+        """
+        # Compute latent state from encoder/denoiser
+        if self.mode == 'Gaussian':
+            z_start, mu, log_var = self.encoder(x, t=t, features=features)
+            latent = mu  # or use a sample from N(mu, exp(0.5*log_var))
+        else:
+            z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
+            latent = torch.gather(mu, 2, comp_idx).squeeze(2)
+        
+        # For simplicity, take the latent representation for the first time step.
+        latent_state = latent[:, 0, :]  # shape: [B, latent_dim]
+        
+        # Policy chooses an action given the latent state.
+        action = self.policy(latent_state)
+        
+        # The reward model predicts the reward for that latent state.
+        reward = self.latent_reward_model(latent_state)
+        
+        return latent_state, action, reward
+
     def get_predictor(self, input_transform, batch_size=40, device=None):
         return PyTorchPredictor(
             prediction_length=self.prediction_length,
@@ -348,5 +309,4 @@ class god_dynamight_cond(god_dynamight):
             input_transform=input_transform,
             device=device,
         )
-
 
