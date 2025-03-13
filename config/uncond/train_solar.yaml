@@ -1,7 +1,7 @@
 model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
-use_features: False
+use_features: True
 use_lags: True
 dataset: solar_nips
 freq: H
@@ -16,12 +16,12 @@ max_epochs: 1000
 num_batches_per_epoch: 128
 batch_size: 64
 pretrain_epochs: 100
-
+load_pretrain_epochs: None
 num_samples: 100
 sampler: ddpm
 sampler_params:
   guidance: MSE
-  scale: 8
+  scale: 2
 use_validation_set: True
 eval_every: 50
 device: cuda:0

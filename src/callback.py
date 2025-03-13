@@ -16,9 +16,11 @@ from pytorch_lightning import Callback
 from sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance
 from score import linear_pred_score
 from utils.train_utils import ConcatDataset
+from utils import light_Evaluator
 import wandb
 from pytorch_lightning.loggers import WandbLogger
-
+import random
+from tqdm import tqdm
 class GradNormCallback(Callback):
     def __init__(self) -> None:
         super().__init__()
@@ -244,14 +246,16 @@ class EvaluateCallback(Callback):
                 )
                 predictor_pytorch = og.get_predictor(
                     prediction_splitter,
-                    batch_size=400 // self.num_samples,
+                    batch_size=100 // self.num_samples,
                     device=device,
                 )
-                evaluator = Evaluator()
-
-                transformed_valdata = self.transformation.apply(
-                    ConcatDataset(self.val_data), is_train=False
-                )
+                evaluator = light_Evaluator()
+                subset_fraction = 0.5
+                sampled_val_data = random.sample(list(self.val_data), int(len(self.val_data) * subset_fraction))
+                transformed_valdata = self.transformation.apply(ConcatDataset(sampled_val_data), is_train=False)
+                # transformed_valdata = self.transformation.apply(
+                #     ConcatDataset(self.val_data), is_train=False 
+                # )
 
                 forecast_it, ts_it = make_evaluation_predictions(
                     dataset=transformed_valdata,
@@ -259,9 +263,15 @@ class EvaluateCallback(Callback):
                     num_samples=self.num_samples,
                 )
 
-                forecasts_pytorch = list(forecast_it)
-                tss_pytorch = list(ts_it)
-
+                # forecasts_pytorch = list(forecast_it)
+                # tss_pytorch = list(ts_it)
+                # Wrap the iterators with tqdm:
+                forecasts_pytorch = []
+                tss_pytorch = []
+                total = len(transformed_valdata)  # assuming your generator has a known length
+                for forecast, ts in tqdm(zip(forecast_it, ts_it), total=total, desc="Evaluating"):
+                    forecasts_pytorch.append(forecast)
+                    tss_pytorch.append(ts)
                 metrics_pytorch, per_ts = evaluator(
                     tss_pytorch, forecasts_pytorch
                 )

@@ -39,7 +39,7 @@ from src.callback import EvaluateCallback
 from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
 
 import wandb
-
+import random
 
 from utils.data_utils import prepare_dataset_and_transforms
 from sampler._base import explore_latent_noise
@@ -53,6 +53,9 @@ def load_pretrained_model(model, pretrain_ckpt_path, device):
         state_dict = ckpt["state_dict"]
     else:
         state_dict = ckpt
+    missing_keys, unexpected_keys = model.load_state_dict(state_dict, strict=False)
+    # print("Missing keys:", missing_keys)
+    # print("Unexpected keys:", unexpected_keys)
     #missing_cm_keys = [k for k in model.state_dict().keys() if k.startswith("cm.")]
     # for key in missing_cm_keys:
     #     # Map the cm key to an equivalent encoder key (modify as needed)
@@ -63,7 +66,7 @@ def load_pretrained_model(model, pretrain_ckpt_path, device):
     #         raise KeyError(
     #             f"Cannot find corresponding encoder key for '{key}' in checkpoint!"
     #         )            
-    model.load_state_dict(state_dict, strict=True)
+    #model.load_state_dict(state_dict, strict=True)
     return model
 
 
@@ -120,7 +123,7 @@ def evaluate_guidance(
         print('Now we know the late was because the predictor')
         predictor = sampler.get_predictor(
             test_transform,
-            batch_size=360 // num_samples,#1280 // num_samples,
+            batch_size=100 // num_samples,#1280 // num_samples,
             device=config["device"],
         )
         forecast_it, ts_it = make_evaluation_predictions(
@@ -179,6 +182,7 @@ def run_training(cfg: DictConfig):
 
     save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
     save_dir.mkdir(parents=True, exist_ok=True)
+    model.save_dir = save_dir
     device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")
 
     num_rolling_evals = int(len(dataset.test) / len(dataset.train))
@@ -201,71 +205,71 @@ def run_training(cfg: DictConfig):
             save_dir = str(save_dir)
         )
         print(f"Wandb ID: {wandb_logger.version}")
-    pretrain_epochs = cfg.get("pretrain_epochs", 25)
-    pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(pretrain_epochs)-1)}.ckpt"    
+    pretrain_epochs = cfg.get("pretrain_epochs", 100)
+    load_pretrain_epochs = cfg.get("load_pretrain_epochs", 0)
+    pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(load_pretrain_epochs)-1)}.ckpt"    
         # 2) If user wants pretrain stage0
+
+    print("Hey, we just loaded the pretrained stage.")
+    pretrain_loader = TrainDataLoader(
+            dataset=Cached(transformed_data),  # or a subset
+            batch_size=cfg["batch_size"],
+            stack_fn=batchify,
+            transform=training_splitter,
+            # maybe no transform if you only want direct autoencoder, or same transform
+            num_batches_per_epoch=cfg["num_batches_per_epoch"])
+    pretrain_callbacks = [
+        ModelCheckpoint(
+            dirpath= save_dir,
+            monitor="pretrain_loss",
+            mode="min",
+            filename="pretrain_{epoch}",
+            save_top_k=-1,               # Save all checkpoints
+            every_n_epochs=100,           # Save every 100 epochs
+            save_on_train_epoch_end=True
+        ),
+        RichProgressBar(),
+    ]
+    pretrain_trainer = pl.Trainer(
+        logger=wandb_logger,  # <--- important
+        default_root_dir=str(save_dir),
+        max_epochs=cfg.get("pretrain_epochs", 25),
+        callbacks=pretrain_callbacks,
+        num_sanity_val_steps=cfg.num_sanity_val_steps,
+        fast_dev_run=cfg.fast_dev_run,        
+        accelerator="gpu" if torch.cuda.is_available() else None,
+        devices=[int(cfg["device"].split(":")[-1])],
+        enable_progress_bar=True,
+        gradient_clip_val=cfg.get("gradient_clip_val", None),
+        log_every_n_steps=50,
+        precision=32,
+    )
     if cfg.get("do_pretrain", False):
         print('pretrain_ckpt_path',pretrain_ckpt_path)
         if pretrain_ckpt_path.exists():
             model=load_pretrained_model(model, pretrain_ckpt_path, device)
-            print("Hey, we just loaded the pretrained stage.")
-            pretrain_loader = TrainDataLoader(
-                    dataset=Cached(transformed_data),  # or a subset
-                    batch_size=cfg["batch_size"],
-                    stack_fn=batchify,
-                    transform=training_splitter,
-                    # maybe no transform if you only want direct autoencoder, or same transform
-                    num_batches_per_epoch=cfg["num_batches_per_epoch"]
-                )
-            evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
-
+            if load_pretrain_epochs == pretrain_epochs:          
+                evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+            else:
+                model.pretrain_mode = True
+                pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
+                # Save or use best checkpoint
+                best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
+                model = model.to(device)
+                evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+                # Optionally load best checkpoint to continue from that
+                if best_pretrain_ckpt:
+                    model = model.load_from_checkpoint(best_pretrain_ckpt)
         else:
             # Enable pretrain mode
             print("Pretraining model stage")
             model.pretrain_mode = True
-            pretrain_loader = TrainDataLoader(
-                    dataset=Cached(transformed_data),  # or a subset
-                    batch_size=cfg["batch_size"],
-                    stack_fn=batchify,
-                    transform=training_splitter,
-                    # maybe no transform if you only want direct autoencoder, or same transform
-                    num_batches_per_epoch=cfg["num_batches_per_epoch"]
-                )
             # Pretrain trainer
-            pretrain_callbacks = [
-                ModelCheckpoint(
-                    dirpath= save_dir,
-                    monitor="pretrain_loss",
-                    mode="min",
-                    filename="pretrain_{epoch}",
-                    save_top_k=-1,               # Save all checkpoints
-                    every_n_epochs=20,           # Save every 100 epochs
-                    save_on_train_epoch_end=True
-                ),
-                RichProgressBar(),
-            ]
-
-            pretrain_trainer = pl.Trainer(
-                logger=wandb_logger,  # <--- important
-                default_root_dir=str(save_dir),
-                max_epochs=cfg.get("pretrain_epochs", 25),
-                callbacks=pretrain_callbacks,
-                num_sanity_val_steps=cfg.num_sanity_val_steps,
-                fast_dev_run=cfg.fast_dev_run,        
-                accelerator="gpu" if torch.cuda.is_available() else None,
-                devices=[int(cfg["device"].split(":")[-1])],
-                enable_progress_bar=True,
-                gradient_clip_val=cfg.get("gradient_clip_val", None),
-                log_every_n_steps=50,
-                precision=16,
-            )
             pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
-
             # Save or use best checkpoint
             best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
             model = model.to(device)
             evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
-
             # Optionally load best checkpoint to continue from that
             if best_pretrain_ckpt:
                 model = model.load_from_checkpoint(best_pretrain_ckpt)
@@ -273,7 +277,7 @@ def run_training(cfg: DictConfig):
     model.pretrain_mode = False   
     diff_callbacks = []
     model = model.to(device)
-
+    print('num_rolling_evals',num_rolling_evals)
     if cfg["use_validation_set"]:
         idx=1
         transformed_data = transformation.apply(training_data, is_train=True)
@@ -284,6 +288,32 @@ def run_training(cfg: DictConfig):
         val_data = val_gen.generate_instances(
             cfg["prediction_length"], num_rolling_evals
         )
+        print('Hey, we load the validation set')
+        # diff_callbacks = [
+        #     EvaluateCallback(
+        #         context_length=cfg["context_length"],
+        #         prediction_length=cfg["prediction_length"],
+        #         sampler=cfg["sampler"],
+        #         sampler_kwargs=cfg["sampler_params"],
+        #         num_samples=cfg["num_samples"],
+        #         model=model,
+        #         transformation=transformation,
+        #         test_dataset=dataset.test,
+        #         val_dataset=val_data,
+        #         eval_every=100,#cfg["eval_every"],
+        #     )
+        # ]
+        subset_fraction = 0.08
+        num_instances = int(len(dataset.test) * subset_fraction)
+        num_val = int(len(val_data) * subset_fraction)
+
+
+        # If dataset.test is indexable (like a list), you can do:
+        sampled_test_dataset = random.sample(list(dataset.test), num_instances)
+        sampled_val_data = random.sample(list(val_data), num_val)
+
+
+        # Then pass sampled_test_dataset to your EvaluateCallback:
         diff_callbacks = [
             EvaluateCallback(
                 context_length=cfg["context_length"],
@@ -293,9 +323,9 @@ def run_training(cfg: DictConfig):
                 num_samples=cfg["num_samples"],
                 model=model,
                 transformation=transformation,
-                test_dataset=dataset.test,
-                val_dataset=val_data,
-                eval_every=100,#cfg["eval_every"],
+                test_dataset=sampled_test_dataset,  # use the sampled subset here
+                val_dataset=sampled_val_data,
+                eval_every=100,
             )
         ]
     else:
@@ -353,7 +383,7 @@ def run_training(cfg: DictConfig):
         devices=[int(cfg["device"].split(":")[-1])],
         enable_progress_bar=True,
         gradient_clip_val=cfg.get("gradient_clip_val", None),
-        log_every_n_steps=100,
+        log_every_n_steps=5,
         precision=16,
     )
 

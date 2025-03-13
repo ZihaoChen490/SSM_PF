@@ -68,6 +68,7 @@ class latentGuidance(torch.nn.Module):
             #print('y:', y.shape)
             #z = self.model.encoder(y, t, features)
             z_denoised = self.model.fast_denoise(z, t, features)
+            # print('z_denoised:', z_denoised.shape)
             #print('z:', z.shape)
             #y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
             y_reconstructed = self.model.decoder(z_denoised, features)
@@ -145,8 +146,10 @@ class latentGuidance(torch.nn.Module):
         )
         #print('observation:', observation.shape)
         observation = observation.to(device)
+        # print('observation 0',observation.shape)
 
         batch_size, length, ch = observation.shape
+        #print('batch_size is',batch_size)
         prior_mask = past_observed_values[:, : -self.model.context_length]
         context_mask = past_observed_values[:, -self.model.context_length :]
         future_mask = torch.zeros_like(future_target)
@@ -163,14 +166,15 @@ class latentGuidance(torch.nn.Module):
             )
         else:
             observation_mask = observation_mask[:, :, None]
-
+        #print('self.num_samples:', self.num_samples)
         observation = observation.repeat_interleave(self.num_samples, dim=0)
+        #print('observation 1',observation.shape)
         observation_mask = observation_mask.repeat_interleave(
             self.num_samples, dim=0
         )
         if features is not None:
             features = features.repeat_interleave(self.num_samples, dim=0)
-
+        #print('observation 1:', observation.shape)
         # base_scale = self.scale / (
         #     context_mask.sum() / torch.ones_like(context_mask).sum()
         # )
@@ -246,6 +250,7 @@ class latentDDPMGuidance(latentGuidance):
         batch_size = observation.shape[0]
         #print('observation batch_size:', batch_size)
         seq = torch.randn_like(observation)
+        #print('observation 1:', batch_size)
         for i in reversed(range(0, self.model.timesteps)):
             
             t = torch.full((batch_size,), i, device=device, dtype=torch.long)
@@ -338,7 +343,8 @@ class latentDDIMGuidance(latentGuidance):
         timesteps_prev = [-1] + timesteps[:-1]
 
         seq = torch.randn_like(observation)
-
+        # print('time steps:', timesteps)
+        # print('time steps prev:', timesteps_prev)
         for i, j in zip(reversed(timesteps), reversed(timesteps_prev)):
             t = torch.full((batch_size,), i, device=device, dtype=torch.long)
             t_prev = torch.full(

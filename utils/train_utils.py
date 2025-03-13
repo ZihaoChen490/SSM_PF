@@ -1,25 +1,3 @@
-# import numpy as np
-# import matplotlib
-# matplotlib.use('Agg')
-
-# import matplotlib.pyplot as plt
-# import wandb
-# from io import BytesIO
-
-# import math
-# import torch
-# from torch.utils.data import DataLoader
-# from tqdm import tqdm
-# import matplotlib.pyplot as plt
-# # import jax
-# # import jax.numpy as jnp
-# # from flax import linen as nn
-# # import torchvision
-# from matplotlib.backends.backend_agg import FigureCanvasAgg
-# from matplotlib.figure import Figure
-# import numpy as np
-# from sklearn.decomposition import PCA
-
 
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
@@ -30,7 +8,6 @@ from argparse import ArgumentParser, ArgumentTypeError
 from functools import partial
 import re
 
-import matplotlib.pyplot as plt
 import numpy as np
 import seaborn as sns
 import pandas as pd
@@ -57,6 +34,8 @@ from gluonts.transform import (
     InstanceSplitter,
     TestSplitSampler,
     ValidationSplitSampler,
+    FlatMapTransformation,
+    InstanceSampler,
 )
 from gluonts.model.forecast import SampleForecast
 
@@ -69,6 +48,120 @@ from tokenization.concat_tokens import ConcatMultiRepresentations
 from tokenization.DTW import DTWTokenization
 from tokenization.Wavelet import WaveletTransform
 import numpy as np
+from typing import Callable, Iterable, Iterator, List
+
+class InstanceSplitter(FlatMapTransformation):
+    """
+    [Documentation omitted for brevity. See your original code for details.]
+
+    This version additionally computes and outputs the indices of the past and
+    future fragments (relative to the original target array) as:
+      - "past_indices": a tuple (past_start_idx, past_end_idx)
+      - "future_indices": a tuple (future_start_idx, future_end_idx)
+    """
+
+    @validated()
+    def __init__(
+        self,
+        target_field: str,
+        is_pad_field: str,
+        start_field: str,
+        forecast_start_field: str,
+        instance_sampler: InstanceSampler,
+        past_length: int,
+        future_length: int,
+        lead_time: int = 0,
+        output_NTC: bool = True,
+        time_series_fields: List[str] = [],
+        dummy_value: float = 0.0,
+    ) -> None:
+        super().__init__()
+        assert future_length > 0, "The value of `future_length` should be > 0"
+        self.instance_sampler = instance_sampler
+        self.past_length = past_length
+        self.future_length = future_length
+        self.lead_time = lead_time
+        self.output_NTC = output_NTC
+        self.ts_fields = time_series_fields
+        self.target_field = target_field
+        self.is_pad_field = is_pad_field
+        self.start_field = start_field
+        self.forecast_start_field = forecast_start_field
+        self.dummy_value = dummy_value
+
+    def _past(self, col_name):
+        return f"past_{col_name}"
+
+    def _future(self, col_name):
+        return f"future_{col_name}"
+
+    def flatmap_transform(
+        self, data: DataEntry, is_train: bool
+    ) -> Iterator[DataEntry]:
+        pl = self.future_length
+        lt = self.lead_time
+        slice_cols = self.ts_fields + [self.target_field]
+        target = data[self.target_field]
+
+        sampled_indices = self.instance_sampler(target)
+
+        for i in sampled_indices:
+            pad_length = max(self.past_length - i, 0)
+            d = data.copy()
+            for ts_field in slice_cols:
+                # Build the past segment (with possible left padding)
+                if i > self.past_length:
+                    past_piece = d[ts_field][..., i - self.past_length : i]
+                elif i < self.past_length:
+                    pad_block = (
+                        np.ones(
+                            d[ts_field].shape[:-1] + (pad_length,),
+                            dtype=d[ts_field].dtype,
+                        )
+                        * self.dummy_value
+                    )
+                    past_piece = np.concatenate(
+                        [pad_block, d[ts_field][..., :i]], axis=-1
+                    )
+                else:
+                    past_piece = d[ts_field][..., :i]
+                d[self._past(ts_field)] = past_piece
+
+                # Build the future segment
+                d[self._future(ts_field)] = d[ts_field][
+                    ..., i + lt : i + lt + pl
+                ]
+                del d[ts_field]
+
+            # Build a pad indicator for the past sequence (0: valid, 1: padded)
+            pad_indicator = np.zeros(self.past_length, dtype=target.dtype)
+            if pad_length > 0:
+                pad_indicator[:pad_length] = 1
+
+            if self.output_NTC:
+                for ts_field in slice_cols:
+                    d[self._past(ts_field)] = d[self._past(ts_field)].transpose()
+                    d[self._future(ts_field)] = d[self._future(ts_field)].transpose()
+
+            d[self._past(self.is_pad_field)] = pad_indicator
+
+            # Compute the forecast start (this is usually used downstream)
+            d[self.forecast_start_field] = d[self.start_field] + i + lt
+
+            # *** NEW: Compute and store the indices for the past and future fragments ***
+            # For the past, if i is less than past_length, we are padding so the effective
+            # starting index in the original target is 0.
+            past_start_idx = i - self.past_length if i >= self.past_length else 0
+            past_end_idx = i - 1 if i > 0 else 0
+
+            future_start_idx = i + lt
+            future_end_idx = i + lt + pl - 1
+
+            # Add these as additional fields. They are relative to the original target array.
+            # Instead of a tuple, store them in a dictionary
+            d["past_indices"] = {"start": past_start_idx, "end": past_end_idx}
+            d["future_indices"] = {"start": future_start_idx, "end": future_end_idx}
+            yield d
 
 sns.set(
     style="white",
@@ -110,26 +203,6 @@ def linear_beta_schedule(timesteps):
     beta_end = 0.1
     return torch.linspace(beta_start, beta_end, timesteps)
 
-
-def plot_train_stats(df: pd.DataFrame, y_keys=None, skip_first_epoch=True):
-    if skip_first_epoch:
-        df = df.iloc[1:, :]
-    if y_keys is None:
-        y_keys = ["train_loss", "valid_loss"]
-
-    fix, ax = plt.subplots(1, 1, figsize=(6.5, 4))
-    for y_key in y_keys:
-        sns.lineplot(
-            ax=ax,
-            data=df,
-            x="epochs",
-            y=y_key,
-            label=y_key.replace("_", " ").capitalize(),
-        )
-    ax.legend()
-    ax.set_ylabel("Loss")
-    ax.set_xlabel("Epoch")
-    plt.show()
 
 
 def get_lags_for_freq(freq_str: str):
@@ -334,6 +407,11 @@ def create_splitter(past_length: int, future_length: int, mode: str = "train"):
         time_series_fields=[FieldName.FEAT_TIME, FieldName.OBSERVED_VALUES],
     )
     return splitter
+
+
+
+
+
 
 
 def get_next_file_num(
@@ -793,264 +871,6 @@ def log_first_batch_info(data_loader, save_dir):
 
 
 
-def plot_first(data_loader, wandb_logger,save_dir,name="Samples",past_length=None):
-    # Assuming 'data_loader' is your dataloader, and the first sample can be extracted like this
-    try:
-        first_batch = next(iter(data_loader))
-        #print('first batch key',[key for key in first_batch.keys()])
-        # Extract relevant data
-        past_target = first_batch["past_target"].cpu().numpy()
-        future_target = first_batch["future_target"].cpu().numpy()
-        forecast_start = first_batch["forecast_start"]
-    except:
-        #print('Not dataloader, try treat it as pandas')
-        forecasts,past_target = data_loader[0], data_loader[1]
-        first_batch_forecasts = list(forecasts)[0]
-        future_target = first_batch_forecasts.samples
-        #print('first_batch_forecasts',first_batch_forecasts)
-        #print('first_batch_tss', len(past_target))
-        forecast_start = [first_batch_forecasts.start_date for i in range(5)]
-    #batch_size = past_target.shape[0]
-    # Loop through each sample in the batch
-    for i in range(1,5):
-        # Extract for the i-th sample
-        past_series = past_target[i].squeeze()
-        future_series = future_target[i]
-        forecast_start_time = forecast_start[i].to_timestamp()  # Convert Period to Timestamp
-        if past_length is None:
-            # Generate time indices
-            past_length = len(past_series)
-        future_length = len(future_series)
-        past_time_index = pd.date_range(
-            start=forecast_start_time - pd.Timedelta(hours=past_length),
-            periods=past_length,
-            freq="h"
-        )
-        future_time_index = pd.date_range(
-            start=forecast_start_time,
-            periods=future_length,
-            freq="h"
-        )
-
-        # Combine past and future time series
-        combined_time_index = past_time_index.append(future_time_index)
-        combined_series = pd.concat([pd.Series(past_series), pd.Series(future_series)])
-
-        # Plot the time series
-        plt.figure(figsize=(12, 6))
-        plt.plot(past_time_index, past_series, label="Past Target", color="blue")
-        plt.plot(future_time_index, future_series, label="Future Target", color="orange")
-        plt.axvline(x=forecast_start_time, color="red", linestyle="--", label="Forecast Start")
-        plt.title(f"{name }{i+1}: Time Series (Past and Future Targets)")
-        plt.xlabel("Time")
-        plt.ylabel("Value")
-        plt.legend()
-        plt.grid()
-
-        # Save plot to a local file
-        plot_path =  f"{save_dir}/{name}_{i+1}.png"
-        plt.savefig(plot_path)
-        plt.close()
-
-        # Log the plot to WandB
-        if wandb_logger is not None:
-            wandb_logger.experiment.log({
-                f"{name }{i+1}: Time Series": wandb.Image(plot_path)
-            })
-        #print(f'{name} de future_length is', future_length)
-
-
-
-def plot_past_and_predicted(
-    past_targets: list,
-    pred_targets: list,
-    pred_forecasts: list,
-    num_series_to_plot: int = 5,
-    save_dir: str = "./",
-    name: str = "past_and_predicted_comparison",
-    wandb_logger=None
-):
-    """
-    Plot past targets and predicted targets for comparison.
-
-    Parameters
-    ----------
-    past_targets : list
-        List of past target sequences.
-    pred_targets : list
-        List of predicted target sequences.
-    num_series_to_plot : int
-        Number of series to plot.
-    save_dir : str
-        Directory to save the plots.
-    name : str
-        Base name for the plot files.
-    """
-    for i in range(min(len(past_targets), num_series_to_plot)):
-        past = pd.Series(past_targets[i], name="Past Target")
-        pred = pd.Series(
-            pred_targets[i],
-            name="Predicted Target",
-            index=range(len(past), len(past) + len(pred_targets[i])),
-        )
-        
-        # Combine past and predicted for visualization
-        combined_series = pd.concat([past, pred])
-
-        # Plot
-        plt.figure(figsize=(12, 6))
-        plt.plot(combined_series, label="Combined Series")
-        plt.axvline(len(past) - 1, color="red", linestyle="--", label="Prediction Start")
-        plt.scatter(past.index, past, label="Past Target", color="blue", marker="o")
-        plt.scatter(pred.index, pred, label="Predicted Target", color="blue", marker="x")
-        plt.scatter(pred.index, pred_forecasts[i][0], label="Forecast line 1", color="green", marker="x")
-        plt.scatter(pred.index, pred_forecasts[i][1], label="Forecast line 2", color="orange", marker="x")  # Fixed color
-        plt.scatter(pred.index, pred_forecasts[i][2], label="Forecast line 3", color="red", marker="x")
-        plt.title(f"Past and Predicted Targets for Series {i + 1}")
-        plt.xlabel("Time Steps")
-        plt.ylabel("Value")
-        plt.legend()
-        plt.grid()
-
-        # Save plot
-        plot_path = f"{save_dir}/{name}_series_{i + 1}.png"
-        plt.savefig(plot_path)
-        plt.close()
-
-        print(f"Saved plot for series {i + 1} to {plot_path}")
-        # Log the plot to WandB
-        if wandb_logger is not None:
-            wandb_logger.experiment.log({
-                f"{name }{i+1}: Time Series": wandb.Image(plot_path)
-            })
-# def collect_trajectory(env, policy, max_steps=256, render=False):
-#     """Collect a trajectory using the given policy."""
-#     # Reset the environment
-#     state = env.reset()
-#     trajectory = [state]
-#     done = False
-#     steps = 0
-#     while not done and steps < max_steps:
-#         # Get the action from the policy
-#         action = policy(state)
-#         # Take a step in the environment
-#         state, _, done, _ = env.step(action)
-#         trajectory.append(state)
-#         steps += 1
-#     return np.array(trajectory)
-
-
-# def trajectory_to_image(trajectory: np.ndarray, title=None, image_size=(800, 400)) -> np.ndarray:
-#     """Convert a trajectory to an image showing selected dimensions over sequence length."""
-#     # print('trajectory',trajectory.shape)
-#     if trajectory.ndim == 1:
-#         trajectory = trajectory.reshape(1, -1)
-#     selected_dims=[0,3,5]
-#     if len(selected_dims) > trajectory.shape[0]:
-#         selected_dims = list(range(trajectory.shape[0]))
-#     #print('selected_dims',selected_dims)
-#     # Define colors for each selected dimension
-#     colors = ['red', 'green', 'blue', 'purple', 'orange', 'cyan']
-#     # Ensure the selected_dims list has at most 3 dimensions
-#     # Create a figure and attach it to a canvas
-#     fig, axes = plt.subplots(len(selected_dims), 1, figsize=(image_size[0] / 100, image_size[1] / 100), dpi=100)
-#     canvas = FigureCanvasAgg(fig)
-#     fig.tight_layout(pad=0.5)
-#     seq_length = trajectory.shape[1]
-#     #print('trajectory',trajectory.shape,'seq_length',seq_length)
-#     for idx, dim in enumerate(selected_dims):
-#         ax = axes[idx] if len(selected_dims) > 1 else axes
-#         ax.plot(np.arange(seq_length), trajectory[dim, :], label=f'Dim {dim+1}', color=colors[idx])
-#         ax.set_xlim(0, seq_length)
-#         dim_min = np.min(trajectory[dim, :])
-#         dim_max = np.max(trajectory[dim, :])
-#         ax.set_ylim(dim_min - 0.15, dim_max + 0.15)
-#         #ax.set_ylim(-1, 1)
-#         ax.set_ylabel(f'Dim {dim+1}')
-#         ax.legend(loc='upper right')
-#         ax.margins(0)
-#         ax.set_aspect('auto')
-#         ax.axis('on')
-
-#     # Add an overall title
-#     if title:
-#         fig.suptitle(title)
-
-#     # X label only on the bottom subplot
-#     axes[-1].set_xlabel('Sequence Length') if isinstance(axes, np.ndarray) else axes.set_xlabel('Sequence Length')
-
-#     # Remove x-axis labels from all but the bottom subplot
-#     if isinstance(axes, np.ndarray):
-#         for ax in axes[:-1]:
-#             ax.label_outer()
-
-#     # Retrieve a view on the renderer buffer
-#     canvas.draw()
-#     buf = canvas.buffer_rgba()
-
-#     # Convert to a NumPy array
-#     X = np.asarray(buf)
-#     plt.close()
-
-#     return X
-
-# def latent_trajectory_to_image(trajectory: np.ndarray, title=None, image_size=(800, 400)) -> np.ndarray:
-#     """Convert a trajectory to an image with two subplots, each showing different PCA dimensions."""
-    
-#     # Create a figure and attach it to a canvas
-#     fig, axes = plt.subplots(1, 2, figsize=(image_size[0] / 100, image_size[1] / 100), dpi=100)
-#     canvas = FigureCanvasAgg(fig)
-#     fig.tight_layout(pad=0.5)
-    
-#     seq_length = trajectory.shape[0]
-
-#     # First subplot: PC1 vs Sequence Length
-#     ax1 = axes[0]
-#     ax1.plot(np.arange(seq_length), trajectory[:, 0], label='PC 1', color='red')
-#     ax1.set_xlim(0, seq_length)
-#     ax1.set_ylim(np.min(trajectory[:, 0]) - 1, np.max(trajectory[:, 0]) + 1)
-#     ax1.set_ylabel('PC 1')
-#     ax1.legend(loc='upper right')
-    
-#     # Second subplot: PC2 vs Sequence Length
-#     ax2 = axes[1]
-#     ax2.plot(np.arange(seq_length), trajectory[:, 1], label='PC 2', color='blue')
-#     ax2.set_xlim(0, seq_length)
-#     ax2.set_ylim(np.min(trajectory[:, 1]) - 1, np.max(trajectory[:, 1]) + 1)
-#     ax2.set_ylabel('PC 2')
-#     ax2.legend(loc='upper right')
-
-#     # Set up the overall title
-#     fig.suptitle(title)
-    
-#     # Retrieve a view on the renderer buffer
-#     canvas.draw()
-#     buf = canvas.buffer_rgba()
-#     # Convert to a NumPy array
-#     X = np.asarray(buf)
-#     plt.close()
-    
-#     return X
-
-
-# def images_to_video(images: np.ndarray) -> np.ndarray:
-#     """Convert a sequence of images to a wandb video."""
-#     # We will convert it to a wandb video.
-#     images = images.transpose(0, 3, 1, 2)
-#     return wandb.Video(images, fps=4)
-
-# def pad_nan_to_target(array, target_length, axis=0, both_side=False):
-#     assert array.dtype in [np.float16, np.float32, np.float64]
-#     pad_size = target_length - array.shape[axis]
-#     if pad_size <= 0:
-#         return array
-#     npad = [(0, 0)] * array.ndim
-#     if both_side:
-#         npad[axis] = (pad_size // 2, pad_size - pad_size//2)
-#     else:
-#         npad[axis] = (0, pad_size)
-#     return np.pad(array, pad_width=npad, mode='constant', constant_values=np.nan)
-
 def split_with_nan(x, sections, axis=0):
     assert x.dtype in [np.float16, np.float32, np.float64]
     arrs = np.array_split(x, sections, axis=axis)
@@ -1126,24 +946,6 @@ def hierarchical_contrastive_loss(z1, z2, alpha=0.5, temporal_unit=0):
 # #         return lr_factor * base_lr
 # #     return get_lr
 
-# # def extract_features(model,params,dataset, save_file):
-# #         # Jit its forward pass for efficiency
-# #     apply_resnet = jax.jit(lambda imgs: model.apply(params, imgs, train=False))   
-# #     if not os.path.isfile(save_file):
-# #         data_loader = DataLoader(dataset, batch_size=128, shuffle=False, drop_last=False, 
-# #                                       collate_fn=lambda batch: np.stack([b[0] for b in batch], axis=0))
-# #         extracted_features = []
-# #         for imgs in tqdm(data_loader):
-# #             feats = apply_resnet(imgs)
-# #             # Average pooling on the last conv features to obtain a image-level feature vector
-# #             feats = feats['block4_2'].mean(axis=(1,2))
-# #             extracted_features.append(feats)
-# #         extracted_features = jnp.concatenate(extracted_features, axis=0)
-# #         extracted_features = jax.device_get(extracted_features)
-# #         np.savez_compressed(save_file, feats=extracted_features)
-# #     else:
-# #         extracted_features = np.load(save_file)['feats']
-# #     return extracted_features
 
 
 # # def visualize_exmp(indices, orig_dataset,SET_SIZE=10):
@@ -1160,48 +962,3 @@ def hierarchical_contrastive_loss(z1, z2, alpha=0.5, temporal_unit=0):
 # #     plt.axis('off')
 # #     plt.show()
 # #     plt.close()
-import random
-
-def plot_dataset_samples(dataset, num_samples=5,save_dir="./", name="Datasets_Overview"):
-    """
-    Plot a few samples from a GluonTS dataset.
-    
-    Parameters:
-    -----------
-    dataset : iterable
-        A GluonTS dataset. Each item should be a dictionary containing at least a "target"
-        key with a time series (e.g., a numpy array or list) and optionally a "start" key.
-    num_samples : int, optional
-        The number of random samples to plot (default is 5).
-    """
-    # Randomly select samples (if the dataset is large)
-    dataset = list(dataset)
-    if len(dataset) < num_samples:
-        num_samples = len(dataset)
-    sample_indices = random.sample(range(len(dataset)), num_samples)
-    
-    # Create the plots
-    fig, axes = plt.subplots(num_samples, 1, figsize=(12, 3*num_samples), sharex=True)
-    
-    # Ensure axes is a list even if num_samples==1.
-    if num_samples == 1:
-        axes = [axes]
-    
-    for ax, idx in zip(axes, sample_indices):
-        sample = dataset[idx]
-        target = sample["target"]
-        
-        # Create a time axis. If the sample has a "start" key with a datetime,
-        # you might want to convert it to a proper time axis. Here, we simply use indices.
-        time_axis = range(len(target))
-        
-        ax.plot(time_axis, target, marker='o', linestyle='-')
-        ax.set_title(f"Sample index {idx}")
-        ax.set_xlabel("Time step")
-        ax.set_ylabel("Value")
-    
-    plt.tight_layout()
-    # Save plot
-    plot_path = f"{save_dir}/{name}_Datasets.png"
-    plt.savefig(plot_path)
-    # plt.show()  

@@ -16,6 +16,7 @@ pip install pytorch-lightning==1.9.5
 ```
 
 
+
 # Running Summary:
 We find that use a good pre-trained methods to obtain the model is important, so we go to the patchTST.
 

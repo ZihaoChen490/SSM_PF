@@ -1,7 +1,4 @@
 
-
-import matplotlib.pyplot as plt
-import wandb
 import torch
 import os
 import torch
@@ -98,32 +95,19 @@ def evaluate_autoencoder(
 
             # Set t=0 for pretraining (no noise)
             t = torch.zeros(x.shape[0], device=device, dtype=torch.long)
-
+            # print('t', t.shape)
+            # print('x', x.shape)
+            # print('features', features.shape)
             # Encode and Decode
-            z, mu, log_var = model.encoder(x, t, features)
+            if model.mode== 'Gaussian':
+                z, mu, log_var = model.encoder(x, t=t, features=features)
+            else:
+                z, pi, mu, log_var, comp_idx = model.encoder(x, t=t, features=features)
             recon = model.decoder(z, features)
             # Compute MSE
             loss = F.mse_loss(recon, x, reduction="sum").item()
             total_loss += loss
             total_samples += x.numel()
-
-            # # Save real and generated time series for analysis
-            # for i in range(x.size(0)):
-            #     # Save time series as CSV (for time series analysis)
-            #     real_series_path = os.path.join(
-            #         real_series_dir, f"real_{batch_idx}_{i}.csv"
-            #     )
-            #     generated_series_path = os.path.join(
-            #         generated_series_dir, f"generated_{batch_idx}_{i}.csv"
-            #     )
-
-            #     pd.DataFrame(x[i].cpu().numpy()).to_csv(
-            #         real_series_path, index=False, header=False
-            #     )
-            #     pd.DataFrame(recon[i].cpu().numpy()).to_csv(
-            #         generated_series_path, index=False, header=False
-            #     )
-
             # Save Reconstructions
             if examples_saved < num_examples:
                 for i in range(x.size(0)):

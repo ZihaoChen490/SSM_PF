@@ -103,7 +103,8 @@ class light_Evaluator(Evaluator):
         Defaults to False.
     """
 
-    default_quantiles = 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9
+    #default_quantiles = 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9
+    default_quantiles = 0.1, 0.3, 0.5,  0.7, 0.9
 
     def __init__(
         self,
