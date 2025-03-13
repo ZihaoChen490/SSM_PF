@@ -5,14 +5,56 @@ from pathlib import Path
 from urllib import request
 
 from gluonts.dataset.common import load_datasets
-from gluonts.dataset.repository.datasets import get_dataset, get_download_path
+from gluonts.dataset.repository.datasets import materialize_dataset, get_download_path, JsonLinesWriter
+from gluonts.dataset import DatasetWriter
+
 from gluonts.dataset.common import Map, TrainDatasets
 import pandas as pd
 
 default_dataset_path: Path = get_download_path() / "datasets"
 wiki2k_download_link: str = "https://github.com/awslabs/gluonts/raw/b89f203595183340651411a41eeb0ee60570a4d9/datasets/wiki2000_nips.tar.gz"  # noqa: E501
+default_dataset_writer = JsonLinesWriter()
 
 import pandas as pd
+from typing import Optional
+
+
+def get_dataset(
+    dataset_name: str,
+    path: Path = default_dataset_path,
+    regenerate: bool = False,
+    dataset_writer: DatasetWriter = default_dataset_writer,
+    prediction_length: Optional[int] = None,
+) -> TrainDatasets:
+    """
+    Get a repository dataset.
+    Returns
+    -------
+        Dataset obtained by either downloading or reloading from local file.
+    """
+    dataset_path = materialize_dataset(
+        dataset_name,
+        path,
+        regenerate,
+        dataset_writer,
+        prediction_length,
+    )
+
+    return load_datasets(
+        metadata=dataset_path,
+        train=dataset_path / "train",
+        test=dataset_path / "test",
+    )
+
+
+
+
+
+
+
+
+
+
 def timestamp_to_index(sample):
     """
     Convert the sample's 'start' field (which can be a string, Timestamp, or pd.Period)
@@ -30,7 +72,8 @@ def timestamp_to_index(sample):
     return global_idx
 
 
-def get_gts_dataset(dataset_name):
+def get_gts_dataset(dataset_name, prediction_length):
+    #print('input_prediction_length',prediction_length)
     if dataset_name == "wiki2000_nips":
         wiki_dataset_path = default_dataset_path / dataset_name
         Path(default_dataset_path).mkdir(parents=True, exist_ok=True)
@@ -43,14 +86,14 @@ def get_gts_dataset(dataset_name):
         ds = load_datasets(
             metadata=wiki_dataset_path / "metadata",
             train=wiki_dataset_path / "train",
-            test=wiki_dataset_path / "test",
-        )
+            test=wiki_dataset_path / "test", )
     else:
-        ds = get_dataset(dataset_name)
-    
-    # Inject custom metadata for global_start_idx and ensure item_id exists.
+        ds = get_dataset(dataset_name, prediction_length=prediction_length, regenerate=True)
     ds = inject_custom_metadata(ds, key="global_start_idx", value_fn=timestamp_to_index)
     return ds
+
+
+
 
 def add_custom_metadata(dataset, key, value_fn):
     """
@@ -87,14 +130,9 @@ def add_custom_metadata(dataset, key, value_fn):
 
 
 def add_custom_metadata_to_sample(sample, key, value_fn):
-    """
-    Given a sample (a dict), return a new sample with an extra key computed by value_fn.
-    Also ensure that 'item_id' is present. If missing, generate a default using the 'start' field.
-    """
     new_sample = sample.copy()
     new_sample[key] = value_fn(new_sample)
     if "item_id" not in new_sample:
-        # Generate a default based on the start time (if available)
         new_sample["item_id"] = f"item_{new_sample.get('start', 'unknown')}"
     return new_sample
 
@@ -122,10 +160,13 @@ def inject_custom_metadata(dataset, key, value_fn):
     new_test = None
 
     if dataset.train is not None:
-        new_train = Map(lambda sample: add_custom_metadata_to_sample(sample, key, value_fn),
-                        dataset.train)
+        new_train = Map(lambda sample: add_custom_metadata_to_sample(sample, key, value_fn),dataset.train)
     if dataset.test is not None:
-        new_test = Map(lambda sample: add_custom_metadata_to_sample(sample, key, value_fn),
-                       dataset.test)
+        new_test = Map(lambda sample: add_custom_metadata_to_sample(sample, key, value_fn),dataset.test)
     
     return TrainDatasets(metadata=dataset.metadata, train=new_train, test=new_test)
+
+
+
+
+

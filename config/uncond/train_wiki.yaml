@@ -42,3 +42,4 @@ missing_data_configs: null
 do_consistency: false
 do_pretrain: true
 load_pretrain_epochs: 100
+num_components: 7

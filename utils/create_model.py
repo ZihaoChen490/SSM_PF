@@ -43,6 +43,7 @@ def create_dynamight_model(config):
             prediction_length=config["prediction_length"],
             lr=config["lr"],
             init_skip=config["init_skip"],
+            num_components=config["num_components"],
         )
     model.to(config["device"])
     return model

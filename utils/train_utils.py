@@ -177,8 +177,7 @@ def extract(a, t, x_shape):
     # out = a.gather(-1, t)
     return out.reshape(batch_size, *((1,) * (len(x_shape) - 1))).to(t.device)
 
-def filter_metrics(metrics, select={"ND", "NRMSE", "mean_wQuantileLoss"}):
-    return {m: metrics[m].item() for m in select}
+
 
 
 

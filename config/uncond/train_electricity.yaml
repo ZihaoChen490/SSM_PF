@@ -12,7 +12,7 @@ init_skip: False
 gradient_clip_val: 0.5
 max_epochs: 1000
 num_batches_per_epoch: 128
-batch_size: 64
+batch_size: 16
 # Used only in callback,
 # the final evaluation uses 100 samples
 num_samples: 50
@@ -90,3 +90,5 @@ lr_decay_epochs: 30
 lr_decay_rate: 0.1
 
 max_train_length: 3000
+load_pretrain_epochs: 100
+num_components: 5

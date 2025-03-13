@@ -16,7 +16,7 @@ from pytorch_lightning import Callback
 from sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance
 from score import linear_pred_score
 from utils.train_utils import ConcatDataset
-from utils import light_Evaluator
+from src import light_Evaluator
 import wandb
 from pytorch_lightning.loggers import WandbLogger
 import random

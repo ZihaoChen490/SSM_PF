@@ -21,30 +21,26 @@ from gluonts.dataset.split import OffsetSplitter
 from gluonts.dataset.loader import TrainDataLoader
 from gluonts.itertools import Cached
 from gluonts.torch.batchify import batchify
-from gluonts.evaluation import make_evaluation_predictions, Evaluator
-from gluonts.dataset.field_names import FieldName
 
-from utils import (
-    create_splitter,
-    filter_metrics,
-    MaskInput,
-    plot_first,
-    plot_past_and_predicted,
-    plot_dataset_samples,
-    light_Evaluator,
-)
-from utils import evaluate_autoencoder
-import src.diff_configs
+from utils import create_splitter
 from src.callback import EvaluateCallback
 from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
 
 import wandb
 import random
-
 from utils.data_utils import prepare_dataset_and_transforms
 from sampler._base import explore_latent_noise
 
 guidance_map = {"ddpm": latentDDPMGuidance, "ddim": latentDDIMGuidance, 'csm':ConsistencyGuidance}
+
+
+from src.test_encoder import evaluate_autoencoder, evaluate_guidance
+
+
+
+
+
+
 
 def load_pretrained_model(model, pretrain_ckpt_path, device):
     #print('pretrain_ckpt_path',pretrain_ckpt_path)
@@ -70,109 +66,6 @@ def load_pretrained_model(model, pretrain_ckpt_path, device):
     return model
 
 
-def evaluate_guidance(
-    config, model, test_dataset, transformation,save_dir ='./' ,wandb_logger=None, num_samples=100
-):
-    logger.info(f"Evaluating with {num_samples} samples.")
-    results = []
-    if config["setup"] == "forecasting":
-        missing_data_kwargs_list = [
-            {
-                "missing_scenario": "none",
-                "missing_values": 0,
-            }
-        ]
-        config["missing_data_configs"] = missing_data_kwargs_list
-    elif config["setup"] == "missing_values":
-        missing_data_kwargs_list = config["missing_data_configs"]
-    else:
-        raise ValueError(f"Unknown setup {config['setup']}")
-
-    Guidance = guidance_map[config["sampler"]]
-    sampler_kwargs = config["sampler_params"]
-    for missing_data_kwargs in missing_data_kwargs_list:
-        logger.info(
-            f"Evaluating scenario '{missing_data_kwargs['missing_scenario']}' "
-            f"with {missing_data_kwargs['missing_values']:.1f} missing_values."
-        )
-        sampler = Guidance(
-            model=model,
-            prediction_length=config["prediction_length"],
-            num_samples=num_samples,
-            **missing_data_kwargs,
-            **sampler_kwargs,
-        )
-
-        transformed_testdata = transformation.apply(
-            test_dataset, is_train=False
-        )
-        test_splitter = create_splitter(
-            past_length=config["context_length"] + max(model.lags_seq),
-            future_length=config["prediction_length"],
-            mode="test",
-        )
-
-        masking_transform = MaskInput(
-            FieldName.TARGET,
-            FieldName.OBSERVED_VALUES,
-            config["context_length"],
-            missing_data_kwargs["missing_scenario"],
-            missing_data_kwargs["missing_values"],
-        )
-        test_transform = test_splitter + masking_transform
-        print('Now we know the late was because the predictor')
-        predictor = sampler.get_predictor(
-            test_transform,
-            batch_size=100 // num_samples,#1280 // num_samples,
-            device=config["device"],
-        )
-        forecast_it, ts_it = make_evaluation_predictions(
-            dataset=transformed_testdata,
-            predictor=predictor,
-            num_samples=num_samples,
-        )
-        print('Sure, we finnished the make_evaluation_predictions it')
-
-        forecasts = list(tqdm(forecast_it, total=len(transformed_testdata)))
-        tss = list(ts_it)
-
-        evaluator = light_Evaluator(calculate_owa=False,num_workers=12 )
-        print('now we know the late was due to the evaluator')
-        metrics, _ = evaluator(tss, forecasts)
-        past_targets = []
-        pred_targets = []
-        pred_forecasts = []
-        cnt=0
-        for ts, fcst in zip(tss, forecasts):
-            # Extract past target data
-            past_data = evaluator.extract_past_data(ts, fcst)
-            pred_target = evaluator.extract_pred_target(ts, fcst)
-
-            context_data = past_data[-config["context_length"]:] 
-            # Print or process the extracted past targets
-            #print(f"Past target for series {fcst.item_id}: {past_data}")
-            past_targets.append(context_data)
-            pred_targets.append(pred_target)
-            pred_forecasts.append(fcst.samples)
-            if cnt>10:
-                break
-        plot_past_and_predicted(
-                    past_targets=past_targets,
-                    pred_targets=pred_targets,
-                    pred_forecasts=pred_forecasts,
-                    num_series_to_plot=10,  # Plot the first 5 series
-                    save_dir=save_dir,    # Directory to save plots
-                    name="Forecast samples",
-                    wandb_logger=wandb_logger)
-        #plot_first([forecasts,past_targets], wandb_logger, save_dir,name="forecasts_sample",past_length=config["context_length"])
-
-        metrics = filter_metrics(metrics)
-        results.append(dict(**missing_data_kwargs, **metrics))
-        # print(forecasts[0].samples.shape)
-        # print(tss[0].shape)
-
-    return results
-
 
             
             
@@ -186,13 +79,13 @@ def run_training(cfg: DictConfig):
     device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")
 
     num_rolling_evals = int(len(dataset.test) / len(dataset.train))
-
+    config_dict = OmegaConf.to_container(cfg, resolve=True)
     training_splitter = create_splitter(
         past_length=cfg["context_length"] + max(model.lags_seq),
         future_length=cfg["prediction_length"],
         mode="train",
     )
-
+    #dataset = Cached(transformed_data)
     #log_first_batch_info(data_loader, save_dir)
     print('Hey, we load the dataloader')
     wandb_logger = None
@@ -249,14 +142,14 @@ def run_training(cfg: DictConfig):
         if pretrain_ckpt_path.exists():
             model=load_pretrained_model(model, pretrain_ckpt_path, device)
             if load_pretrain_epochs == pretrain_epochs:          
-                evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+                pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
             else:
                 model.pretrain_mode = True
                 pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
                 # Save or use best checkpoint
                 best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
                 model = model.to(device)
-                evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+                pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
                 # Optionally load best checkpoint to continue from that
                 if best_pretrain_ckpt:
                     model = model.load_from_checkpoint(best_pretrain_ckpt)
@@ -269,10 +162,15 @@ def run_training(cfg: DictConfig):
             # Save or use best checkpoint
             best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
             model = model.to(device)
-            evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
+            pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
             # Optionally load best checkpoint to continue from that
             if best_pretrain_ckpt:
                 model = model.load_from_checkpoint(best_pretrain_ckpt)
+    with open( save_dir / "pretrain_res.yaml", "w") as fp:
+        yaml.dump(
+            {"config": config_dict, "pretrain_metrics": pretrain_metrics, },
+            fp,
+        )
     # Now disable pretrain
     model.pretrain_mode = False   
     diff_callbacks = []
@@ -289,20 +187,6 @@ def run_training(cfg: DictConfig):
             cfg["prediction_length"], num_rolling_evals
         )
         print('Hey, we load the validation set')
-        # diff_callbacks = [
-        #     EvaluateCallback(
-        #         context_length=cfg["context_length"],
-        #         prediction_length=cfg["prediction_length"],
-        #         sampler=cfg["sampler"],
-        #         sampler_kwargs=cfg["sampler_params"],
-        #         num_samples=cfg["num_samples"],
-        #         model=model,
-        #         transformation=transformation,
-        #         test_dataset=dataset.test,
-        #         val_dataset=val_data,
-        #         eval_every=100,#cfg["eval_every"],
-        #     )
-        # ]
         subset_fraction = 0.08
         num_instances = int(len(dataset.test) * subset_fraction)
         num_val = int(len(val_data) * subset_fraction)
@@ -331,11 +215,6 @@ def run_training(cfg: DictConfig):
     else:
         idx=0
         transformed_data = transformation.apply(training_data, is_train=True)
-
-    #Create a process to initialize some random noise samples, and then we can use this to generate the samples on the latent, to see give the refer noise on the latent?
-    
-    
-
     dataset_name = cfg["dataset"]
     log_monitor = "diffusion_loss"
     data_loader = TrainDataLoader(
@@ -345,17 +224,7 @@ def run_training(cfg: DictConfig):
         transform=training_splitter,
         num_batches_per_epoch=cfg["num_batches_per_epoch"],
     )
-    # for noise_scale in range(1, 20):
-    #     explore_latent_noise(
-    #         model,
-    #         data_loader,
-    #         device=None,
-    #         max_batches=1,
-    #         pca_components=2,
-    #         save_dir=save_dir,
-    #         num_plot_examples=3,
-    #         noise_scale=noise_scale,
-    #     )
+
     print('save_dir',save_dir)
     checkpoint_callback = ModelCheckpoint(
         dirpath= str(save_dir),
@@ -406,44 +275,15 @@ def run_training(cfg: DictConfig):
     model = model.to(device)
     logger.info("Diffusion Training completed.")
 
-    # if cfg.get("do_consistency", False):
-    #     model.consistency_mode = True
-    #     consistency_loader = data_loader
-    #         # 3) Define any new trainer settings or callbacks for the consistency stage
-    #     consistency_callbacks = [
-    #             ModelCheckpoint(
-    #                 dirpath=save_dir,
-    #                 monitor="consistency_loss",
-    #                 mode="min",
-    #                 filename="consistency-{epoch}",
-    #                 save_top_k=1,
-    #                 every_n_epochs=5
-    #             ),
-    #             RichProgressBar(),
-    #         ]
-    #     consistency_trainer = pl.Trainer(
-    #         default_root_dir=str(save_dir),
-    #         max_epochs=cfg.get("consistency_epochs", 25),
-    #         callbacks=consistency_callbacks,
-    #         accelerator="gpu" if torch.cuda.is_available() else None,
-    #         devices=[int(cfg["device"].split(":")[-1])],
-    #         enable_progress_bar=True, )
-    #     consistency_trainer.fit(model, train_dataloaders=consistency_loader)
-    #     # 6) Reset flags if needed
-    #     model.consistency_mode = False
-    #     print("Consistency Training Complete!")
-    config_dict = OmegaConf.to_container(cfg, resolve=True)
-    metrics = (evaluate_guidance(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
-        if cfg.get("do_final_eval", True)
-        else "Final eval not performed")
-    with open( save_dir / "results.yaml", "w") as fp:
-        yaml.dump(
-            {
-                "config": config_dict,
-                "metrics": metrics,
-            },
-            fp,
-        )
+    # metrics = (evaluate_guidance(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"]) if cfg.get("do_final_eval", True) else "Final eval not performed")
+    # with open( save_dir / "results.yaml", "w") as fp:
+    #     yaml.dump(
+    #         {
+    #             "config": config_dict,
+    #             "metrics": metrics,
+    #         },
+    #         fp,
+    #     )
 
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name=None)
