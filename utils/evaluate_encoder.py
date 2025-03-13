@@ -53,154 +53,154 @@ def compute_lps(forecast_samples, observed):
     mean_forecast = np.mean(forecast_samples, axis=0)  # Shape: (prediction_length,)
     std_forecast = np.std(forecast_samples, axis=0)  # Shape: (prediction_length,)
     lps_list = -norm.logpdf(observed, loc=mean_forecast, scale=std_forecast)
-    return np.mean(lps_list)
+#     return np.mean(lps_list)
 
-def evaluate_autoencoder(
-    model,
-    data_loader,
-    save_dir="./evaluation_results",
-    wandb_logger=None,
-    num_examples=5,
-    channels_to_plot=3,
-):
-    #from pytorch_fid.fid_score import calculate_fid_given_paths  # Ensure you've installed pytorch-fid
+# def evaluate_autoencoder(
+#     model,
+#     data_loader,
+#     save_dir="./evaluation_results",
+#     wandb_logger=None,
+#     num_examples=5,
+#     channels_to_plot=3,
+# ):
+#     from pytorch_fid.fid_score import calculate_fid_given_paths  # Ensure you've installed pytorch-fid
 
-    device = next(model.encoder.parameters()).device
-    model.eval()
-    real_series_dir = os.path.join(save_dir, "real_samples")
-    generated_series_dir = os.path.join(save_dir, "generated_samples")
-    os.makedirs(save_dir, exist_ok=True)
-    os.makedirs(real_series_dir, exist_ok=True)
-    os.makedirs(generated_series_dir, exist_ok=True)
+#     device = next(model.encoder.parameters()).device
+#     model.eval()
+#     real_series_dir = os.path.join(save_dir, "real_samples")
+#     generated_series_dir = os.path.join(save_dir, "generated_samples")
+#     os.makedirs(save_dir, exist_ok=True)
+#     os.makedirs(real_series_dir, exist_ok=True)
+#     os.makedirs(generated_series_dir, exist_ok=True)
 
-    total_loss = 0.0
-    total_samples = 0
-    examples_saved = 0
+#     total_loss = 0.0
+#     total_samples = 0
+#     examples_saved = 0
 
-    # Metrics to compute
-    correlation_scores = []
-    discriminator_scores = []
-    predictive_scores = []
-    num_examples = 3
-    with torch.no_grad():
-        for batch_idx, batch in enumerate(data_loader):
-            batch = {
-                k: v.to(device) if isinstance(v, torch.Tensor) else v
-                for k, v in batch.items()
-            }
+#     # Metrics to compute
+#     correlation_scores = []
+#     discriminator_scores = []
+#     predictive_scores = []
+#     num_examples = 3
+#     with torch.no_grad():
+#         for batch_idx, batch in enumerate(data_loader):
+#             batch = {
+#                 k: v.to(device) if isinstance(v, torch.Tensor) else v
+#                 for k, v in batch.items()
+#             }
 
-            x, _, features = model._extract_features(batch)
-            if features is not None:
-                features = features.to(device)
+#             x, _, features = model._extract_features(batch)
+#             if features is not None:
+#                 features = features.to(device)
 
-            # Set t=0 for pretraining (no noise)
-            t = torch.zeros(x.shape[0], device=device, dtype=torch.long)
-            # print('t', t.shape)
-            # print('x', x.shape)
-            # print('features', features.shape)
-            # Encode and Decode
-            if model.mode== 'Gaussian':
-                z, mu, log_var = model.encoder(x, t=t, features=features)
-            else:
-                z, pi, mu, log_var, comp_idx = model.encoder(x, t=t, features=features)
-            recon = model.decoder(z, features)
-            # Compute MSE
-            loss = F.mse_loss(recon, x, reduction="sum").item()
-            total_loss += loss
-            total_samples += x.numel()
-            # Save Reconstructions
-            if examples_saved < num_examples:
-                for i in range(x.size(0)):
-                    if examples_saved >= num_examples:
-                        break
+#             # Set t=0 for pretraining (no noise)
+#             t = torch.zeros(x.shape[0], device=device, dtype=torch.long)
+#             # print('t', t.shape)
+#             # print('x', x.shape)
+#             # print('features', features.shape)
+#             # Encode and Decode
+#             if model.mode== 'Gaussian':
+#                 z, mu, log_var = model.encoder(x, t=t, features=features)
+#             else:
+#                 z, pi, mu, log_var, comp_idx = model.encoder(x, t=t, features=features)
+#             recon = model.decoder(z, features)
+#             # Compute MSE
+#             loss = F.mse_loss(recon, x, reduction="sum").item()
+#             total_loss += loss
+#             total_samples += x.numel()
+#             # Save Reconstructions
+#             if examples_saved < num_examples:
+#                 for i in range(x.size(0)):
+#                     if examples_saved >= num_examples:
+#                         break
 
-                    original = x[i].cpu().numpy()
-                    reconstructed = recon[i].cpu().numpy()
+#                     original = x[i].cpu().numpy()
+#                     reconstructed = recon[i].cpu().numpy()
 
-                    plt.figure(figsize=(10, 4))
-                    for channel in range(min(channels_to_plot, original.shape[1])):
-                        plt.plot(
-                            original[:, channel],
-                            label=f"Original Channel {channel+1}",
-                        )
-                        plt.plot(
-                            reconstructed[:, channel],
-                            linestyle="--",
-                            label=f"Reconstructed Channel {channel+1}",
-                        )
+#                     plt.figure(figsize=(10, 4))
+#                     for channel in range(min(channels_to_plot, original.shape[1])):
+#                         plt.plot(
+#                             original[:, channel],
+#                             label=f"Original Channel {channel+1}",
+#                         )
+#                         plt.plot(
+#                             reconstructed[:, channel],
+#                             linestyle="--",
+#                             label=f"Reconstructed Channel {channel+1}",
+#                         )
 
-                    plt.legend()
-                    plt.title(f"Reconstruction Example {examples_saved + 1}")
-                    plt.xlabel("Time Steps")
-                    plt.ylabel("Value")
+#                     plt.legend()
+#                     plt.title(f"Reconstruction Example {examples_saved + 1}")
+#                     plt.xlabel("Time Steps")
+#                     plt.ylabel("Value")
 
-                    plot_path = os.path.join(
-                        save_dir, f"reconstruction_{examples_saved + 1}.png"
-                    )
-                    plt.savefig(plot_path)
-                    plt.close()
+#                     plot_path = os.path.join(
+#                         save_dir, f"reconstruction_{examples_saved + 1}.png"
+#                     )
+#                     plt.savefig(plot_path)
+#                     plt.close()
 
-            # # Compute Correlational Score
-            # for i in range(x.size(0)):
-            #     corr_real, _ = pearsonr(
-            #         x[i].cpu().numpy().flatten(),
-            #         recon[i].cpu().numpy().flatten(),
-            #     )
-            #     correlation_scores.append(corr_real)
+#             # # Compute Correlational Score
+#             # for i in range(x.size(0)):
+#             #     corr_real, _ = pearsonr(
+#             #         x[i].cpu().numpy().flatten(),
+#             #         recon[i].cpu().numpy().flatten(),
+#             #     )
+#             #     correlation_scores.append(corr_real)
 
-            # # Discriminator Scores (if available)
-            # if hasattr(model, "discriminator"):
-            #     _, real_preds = model.discriminator(x, t)
-            #     _, fake_preds = model.discriminator(recon.detach(), t)
-            #     disc_score = (
-            #         -torch.mean(torch.log(real_preds) + torch.log(1.0 - fake_preds)).item()
-            #     )
-            #     discriminator_scores.append(disc_score)
+#             # # Discriminator Scores (if available)
+#             # if hasattr(model, "discriminator"):
+#             #     _, real_preds = model.discriminator(x, t)
+#             #     _, fake_preds = model.discriminator(recon.detach(), t)
+#             #     disc_score = (
+#             #         -torch.mean(torch.log(real_preds) + torch.log(1.0 - fake_preds)).item()
+#             #     )
+#             #     discriminator_scores.append(disc_score)
 
-            # # Predictive Score (if predictor available)
-            # if hasattr(model, "predictor"):
-            #     pred_real = model.predictor(x)
-            #     pred_fake = model.predictor(recon)
-            #     pred_score = mean_squared_error(
-            #         pred_real.cpu().numpy(), pred_fake.cpu().numpy()
-            #     )
-            #     predictive_scores.append(pred_score)
+#             # # Predictive Score (if predictor available)
+#             # if hasattr(model, "predictor"):
+#             #     pred_real = model.predictor(x)
+#             #     pred_fake = model.predictor(recon)
+#             #     pred_score = mean_squared_error(
+#             #         pred_real.cpu().numpy(), pred_fake.cpu().numpy()
+#             #     )
+#             #     predictive_scores.append(pred_score)
 
-                    # if wandb_logger is not None:
-                    #     wandb_logger.experiment.log(
-                    #         {
-                    #             f"Reconstruction {examples_saved + 1}": wandb.Image(
-                    #                 plot_path
-                    #             )
-                    #         }
-                    #     )
+#                     # if wandb_logger is not None:
+#                     #     wandb_logger.experiment.log(
+#                     #         {
+#                     #             f"Reconstruction {examples_saved + 1}": wandb.Image(
+#                     #                 plot_path
+#                     #             )
+#                     #         }
+#                     #     )
 
-                    examples_saved += 1
+#                     examples_saved += 1
 
-    # Compute Final Metrics
-    mse = total_loss / total_samples
+#     # Compute Final Metrics
+#     mse = total_loss / total_samples
 
-    # 1) FID Score Calculation (note this is for images, so we are using CSV
-    #    directories, which won't work by default for `calculate_fid_given_paths`.
-    #    If you truly want FID for time series, see instructions below for adapting
-    #    a time-series feature extractor.
+#     # 1) FID Score Calculation (note this is for images, so we are using CSV
+#     #    directories, which won't work by default for `calculate_fid_given_paths`.
+#     #    If you truly want FID for time series, see instructions below for adapting
+#     #    a time-series feature extractor.
 
-    avg_corr = np.mean(correlation_scores)
-    avg_disc = np.mean(discriminator_scores) if discriminator_scores else None
-    avg_pred = np.mean(predictive_scores) if predictive_scores else None
+#     avg_corr = np.mean(correlation_scores)
+#     avg_disc = np.mean(discriminator_scores) if discriminator_scores else None
+#     avg_pred = np.mean(predictive_scores) if predictive_scores else None
 
-    metrics = {
-        "MSE": mse,
-        #"FID": fid_score,
-        "Correlational Score": avg_corr,
-        "Discriminative Score": avg_disc,
-        "Predictive Score": avg_pred,
-    }
+#     metrics = {
+#         "MSE": mse,
+#         #"FID": fid_score,
+#         "Correlational Score": avg_corr,
+#         "Discriminative Score": avg_disc,
+#         "Predictive Score": avg_pred,
+#     }
 
-    # Save Metrics
-    metrics_path = os.path.join(save_dir, "metrics.json")
-    with open(metrics_path, "w") as f:
-        json.dump(metrics, f, indent=4)
+#     # Save Metrics
+#     metrics_path = os.path.join(save_dir, "metrics.json")
+#     with open(metrics_path, "w") as f:
+#         json.dump(metrics, f, indent=4)
 
-    print(f"Metrics saved to {metrics_path}")
-    return metrics
+#     print(f"Metrics saved to {metrics_path}")
+#     return metrics

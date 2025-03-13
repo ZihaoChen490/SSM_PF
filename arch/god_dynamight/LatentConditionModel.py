@@ -10,7 +10,6 @@ from gluonts.torch.model.predictor import PyTorchPredictor
 import copy
 import torch
 from gluonts.torch.util import lagged_sequence_values
-from utils.train_utils import get_lags_for_freq, extract
 import numpy as np
 
 from typing import Optional
@@ -26,6 +25,9 @@ from arch.StateSpaceModel import BackboneModel, DynamightDisciminator, Dynamight
 #from .flowBlock import ConditionalFlow
 from arch.god_dynamight.LatentRewardModel import LatentRewardModel
 # Optionally, you might also define a policy (controller) that operates in latent space:
+from arch.StateSpaceModel import BackboneModel, DynamightEncoder
+from arch.god_dynamight.LatentConsistentModel import god_dynamight,PREDICTION_INPUT_NAMES
+
 class LatentPolicy(nn.Module):
     def __init__(self, latent_dim, action_dim, hidden_dim=128):
         super(LatentPolicy, self).__init__()
@@ -46,10 +48,8 @@ import torch
 from gluonts.torch.model.predictor import PyTorchPredictor
 from gluonts.torch.util import lagged_sequence_values
 
-from arch.StateSpaceModel import BackboneModel, DynamightEncoder
-from arch.god_dynamight.LatentConsistentModel import god_dynamight,PREDICTION_INPUT_NAMES
 
-from utils import get_lags_for_freq
+
 
 import torch.nn.functional as F
 PREDICTION_INPUT_NAMES = PREDICTION_INPUT_NAMES + ["orig_past_target"]

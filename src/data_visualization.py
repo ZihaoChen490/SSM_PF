@@ -452,6 +452,9 @@ def plot_past_and_predicted(
     name : str
         Base name for the plot files.
     """
+    import os
+    plot_dir = Path(save_dir) / "pretrain_plots"
+    os.makedirs(plot_dir, exist_ok=True)
     for i in range(min(len(past_targets), num_series_to_plot)):
         past = pd.Series(past_targets[i], name="Past Target")
         pred = pd.Series(
@@ -479,7 +482,7 @@ def plot_past_and_predicted(
         plt.grid()
 
         # Save plot
-        plot_path = f"{save_dir}/{name}_series_{i + 1}.png"
+        plot_path = f"{plot_dir}/{name}_series_{i + 1}.png"
         plt.savefig(plot_path)
         plt.close()
 

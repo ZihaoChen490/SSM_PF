@@ -22,6 +22,91 @@ PREDICTION_INPUT_NAMES = [
 ]
 
 
+class EvalNoGuidance(torch.nn.Module):
+    _missing_scenarios = ["none", "RM", "BM-B", "BM-E"]
+
+    def __init__(
+        self,
+        model: god_dynamight,
+        prediction_length: int,
+        scale: float = 1.0,
+        num_samples: int = 1,
+        guidance: str = "quantile",
+        missing_scenario: str = "none",
+        missing_values: int = 0,
+    ):
+        super().__init__()
+        assert missing_scenario in self._missing_scenarios
+
+        self.model = model
+        self.prediction_length = prediction_length
+        self.scale = scale
+        self.num_samples = num_samples
+        self.guidance = guidance
+        self.missing_scenario = missing_scenario
+        self.missing_values = missing_values
+
+
+
+    def scale_func(self, y, t, base_scale):
+        raise NotImplementedError("Must be implemented by a subclass!")
+
+    def guide(self, observation, observation_mask, features, scale):
+        raise NotImplementedError("Must be implemented by a subclass!")
+
+    def forward(
+        self,
+        past_target: torch.Tensor,
+        past_observed_values: torch.Tensor,
+        feat_static_cat: torch.Tensor = None,
+        feat_static_real: torch.Tensor = None,
+        past_time_feat: torch.Tensor = None,
+        future_time_feat: torch.Tensor = None,
+        stats: torch.Tensor = None,
+    ):
+        device = next(self.model.parameters()).device
+        future_target = torch.zeros(
+            past_target.shape[0], self.prediction_length, device=device
+        )
+        # Prepare input data
+        data = dict(
+            feat_static_cat=feat_static_cat.to(device) if feat_static_cat is not None else None,
+            feat_static_real=feat_static_real.to(device) if feat_static_real is not None else None,
+            past_time_feat=past_time_feat.to(device) if past_time_feat is not None else None,
+            past_target=past_target.to(device),
+            future_target=future_target,
+            past_observed_values=past_observed_values.to(device) if past_observed_values is not None else None,
+            future_time_feat=future_time_feat.to(device) if future_time_feat is not None else None,
+            stats=stats.to(device) if stats is not None else None,
+        )
+        #  Extract features from the past target
+        observation, scale_params, features = self.model._extract_features(data)
+        observation = observation.to(device)
+        t = torch.zeros(observation.shape[0], device=device, dtype=torch.long)
+
+        #  Encode and Decode for Forecasting
+        z, pi, mu, log_var, comp_idx  = self.model.encoder(observation,t, features)  # Encode
+        reconstructed = self.model.decoder(z, features)*scale_params  # Decode
+
+        #  Forecast the future steps
+        pred = reconstructed[:, -self.prediction_length:, ]  # Extract only future steps
+
+        return pred.detach().cpu()
+
+    def get_predictor(self, input_transform, batch_size=40, device=None):
+        return PyTorchPredictorWGrads(
+            prediction_length=self.prediction_length,
+            input_names=PREDICTION_INPUT_NAMES,
+            prediction_net=self,
+            batch_size=batch_size,
+            input_transform=input_transform,
+            device=device,
+        )
+
+
+
+
+
 class latentGuidance(torch.nn.Module):
     _missing_scenarios = ["none", "RM", "BM-B", "BM-E"]
 
@@ -68,9 +153,6 @@ class latentGuidance(torch.nn.Module):
             #print('y:', y.shape)
             #z = self.model.encoder(y, t, features)
             z_denoised = self.model.fast_denoise(z, t, features)
-            # print('z_denoised:', z_denoised.shape)
-            #print('z:', z.shape)
-            #y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
             y_reconstructed = self.model.decoder(z_denoised, features)
             #print('y_reconstructed:', y_reconstructed.shape)
             return F.mse_loss(

@@ -12,7 +12,7 @@ init_skip: True
 gradient_clip_val: 0.5
 max_epochs: 1000
 num_batches_per_epoch: 128
-batch_size: 64
+batch_size: 16
 # Used only in callback,
 # the final evaluation uses 100 samples
 num_samples: 4
@@ -39,3 +39,5 @@ fast_dev_run: false
 num_sanity_val_steps: 0
 ckpt_path: null
 do_consistency: false
+load_pretrain_epochs: 100
+num_components: 5
