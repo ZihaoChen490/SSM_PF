@@ -5,7 +5,7 @@ use_features: False
 use_lags: True
 dataset: exchange_rate_nips
 freq: B
-context_length: 360 # 360 for `D`
+context_length: 336 # 360 for `D`
 prediction_length: 30 # 30 for `D`
 lr: 1.e-3
 init_skip: True

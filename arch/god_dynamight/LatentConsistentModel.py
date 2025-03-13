@@ -968,11 +968,6 @@ class god_dynamight(pl.LightningModule):
     #     return {"loss": elbo_loss, "elbo_loss": elbo_loss}
 
     
-    
-    def plot_figure2_masking(self, x, x_recon,recon_loss, batch, batch_idx, t, features=None, zt=None, x_noisy=None):
-
-        self.train()
-
     def autoencoder_training_step(self, batch, batch_idx):
         device = next(self.encoder.parameters()).device
         x, _, features = self._extract_features(batch)
@@ -1024,11 +1019,10 @@ class god_dynamight(pl.LightningModule):
 
 
     def meta_pretrain(self, x, x_recon, recon_loss, batch, batch_idx, t, features=None, zt=None, x_noisy=None):
-        #
         sample_idx = 0
-        device = next(self.encoder.parameters()).device
-        #self.eval()
+        self.eval()
         with torch.no_grad():
+            device = next(self.encoder.parameters()).device
             # Obtain latent representations at t=0 for pretraining.
             t0 = torch.zeros(x.shape[0], device=device, dtype=torch.long)
             if self.mode == 'Gaussian':
@@ -1055,23 +1049,22 @@ class god_dynamight(pl.LightningModule):
 
             # Get item_id and ensure it is a hashable string.
             item_id = batch_sample.get("item_id", f"item_{batch.get('start', 'unknown')}")
-            if isinstance(item_id, list):
-                item_id = "_".join(map(str, item_id))
-            else:
-                item_id = str(item_id)
-
+            #print('item_id', item_id)
             # Create save directory.
-            save_dir = Path(self.save_dir) / "visualizations" / item_id
+            save_dir = Path(self.save_dir) / "visualizations" / str(item_id)
             save_dir.mkdir(parents=True, exist_ok=True)
 
             # Extract indices and full series.
             past_idx = batch_sample.get("past_indices")
             future_idx = batch_sample.get("future_indices")
+            
             if past_idx is None or future_idx is None:
                 print("Index fields are missing!")
                 return
             past_start, past_end = past_idx["start"], past_idx["end"]
             future_start, future_end = future_idx["start"], future_idx["end"]
+            #print('forecast length', future_end - future_start)
+            #print('context length', past_end - past_start)
             full_series = self.full_series_dict.get(item_id)
             if full_series is None:
                 print(f"Warning: No full series found for item_id: {item_id}")
@@ -1082,10 +1075,12 @@ class god_dynamight(pl.LightningModule):
             time_axis_signal = np.arange(x.shape[1])         # For subplot 3.
 
             # Pre-assign colors for each latent component.
-            colors = [plt.cm.viridis(i / num_components) for i in range(num_components)]
+            colors = plt.cm.Set2.colors[:num_components]  # Set2 provides distinct colors for categorical data
+
+
 
             # Create one figure with 5 vertical subplots.
-            fig, axs = plt.subplots(5, 1, figsize=(12, 24))
+            fig, axs = plt.subplots(1, 5, figsize=(24, 6))
             
             # Subplot 1: Full time series with past and future windows.
             axs[0].plot(time_axis_full, full_series, color="black", label="Full Series")
@@ -1100,8 +1095,10 @@ class god_dynamight(pl.LightningModule):
             fft_input = np.fft.fft(x_sample)
             fft_input_shift = np.fft.fftshift(fft_input)
             magnitude_input = np.abs(fft_input_shift)
-            axs[1].plot(np.log1p(magnitude_input), color="gray", label="Original Spectrum")
-            # Overlay each component's reconstruction spectrum.
+            # Plot the background (original) spectrum as a solid black line.
+            axs[1].plot(np.log1p(magnitude_input), color="black", lw=2, linestyle='-', label="Original Spectrum")
+            
+            # Plot each component's reconstruction spectrum with thin dotted lines.
             for k in range(num_components):
                 chosen_mu = mu[sample_idx, :, k, :]
                 chosen_log_var = log_var[sample_idx, :, k, :]
@@ -1113,9 +1110,16 @@ class god_dynamight(pl.LightningModule):
                 fft_recon = np.fft.fft(x_recon_comp)
                 fft_recon_shift = np.fft.fftshift(fft_recon)
                 magnitude_recon = np.abs(fft_recon_shift)
-                axs[1].plot(np.log1p(magnitude_recon), color=colors[k], label=f"Recon comp {k}")
+                axs[1].plot(np.log1p(magnitude_recon), 
+                    color=colors[k], 
+                    linestyle='--',  # Dashed line
+                    lw=0.6, 
+                    marker='.', 
+                    markersize=2,
+                    alpha=0.6,  # Shallow color by adjusting transparency
+                    label=f"Recon comp {k}")
             axs[1].set_title("Frequency Spectrum Comparison")
-            axs[1].legend()
+            axs[1].legend(fontsize="small")
 
             # Subplot 3: Noisy vs. Denoised Latent Signal.
             # Use x as the noisy signal.
@@ -1129,23 +1133,28 @@ class god_dynamight(pl.LightningModule):
                 z_component = chosen_mu + sigma * eps
                 x_recon_comp = self.decoder(z_component.unsqueeze(0), features[sample_idx].unsqueeze(0))
                 denoised_signal = x_recon_comp[0, :, 0].detach().cpu().numpy()
-                axs[2].plot(time_axis_signal, denoised_signal, color=colors[k], label=f"Denoised comp {k}")
+                axs[2].plot(time_axis_signal, denoised_signal, color=colors[k], linestyle='--',  # Dashed line
+                    lw=0.6, 
+                    marker='.', 
+                    markersize=2,
+                    alpha=0.6,  # Shallow color by adjusting transparency
+                    label=f"Denoised comp {k}")
             axs[2].set_title("Noisy vs. Denoised Latent Signal")
             axs[2].legend()
 
-            # Subplot 4: Latent Means Over Time.
+            # Subplot 3: Latent Means Histogram
             for k in range(num_components):
-                # Average mu over the latent dimension.
-                mean_comp = mu[sample_idx, :, k, :].mean(dim=-1).detach().cpu().numpy()
-                axs[3].plot(time_axis_signal, mean_comp, color=colors[k], label=f"Mean comp {k}")
-            axs[3].set_title("Latent Means Over Time")
+                # Flatten data to plot histogram
+                mean_comp = mu[sample_idx, :, k, :].flatten().detach().cpu().numpy()
+                axs[3].hist(mean_comp, bins=20, color=colors[k], alpha=0.7, label=f"Mean comp {k}")
+            axs[3].set_title("Latent Means Distribution")
             axs[3].legend()
 
-            # Subplot 5: Latent Log Variances Over Time.
+            # Subplot 4: Latent Log Variances Histogram
             for k in range(num_components):
-                logvar_comp = log_var[sample_idx, :, k, :].mean(dim=-1).detach().cpu().numpy()
-                axs[4].plot(time_axis_signal, logvar_comp, color=colors[k], label=f"log_var comp {k}")
-            axs[4].set_title("Latent Log Variances Over Time")
+                logvar_comp = log_var[sample_idx, :, k, :].flatten().detach().cpu().numpy()
+                axs[4].hist(logvar_comp, bins=20, color=colors[k], alpha=0.7, label=f"log_var comp {k}")
+            axs[4].set_title("Latent Log Variances Distribution")
             axs[4].legend()
 
             fig.suptitle(f"Meta Pretrain for item {item_id} at epoch {self.current_epoch}", fontsize=16)
@@ -1157,7 +1166,7 @@ class god_dynamight(pl.LightningModule):
             wandb.log({f"meta_pretrain_{item_id}": wandb.Image(str(combined_plot_path),
                         caption=f"Meta Pretrain for {item_id} at epoch {self.current_epoch}")})
             plt.close(fig)
-            print(f"Saved meta pretrain plot for item {item_id} to {combined_plot_path}")
+            #print(f"Saved meta pretrain plot for item {item_id} to {combined_plot_path}")
         self.train()
 
 

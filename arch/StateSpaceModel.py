@@ -753,10 +753,10 @@ class DynamightEncoder(nn.Module):
             step_emb, num_residual_blocks, num_features,
             residual_block, dropout, init_skip=init_skip,
         )
-        # 可选的 Fourier 分支（如需要，可拼接使用）
-        self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
-        # 融合层（可选）
-        self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
+        # # 可选的 Fourier 分支（如需要，可拼接使用）
+        # self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
+        # # 融合层（可选）
+        # self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
         
         # 下面三个线性层分别用于输出混合模型参数：
         # 输出混合权重的 logits，shape: [B, num_components]
@@ -784,7 +784,6 @@ class DynamightEncoder(nn.Module):
         # print("pi_logits shape:", pi_logits.shape)
         pi = torch.softmax(pi_logits, dim=-1)      # [B, T, num_components]
         #print("pi shape:", pi.shape)
-
         # 3. Predict mu and log_var in flattened form then reshape
         B, T, _ = ssm_features.shape
         mu_flat = self.mu_linear(ssm_features)           # [B, T, num_components * latent_dim]
@@ -796,17 +795,13 @@ class DynamightEncoder(nn.Module):
         #print("mu shape:", mu.shape)
         log_var = log_var_flat.view(B, T, self.num_components, latent_dim)  # [B, T, K, latent_dim]
         log_var = torch.clamp(log_var, min=-10, max=20)
-
         #print("log_var shape:", log_var.shape)
-
         # 4. Compute standard deviation
         std = torch.exp(0.5 * log_var)  # [B, T, K, latent_dim]
         #print("std shape:", std.shape)
-
         # 5. Sample component indices per timestep
         comp_idx = torch.multinomial(pi.view(-1, self.num_components), num_samples=1).view(B, T)
         #print("comp_idx shape:", comp_idx.shape)
-
         # 6. Expand indices for gathering, then gather the corresponding mu and std
         comp_idx_expanded = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
         #print("comp_idx_expanded shape:", comp_idx_expanded.shape)
@@ -814,12 +809,10 @@ class DynamightEncoder(nn.Module):
         #print("chosen_mu shape:", chosen_mu.shape)
         chosen_std = torch.gather(std, 2, comp_idx_expanded).squeeze(2)  # [B, T, latent_dim]
         #print("chosen_std shape:", chosen_std.shape)
-
         # 7. Sample latent variable z using the reparameterization trick
         eps = torch.randn_like(chosen_std)
         z = chosen_mu + chosen_std * eps  # [B, T, latent_dim]
         #print("z shape:", z.shape)
-
         return z, pi, mu, log_var, comp_idx_expanded
 
 class FourierBranch(nn.Module):
