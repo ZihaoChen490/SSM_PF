@@ -8,7 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from einops import rearrange
-from mamba_ssm import Mamba
+#from mamba_ssm import Mamba
 try:
     from causal_conv1d import causal_conv1d_fn
 except ImportError:
