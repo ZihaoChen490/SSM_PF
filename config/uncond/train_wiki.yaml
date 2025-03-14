@@ -12,7 +12,7 @@ init_skip: False
 gradient_clip_val: 0.5
 max_epochs: 1000
 num_batches_per_epoch: 128
-batch_size: 64
+batch_size: 32
 # Used only in callback,
 # the final evaluation uses 100 samples
 num_samples: 4
