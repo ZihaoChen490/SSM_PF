@@ -8,13 +8,43 @@ import matplotlib.pyplot as plt
 from sklearn.metrics import mean_squared_error
 from scipy.stats import pearsonr
 from torchvision.utils import save_image
-import wandb
 
+import torch.nn as nn
+from torch.utils.data import DataLoader
+from torch.optim import Adam
+from pathlib import Path
 # Context FID calculation helper
 import json
 import numpy as np
 from scipy.stats import norm
 import pandas as pd
+from src.test_encoder import evaluate_autoencoder
+import hydra
+from pytorch_lightning.callbacks import ModelCheckpoint,RichProgressBar
+import wandb
+from omegaconf import DictConfig
+
+from gluonts.dataset.split import OffsetSplitter
+from gluonts.dataset.loader import TrainDataLoader
+from gluonts.itertools import Cached
+from gluonts.torch.batchify import batchify
+import lightning
+import pytorch_lightning as pl
+import torch.nn.functional as F
+import numpy as np
+import matplotlib.pyplot as plt
+from utils.data_utils import prepare_dataset_and_transforms
+from sampler._base import explore_latent_noise
+import logging
+import torch
+from utils import (
+    create_splitter,
+    MaskInput,
+)
+from utils.data_utils import load_pretrained_model
+from omegaconf import OmegaConf
+import yaml
+
 
 
 def compute_crps(forecast_samples, observed):
@@ -204,3 +234,120 @@ def compute_lps(forecast_samples, observed):
 
 #     print(f"Metrics saved to {metrics_path}")
 #     return metrics
+            
+def run_training(cfg: DictConfig):
+    training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(cfg)
+    print('Hey, we load the datasets')
+
+    save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
+    save_dir.mkdir(parents=True, exist_ok=True)
+    model.save_dir = save_dir
+    device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")
+
+    num_rolling_evals = int(len(dataset.test) / len(dataset.train))
+    config_dict = OmegaConf.to_container(cfg, resolve=True)
+    training_splitter = create_splitter(
+        past_length=cfg["context_length"] + max(model.lags_seq),
+        future_length=cfg["prediction_length"],
+        mode="train",
+    )
+    #dataset = Cached(transformed_data)
+    #log_first_batch_info(data_loader, save_dir)
+    print('Hey, we load the dataloader')
+    wandb_logger = None
+    if cfg.wandb.enable and not cfg.fast_dev_run:
+        wandb_logger = lightning.pytorch.loggers.WandbLogger(
+            entity=cfg.wandb.entity,
+            name=cfg.wandb.name,
+            project=cfg.wandb.project,
+            log_model=False,
+            save_dir = str(save_dir)
+        )
+        print(f"Wandb ID: {wandb_logger.version}")
+    pretrain_epochs = cfg.get("pretrain_epochs", 100)
+    load_pretrain_epochs = cfg.get("load_pretrain_epochs", 0)
+    pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(load_pretrain_epochs)-1)}.ckpt"    
+        # 2) If user wants pretrain stage0
+
+    print("Hey, we just loaded the pretrained stage.")
+    pretrain_loader = TrainDataLoader(
+            dataset=Cached(transformed_data),  # or a subset
+            batch_size=cfg["batch_size"],
+            stack_fn=batchify,
+            transform=training_splitter,
+            # maybe no transform if you only want direct autoencoder, or same transform
+            num_batches_per_epoch=cfg["num_batches_per_epoch"])
+    pretrain_callbacks = [
+        ModelCheckpoint(
+            dirpath= save_dir,
+            monitor="pretrain_loss",
+            mode="min",
+            filename="pretrain_{epoch}",
+            save_top_k=-1,               # Save all checkpoints
+            every_n_epochs=100,           # Save every 100 epochs
+            save_on_train_epoch_end=True
+        ),
+        RichProgressBar(),
+    ]
+    pretrain_trainer = pl.Trainer(
+        logger=wandb_logger,  # <--- important
+        default_root_dir=str(save_dir),
+        max_epochs=cfg.get("pretrain_epochs", 25),
+        callbacks=pretrain_callbacks,
+        num_sanity_val_steps=cfg.num_sanity_val_steps,
+        fast_dev_run=cfg.fast_dev_run,        
+        accelerator="gpu" if torch.cuda.is_available() else None,
+        devices=[int(cfg["device"].split(":")[-1])],
+        enable_progress_bar=True,
+        gradient_clip_val=cfg.get("gradient_clip_val", None),
+        log_every_n_steps=50,
+        precision=32,
+    )
+    if cfg.get("do_pretrain", False):
+        print('pretrain_ckpt_path',pretrain_ckpt_path)
+        if pretrain_ckpt_path.exists():
+            model=load_pretrained_model(model, pretrain_ckpt_path, device)
+            if load_pretrain_epochs == pretrain_epochs:          
+                pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
+            else:
+                model.pretrain_mode = True
+                pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
+                # Save or use best checkpoint
+                best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
+                model = model.to(device)
+                pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
+                # Optionally load best checkpoint to continue from that
+                if best_pretrain_ckpt:
+                    model = model.load_from_checkpoint(best_pretrain_ckpt)
+        else:
+            # Enable pretrain mode
+            print("Pretraining model stage")
+            model.pretrain_mode = True
+            # Pretrain trainer
+            pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
+            # Save or use best checkpoint
+            best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
+            model = model.to(device)
+            pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
+            # Optionally load best checkpoint to continue from that
+            if best_pretrain_ckpt:
+                model = model.load_from_checkpoint(best_pretrain_ckpt)
+    with open( save_dir / "pretrain_res.yaml", "w") as fp:
+        yaml.dump(
+            {"config": config_dict, "pretrain_metrics": pretrain_metrics, },
+            fp,
+        )
+    # Now disable pretrain
+    model.pretrain_mode = False  
+
+
+
+
+@hydra.main(version_base="1.3", config_path="./configs", config_name="ucr_train.yaml")
+def main(cfg: DictConfig):
+    run_training(cfg)
+
+if __name__ == "__main__":
+    logger = logging.getLogger(__file__)
+    logger.setLevel(logging.INFO)
+    main()

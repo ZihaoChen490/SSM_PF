@@ -1,7 +1,7 @@
 model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
-use_features: True
+use_features: False
 use_lags: True
 dataset: uber_tlc_hourly
 freq: H

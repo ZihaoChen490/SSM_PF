@@ -28,7 +28,7 @@ from utils.train_utils import  create_splitter, filter_metrics, MaskInput, Conca
 from arch.god_dynamight import god_dynamight_cond
 import hydra
 from utils.data_utils import prepare_dataset_and_transforms
-from utils.evaluate_encoder import evaluate_autoencoder
+from great_explosion_murder_god_dynamight.evaluate_encoder import evaluate_autoencoder
 
 from utils import (
     create_splitter,

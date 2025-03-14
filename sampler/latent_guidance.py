@@ -69,6 +69,11 @@ class EvalNoGuidance(torch.nn.Module):
             past_target.shape[0], self.prediction_length, device=device
         )
         # Prepare input data
+        # print('past_target:', past_target.shape)
+        # print('past_observed_values:', past_observed_values.shape)
+        # print('feat_static_cat:', feat_static_cat.shape)
+        # print('feat_static_real:', feat_static_real.shape)
+        # print('future_target:', future_target.shape)
         data = dict(
             feat_static_cat=feat_static_cat.to(device) if feat_static_cat is not None else None,
             feat_static_real=feat_static_real.to(device) if feat_static_real is not None else None,
@@ -87,13 +92,15 @@ class EvalNoGuidance(torch.nn.Module):
         #  Encode and Decode for Forecasting
         z, pi, mu, log_var, comp_idx  = self.model.encoder(observation,t, features)  # Encode
         reconstructed = self.model.decoder(z, features)*scale_params  # Decode
-
+        # print('reconstructed:', reconstructed.shape)
+        
         #  Forecast the future steps
         pred = reconstructed[:, -self.prediction_length:, ]  # Extract only future steps
-
+        #print('pred:', pred.shape)
         return pred.detach().cpu()
 
     def get_predictor(self, input_transform, batch_size=40, device=None):
+        print('prediction_length:', self.prediction_length)
         return PyTorchPredictorWGrads(
             prediction_length=self.prediction_length,
             input_names=PREDICTION_INPUT_NAMES,

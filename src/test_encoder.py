@@ -1,27 +1,9 @@
-import logging
-from omegaconf import DictConfig, OmegaConf
+
 import torch
-import torch.nn as nn
-from torch.utils.data import DataLoader
-from torch.optim import Adam
-import lightning
-import pytorch_lightning as pl
 from tqdm.auto import tqdm
-from pathlib import Path
 
-import yaml
-import hydra
-import torch
 
-from pytorch_lightning.callbacks import ModelCheckpoint,RichProgressBar
-
-import wandb
-
-from gluonts.dataset.split import OffsetSplitter
-from gluonts.dataset.loader import TrainDataLoader
-from gluonts.itertools import Cached
-from gluonts.torch.batchify import batchify
-from gluonts.evaluation import make_evaluation_predictions, Evaluator
+from gluonts.evaluation import make_evaluation_predictions
 from gluonts.dataset.field_names import FieldName
 
 from utils import (
@@ -37,15 +19,11 @@ import wandb
 import os
 import json
 import torch
-import torch.nn.functional as F
-import numpy as np
-import matplotlib.pyplot as plt
-from scipy.stats import pearsonr
-from sklearn.metrics import mean_squared_error
+
+
 from tqdm import tqdm
 
-from utils.data_utils import prepare_dataset_and_transforms
-from sampler._base import explore_latent_noise
+
 
 guidance_map = {"ddpm": latentDDPMGuidance, "ddim": latentDDIMGuidance,"Eval":EvalNoGuidance}
 def filter_metrics(metrics, select={"ND", "NRMSE", "mean_wQuantileLoss"}):
@@ -61,8 +39,8 @@ def evaluate_guidance(
     if config["setup"] == "forecasting":
         missing_data_kwargs_list = [
             {
-                "missing_scenario": "none",
-                "missing_values": 0,
+                "missing_scenario": "BM-E",
+                "missing_values": config["prediction_length"],
             }
         ]
         config["missing_data_configs"] = missing_data_kwargs_list
@@ -113,7 +91,7 @@ def evaluate_guidance(
             num_samples=num_samples,
         )
         print('Sure, we finnished the make_evaluation_predictions it')
-
+        torch.cuda.empty_cache()
         forecasts = list(tqdm(forecast_it, total=len(transformed_testdata)))
         tss = list(ts_it)
 
@@ -135,8 +113,7 @@ def evaluate_guidance(
             past_targets.append(context_data)
             pred_targets.append(pred_target)
             pred_forecasts.append(fcst.samples)
-            if cnt>10:
-                break
+
         plot_past_and_predicted(
                     past_targets=past_targets,
                     pred_targets=pred_targets,
@@ -155,7 +132,7 @@ def evaluate_guidance(
 
 def evaluate_autoencoder(
     config, 
-    model: EvalNoGuidance,
+    model,
     test_dataset,
     transformation,
     save_dir="./evaluation_results",
@@ -164,14 +141,17 @@ def evaluate_autoencoder(
     channels_to_plot=3,
 ):
     results = []
+    model.eval()
     if config["setup"] == "forecasting":
-        missing_data_kwargs_list = [{"missing_scenario": "none", "missing_values": 0,}]
+        missing_data_kwargs_list = [{"missing_scenario": "BM-E",
+                "missing_values": config["prediction_length"],}]
         config["missing_data_configs"] = missing_data_kwargs_list
     elif config["setup"] == "missing_values":
         missing_data_kwargs_list = config["missing_data_configs"]
     else:
         raise ValueError(f"Unknown setup {config['setup']}")
-    
+    print('prediction_length',config["prediction_length"])
+    print('context_length',config["context_length"])
     Guidance = guidance_map["Eval"]
     sampler_kwargs = config["sampler_params"]
     for missing_data_kwargs in missing_data_kwargs_list:
@@ -186,6 +166,8 @@ def evaluate_autoencoder(
         transformed_testdata = transformation.apply(
             test_dataset, is_train=False
         )
+        print('past_length',config["context_length"] + max(model.lags_seq))
+        print('future_length',config["prediction_length"])
         test_splitter = create_splitter(
             past_length=config["context_length"] + max(model.lags_seq),
             future_length=config["prediction_length"],
@@ -203,9 +185,11 @@ def evaluate_autoencoder(
         
         
         print('Now we know the late was because the predictor')
+        #torch.cuda.empty_cache()
+
         predictor = sampler.get_predictor(
             test_transform,
-            batch_size=128, 
+            batch_size=16, 
             device=config["device"],
         )
         forecast_it, ts_it = make_evaluation_predictions(
@@ -238,15 +222,14 @@ def evaluate_autoencoder(
             # Extract past target data
             past_data = evaluator.extract_past_data(ts, fcst)
             pred_target = evaluator.extract_pred_target(ts, fcst)
-
+            #print('pred_target',pred_target.shape)
             context_data = past_data[-config["context_length"]:] 
+            #print('context_data',context_data.shape)
             # Print or process the extracted past targets
             #print(f"Past target for series {fcst.item_id}: {past_data}")
             past_targets.append(context_data)
             pred_targets.append(pred_target)
             pred_forecasts.append(fcst.samples)
-            if cnt>10:
-                break
         plot_past_and_predicted(
                     past_targets=past_targets,
                     pred_targets=pred_targets,
@@ -262,111 +245,3 @@ def evaluate_autoencoder(
     return metrics
 
             
-            
-def run_training(cfg: DictConfig):
-    training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(cfg)
-    print('Hey, we load the datasets')
-    save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
-    save_dir.mkdir(parents=True, exist_ok=True)
-    device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")
-
-    num_rolling_evals = int(len(dataset.test) / len(dataset.train))
-
-    training_splitter = create_splitter(
-        past_length=cfg["context_length"] + max(model.lags_seq),
-        future_length=cfg["prediction_length"],
-        mode="train",
-    )
-
-    #log_first_batch_info(data_loader, save_dir)
-    print('Hey, we load the dataloader')
-    wandb_logger = None
-    if cfg.wandb.enable and not cfg.fast_dev_run:
-        wandb_logger = lightning.pytorch.loggers.WandbLogger(
-            entity=cfg.wandb.entity,
-            name=cfg.wandb.name,
-            project=cfg.wandb.project,
-            log_model=False,
-            save_dir = str(save_dir)
-        )
-        print(f"Wandb ID: {wandb_logger.version}")
-    pretrain_epochs = cfg.get("pretrain_epochs", 25)
-    pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(pretrain_epochs)-1)}.ckpt"    
-        # 2) If user wants pretrain stage0
-    if cfg.get("do_pretrain", False):
-        print('pretrain_ckpt_path',pretrain_ckpt_path)
-        if pretrain_ckpt_path.exists():
-            model = model.load_from_checkpoint(pretrain_ckpt_path, map_location=device, strict=True)
-            print("Hey, we just loaded the pretrained stage.")
-            pretrain_loader = TrainDataLoader(
-                    dataset=Cached(transformed_data),  # or a subset
-                    batch_size=cfg["batch_size"],
-                    stack_fn=batchify,
-                    transform=training_splitter,
-                    # maybe no transform if you only want direct autoencoder, or same transform
-                    num_batches_per_epoch=cfg["num_batches_per_epoch"]
-                )
-            evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
-
-        else:
-            # Enable pretrain mode
-            print("Pretraining model stage")
-            model.pretrain_mode = True
-            pretrain_loader = TrainDataLoader(
-                    dataset=Cached(transformed_data),  # or a subset
-                    batch_size=cfg["batch_size"],
-                    stack_fn=batchify,
-                    transform=training_splitter,
-                    # maybe no transform if you only want direct autoencoder, or same transform
-                    num_batches_per_epoch=cfg["num_batches_per_epoch"]
-                )
-            # Pretrain trainer
-            pretrain_callbacks = [
-                ModelCheckpoint(
-                    dirpath= save_dir,
-                    monitor="pretrain_loss",
-                    mode="min",
-                    filename="pretrain_{epoch}",
-                    save_top_k=-1,               # Save all checkpoints
-                    every_n_epochs=5,           # Save every 100 epochs
-                    save_on_train_epoch_end=True
-                ),
-                RichProgressBar(),
-            ]
-
-            pretrain_trainer = pl.Trainer(
-                default_root_dir=str(save_dir),
-                max_epochs=cfg.get("pretrain_epochs", 25),
-                callbacks=pretrain_callbacks,
-                num_sanity_val_steps=cfg.num_sanity_val_steps,
-                fast_dev_run=cfg.fast_dev_run,        
-                accelerator="gpu" if torch.cuda.is_available() else None,
-                devices=[int(cfg["device"].split(":")[-1])],
-                enable_progress_bar=True,
-                gradient_clip_val=cfg.get("gradient_clip_val", None),
-                log_every_n_steps=5,
-            )
-            pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
-
-            # Save or use best checkpoint
-            best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
-            model = model.to(device)
-            evaluate_autoencoder(model, pretrain_loader,save_dir,wandb_logger=wandb_logger)
-
-            # Optionally load best checkpoint to continue from that
-            if best_pretrain_ckpt:
-                model = model.load_from_checkpoint(best_pretrain_ckpt)
-
-
-
-
-
-
-@hydra.main(version_base="1.3", config_path="./configs", config_name="ucr_train.yaml")
-def main(cfg: DictConfig):
-    run_training(cfg)
-
-if __name__ == "__main__":
-    logger = logging.getLogger(__file__)
-    logger.setLevel(logging.INFO)
-    main()

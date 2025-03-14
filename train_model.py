@@ -23,6 +23,7 @@ from gluonts.itertools import Cached
 from gluonts.torch.batchify import batchify
 
 from utils import create_splitter
+from utils.data_utils import load_pretrained_model
 from src.callback import EvaluateCallback
 from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
 
@@ -41,29 +42,6 @@ from src.test_encoder import evaluate_autoencoder, evaluate_guidance
 
 
 
-
-def load_pretrained_model(model, pretrain_ckpt_path, device):
-    #print('pretrain_ckpt_path',pretrain_ckpt_path)
-    ckpt = torch.load(pretrain_ckpt_path, map_location=device)
-    if "state_dict" in ckpt:
-        state_dict = ckpt["state_dict"]
-    else:
-        state_dict = ckpt
-    missing_keys, unexpected_keys = model.load_state_dict(state_dict, strict=False)
-    # print("Missing keys:", missing_keys)
-    # print("Unexpected keys:", unexpected_keys)
-    #missing_cm_keys = [k for k in model.state_dict().keys() if k.startswith("cm.")]
-    # for key in missing_cm_keys:
-    #     # Map the cm key to an equivalent encoder key (modify as needed)
-    #     corresponding_encoder_key = key.replace("cm.", "denoiser.")
-    #     if corresponding_encoder_key in state_dict:
-    #         state_dict[key] = state_dict[corresponding_encoder_key]
-    #     else:
-    #         raise KeyError(
-    #             f"Cannot find corresponding encoder key for '{key}' in checkpoint!"
-    #         )            
-    #model.load_state_dict(state_dict, strict=True)
-    return model
 
 
 

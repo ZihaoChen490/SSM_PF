@@ -427,6 +427,8 @@ def pad_frame_to_multiple(frame, multiple=16):
     right = pad_w - left
     padded_frame = np.pad(frame, ((top, bottom), (left, right), (0, 0)), mode='constant', constant_values=0)
     return padded_frame
+
+
 def plot_past_and_predicted(
     past_targets: list,
     pred_targets: list,
@@ -455,6 +457,11 @@ def plot_past_and_predicted(
     import os
     plot_dir = Path(save_dir) / "pretrain_plots"
     os.makedirs(plot_dir, exist_ok=True)
+    
+    # print('num_series_to_plot',num_series_to_plot)
+    # print('len(past_targets)',len(past_targets))
+    # print('len(pred_targets)',len(pred_targets))
+    # print('len(pred_forecasts)',len(pred_forecasts))
     for i in range(min(len(past_targets), num_series_to_plot)):
         past = pd.Series(past_targets[i], name="Past Target")
         pred = pd.Series(
@@ -465,16 +472,18 @@ def plot_past_and_predicted(
         
         # Combine past and predicted for visualization
         combined_series = pd.concat([past, pred])
-
+        print('combined_series',combined_series.shape)
         # Plot
         plt.figure(figsize=(12, 6))
         plt.plot(combined_series, label="Combined Series")
         plt.axvline(len(past) - 1, color="red", linestyle="--", label="Prediction Start")
         plt.scatter(past.index, past, label="Past Target", color="blue", marker="o")
         plt.scatter(pred.index, pred, label="Predicted Target", color="blue", marker="x")
-        plt.scatter(pred.index, pred_forecasts[i][0], label="Forecast line 1", color="green", marker="x")
-        plt.scatter(pred.index, pred_forecasts[i][1], label="Forecast line 2", color="orange", marker="x")  # Fixed color
-        plt.scatter(pred.index, pred_forecasts[i][2], label="Forecast line 3", color="red", marker="x")
+        # Plot the forecast lines available in pred_forecasts[i]
+        num_forecasts = pred_forecasts[i].shape[0]  # Number of forecast samples available
+        print('num_forecasts',num_forecasts)
+        for j in range(num_forecasts):
+            plt.scatter(pred.index, pred_forecasts[i][j], label=f"Forecast line {j+1}", marker="x")
         plt.title(f"Past and Predicted Targets for Series {i + 1}")
         plt.xlabel("Time Steps")
         plt.ylabel("Value")
