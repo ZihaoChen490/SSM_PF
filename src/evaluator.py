@@ -277,6 +277,9 @@ class Evaluator:
        # metrics["ND"] = cast(float, metrics["abs_error"]) / cast(            float, metrics["abs_target_sum"]        )
         metrics["ND"] = cast(float, metrics["abs_error"]) / max(cast(float, metrics["abs_target_sum"]), 1e-6)
         #print('metrics:',metrics["MSE"])
+        # print('mean_fcst:',mean_fcst.shape)
+        # print('pred_target:',pred_target.shape)
+        # print('median_fcst:',median_fcst.shape)
         if self.custom_eval_fn is not None:
             for k, (eval_fn, _, fcst_type) in self.custom_eval_fn.items():
                 if fcst_type == "mean":
@@ -511,7 +514,7 @@ class light_Evaluator(Evaluator):
     ) -> Tuple[Dict[str, float], pd.DataFrame]:
         # Define how to aggregate metrics
         agg_funs = {
-            "MSE": "sum",
+            "MSE": "mean",
             "abs_error": "sum",
             "abs_target_sum": "sum",
             "abs_target_mean": "mean",

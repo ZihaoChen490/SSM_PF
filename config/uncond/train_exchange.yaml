@@ -2,7 +2,7 @@ model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
 use_features: False
-use_lags: False #True
+use_lags: True
 dataset: exchange_rate_nips
 freq: B
 context_length: 360 # 360 for `D`
