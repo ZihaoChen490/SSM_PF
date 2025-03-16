@@ -43,7 +43,6 @@ def evaluate_guidance(
                 "missing_values": config["prediction_length"],
             }
         ]
-        config["missing_data_configs"] = missing_data_kwargs_list
     elif config["setup"] == "missing_values":
         missing_data_kwargs_list = config["missing_data_configs"]
     else:
@@ -145,7 +144,6 @@ def evaluate_autoencoder(
     if config["setup"] == "forecasting":
         missing_data_kwargs_list = [{"missing_scenario": "BM-E",
                 "missing_values": config["prediction_length"],}]
-        config["missing_data_configs"] = missing_data_kwargs_list
     elif config["setup"] == "missing_values":
         missing_data_kwargs_list = config["missing_data_configs"]
     else:

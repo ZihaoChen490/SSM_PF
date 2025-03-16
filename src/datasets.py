@@ -48,6 +48,60 @@ def get_dataset(
 
 
 
+# New function: get_gts_dataset_csv
+def get_gts_dataset_csv(dataset_name: str, prediction_length: int):
+    """
+    Downloads and materializes the GluonTS dataset using get_gts_dataset,
+    then converts its train and test partitions into CSV files saved in the same directory.
+
+    Parameters
+    ----------
+    dataset_name : str
+        Name of the dataset.
+    prediction_length : int
+        The prediction length to be used.
+    
+    Returns
+    -------
+    ds : TrainDatasets
+        The loaded GluonTS dataset.
+    """
+    # Load the dataset using your existing function.
+    ds = get_gts_dataset(dataset_name, prediction_length)
+    
+    # The dataset is stored under default_dataset_path/dataset_name.
+    dataset_path = default_dataset_path / dataset_name
+    dataset_path.mkdir(parents=True, exist_ok=True)
+
+    def samples_to_csv(samples, csv_path):
+        data = []
+        for sample in samples:
+            # Ensure each sample has an 'item_id'
+            item_id = sample.get("item_id", f"item_{sample.get('start', 'unknown')}")
+            # Convert the target (time series data) to a comma-separated string.
+            target_str = ",".join(map(str, sample["target"]))
+            data.append({
+                "item_id": item_id,
+                "start": sample.get("start"),
+                "target": target_str,
+            })
+        df = pd.DataFrame(data)
+        df.to_csv(csv_path, index=False)
+        print(f"Saved CSV to: {csv_path}")
+
+    # Save train partition as CSV.
+    if ds.train is not None:
+        train_samples = list(ds.train)
+        train_csv_path = dataset_path / "train.csv"
+        samples_to_csv(train_samples, train_csv_path)
+    
+    # Save test partition as CSV.
+    if ds.test is not None:
+        test_samples = list(ds.test)
+        test_csv_path = dataset_path / "test.csv"
+        samples_to_csv(test_samples, test_csv_path)
+    
+    return ds
 
 
 

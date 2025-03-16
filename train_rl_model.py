@@ -22,7 +22,6 @@ from utils import (
 from gluonts.dataset.loader import TrainDataLoader
 from gluonts.itertools import Cached
 from gluonts.torch.batchify import batchify
-from gluonts.evaluation import make_evaluation_predictions, Evaluator
 from gluonts.dataset.field_names import FieldName
 from pytorch_lightning.callbacks import ModelCheckpoint,RichProgressBar
 from train_model import load_pretrained_model

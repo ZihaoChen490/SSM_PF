@@ -75,7 +75,6 @@ class god_dynamight_cond(god_dynamight):
 
         
     def _extract_features(self, data):
-        self.use_features = True
         device = next(self.parameters()).device
         prior = data["past_target"][:, : -self.context_length]
         context = data["past_target"][:, -self.context_length :]

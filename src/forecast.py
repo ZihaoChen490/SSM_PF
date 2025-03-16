@@ -6,7 +6,6 @@ import matplotlib
 import matplotlib.pyplot as plt
 
 import numpy as np
-from tokenization.Bubble import BubbleDecompositionTokenization  # Adjust import
 from src.predictor import PyTorchPredictorWGrads  # Adjust import path
 from gluonts.dataset import Dataset
 #from gluonts.evaluation import Evaluator
@@ -50,6 +49,10 @@ import torch.nn.functional as F
 from gluonts.dataset.split import split
 from gluonts.dataset.common import DataEntry, Dataset
 from gluonts.dataset.field_names import FieldName
+from gluonts.model.predictor import Predictor
+from gluonts.model import Forecast
+
+
 def period_index(entry: DataEntry, freq=None) -> pd.PeriodIndex:
     if freq is None:
         freq = entry[FieldName.START].freq
@@ -72,6 +75,45 @@ def _to_dataframe(input_label: Tuple[DataEntry, DataEntry]) -> pd.DataFrame:
     )
     return pd.DataFrame(full_target.transpose(), index=index)
 
+
+def make_evaluation_predictions(
+    dataset: Dataset,
+    predictor: Predictor,
+    num_samples: int = 100,
+) -> Tuple[Iterator[Forecast], Iterator[pd.Series]]:
+    """
+    Returns predictions for the trailing prediction_length observations of the
+    given time series, using the given predictor.
+
+    The predictor will take as input the given time series without the trailing
+    prediction_length observations.
+
+    Parameters
+    ----------
+    dataset
+        Dataset where the evaluation will happen. Only the portion excluding
+        the prediction_length portion is used when making prediction.
+    predictor
+        Model used to draw predictions.
+    num_samples
+        Number of samples to draw on the model when evaluating. Only
+        sampling-based models will use this.
+
+    Returns
+    -------
+    Tuple[Iterator[Forecast], Iterator[pd.Series]]
+        A pair of iterators, the first one yielding the forecasts, and the
+        second one yielding the corresponding ground truth series.
+    """
+
+    window_length = predictor.prediction_length + predictor.lead_time
+    _, test_template = split(dataset, offset=-window_length)
+    test_data = test_template.generate_instances(window_length)
+
+    return (
+        predictor.predict(test_data.input, num_samples=num_samples),
+        map(_to_dataframe, test_data),
+    )
 
 
 class Forecast:

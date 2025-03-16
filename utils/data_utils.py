@@ -1,7 +1,7 @@
 
 
 import torch
-from src.datasets import get_gts_dataset, timestamp_to_index
+from src.datasets import get_gts_dataset, timestamp_to_index, get_gts_dataset_csv
 
 from gluonts.dataset.split import OffsetSplitter
 from .train_utils import create_transforms_multifeatures,create_transforms
@@ -45,7 +45,6 @@ def check_dataset_metadata(dataset):
         print("Total Series Length:", dataset.metadata.total_length)
     print("========================")
 
-from itertools import islice
 
 
 def check_sample_metadata(dataset, num_samples=5):
@@ -86,7 +85,7 @@ def prepare_dataset_and_transforms(cfg):
     window_length = context_length + prediction_length
 
     # 1. 加载数据集（并注入 global_start_idx、item_id 等信息）
-    dataset = get_gts_dataset(dataset_name, prediction_length=prediction_length)
+    dataset = get_gts_dataset_csv(dataset_name, prediction_length=prediction_length)
     assert dataset.metadata.freq == freq
     # print('dataset.metadata.prediction_length:',dataset.metadata.prediction_length)
     # print('context_length:',dataset.metadata.context_length)
