@@ -117,7 +117,7 @@ def test(config, test=True):
     with torch.no_grad():
         for i, batch in enumerate(test_loader):
             past_target = batch["past_target"]
-            batch["future_target"] = future_target=torch.zeros(
+            batch["future_target"] = torch.zeros(
                 past_target.shape[0], model.prediction_length, device=device
             )#torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
             batch = to_device(batch, device)
