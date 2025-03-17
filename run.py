@@ -116,7 +116,10 @@ def test(config, test=True):
     model.eval()
     with torch.no_grad():
         for i, batch in enumerate(test_loader):
-            batch["future_target"] = torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
+            past_target = batch["past_target"]
+            batch["future_target"] = future_target=torch.zeros(
+                past_target.shape[0], model.prediction_length, device=device
+            )#torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
             batch = to_device(batch, device)
             # for key, value in batch.items():
             #     print(f"Key: {key}, value: {value.shape}")
@@ -165,12 +168,12 @@ def test(config, test=True):
 
     mae, mse, rmse, mape, mspe = metric(preds, trues)
     print(f"Test MSE: {mse}, Test MAE: {mae}")
-    with open(f"{save_dir}/results/result_long_term_forecast.txt", "a") as f:
-        f.write(str(config_dict) + "\n")  # Convert the dictionary to a string
-        f.write(f"mse: {mse}, mae: {mae}\n\n")
     folder_result = os.path.join(save_dir, './results/')
     if not os.path.exists(folder_result):
         os.makedirs(folder_result)
+    with open(f"{save_dir}/results/result_long_term_forecast.txt", "a") as f:
+        f.write(str(config_dict) + "\n")  # Convert the dictionary to a string
+        f.write(f"mse: {mse}, mae: {mae}\n\n")
     np.save(os.path.join(folder_result, 'metrics.npy'), np.array([mae, mse, rmse, mape, mspe]))
     np.save(os.path.join(folder_result, 'pred.npy'), preds)
     np.save(os.path.join(folder_result, 'true.npy'), trues)
