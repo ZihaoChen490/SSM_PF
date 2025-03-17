@@ -33,7 +33,7 @@ guidance_map = {"ddpm": latentDDPMGuidance, "ddim": latentDDIMGuidance, 'csm':Co
 
 from src.test_encoder import evaluate_autoencoder, evaluate_guidance
 
-
+from run import test_pretrain_model
 
 
 
@@ -146,6 +146,7 @@ def run_training(cfg: DictConfig):
             fp,
         )
     # Now disable pretrain
+    test_pretrain_model(cfg, model, dataset.test, transformation, save_dir, wandb_logger)
     model.pretrain_mode = False   
     diff_callbacks = []
     model = model.to(device)
@@ -164,13 +165,9 @@ def run_training(cfg: DictConfig):
         subset_fraction = 0.08
         num_instances = int(len(dataset.test) * subset_fraction)
         num_val = int(len(val_data) * subset_fraction)
-
-
         # If dataset.test is indexable (like a list), you can do:
         sampled_test_dataset = random.sample(list(dataset.test), num_instances)
         sampled_val_data = random.sample(list(val_data), num_val)
-
-
         # Then pass sampled_test_dataset to your EvaluateCallback:
         diff_callbacks = [
             EvaluateCallback(

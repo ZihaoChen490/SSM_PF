@@ -57,11 +57,7 @@ def to_device(batch, device):
 
 
 
-
-
-
-
-def test(config, test=True):
+def prepare_test_dataloader(config, is_train=False):
     training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(config)
     device = torch.device(config["device"] if torch.cuda.is_available() else "cpu")
     model.to(device)
@@ -101,25 +97,37 @@ def test(config, test=True):
         batch_size=config.batch_size,
         transform=test_transform,
         stack_fn=batchify,  )
-    load_pretrain_epochs = config.get("load_pretrain_epochs", 0)
+    load_pretrain_epochs = config.get("load_pretrain_epochs", 1000)
 
     if test:
         pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(load_pretrain_epochs)-1)}.ckpt"    
         model=load_pretrained_model(model, pretrain_ckpt_path, device)
-    preds = []
-    trues = []
+
+    
+    
+
+    return test_loader, model, device, save_dir
+
+
+def test(config, test=True):
+    test_loader, model, device, save_dir=prepare_test_dataloader(config, test)
+    test_mse, test_mae = test_pretrain_model(config, model, test_loader, device, save_dir, test)
+    return test_mse, test_mae
+
+def test_pretrain_model(config, model, test_loader, device, save_dir, test=True):
     folder_path = os.path.join(save_dir,'./test_results/')
-    config_dict = OmegaConf.to_container(config, resolve=True)
     if not os.path.exists(folder_path):
         os.makedirs(folder_path, exist_ok=True)
+    config_dict = OmegaConf.to_container(config, resolve=True)
+    preds = []
+    trues = []
     ############### test ##################
     model.eval()
     with torch.no_grad():
         for i, batch in enumerate(test_loader):
             past_target = batch["past_target"]
-            batch["future_target"] = torch.zeros(
-                past_target.shape[0], model.prediction_length, device=device
-            )#torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
+            batch["future_target"] = torch.zeros(past_target.shape[0], model.prediction_length, device=device)
+            #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
             batch = to_device(batch, device)
             # for key, value in batch.items():
             #     print(f"Key: {key}, value: {value.shape}")
@@ -131,11 +139,9 @@ def test(config, test=True):
             # print('batch["future_target"]', batch["future_target"].shape)
              #batch["future_time_feat"] = None
             batch_y, _, features = model._extract_features(batch)
-            
             batch_y = batch_y.to(device)
             t = torch.randint(0, model.timesteps, (batch_y.shape[0],), device=device).long()
-            z_start, pi, mu, log_var, comp_idx = model.encoder(batch_y, t=t, features=features)
-            
+            z_start, pi, mu, log_var, comp_idx = model.encoder(batch_y, t=t, features=features)            
             x_recon = model.decoder(z_start, features)
             outputs = x_recon[:, -model.prediction_length:, 0:]
             batch_y_slice = batch_y[:, -model.prediction_length:, 0:].to(model.device)
@@ -158,14 +164,11 @@ def test(config, test=True):
     # print('trues.shape',trues.shape)
     # Ensure correct shape
     assert preds.shape == trues.shape, f"Shape mismatch! preds: {preds.shape}, trues: {trues.shape}"
-
     true_values = trues[0, :, -1]
     predicted_values = preds[0, :, -1]
     plot_performance(true_values, predicted_values, save_dir)
     preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
     trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
-    
-
     mae, mse, rmse, mape, mspe = metric(preds, trues)
     print(f"Test MSE: {mse}, Test MAE: {mae}")
     folder_result = os.path.join(save_dir, './results/')
@@ -178,6 +181,8 @@ def test(config, test=True):
     np.save(os.path.join(folder_result, 'pred.npy'), preds)
     np.save(os.path.join(folder_result, 'true.npy'), trues)
     return mse, mae
+
+
 
 def plot_performance(true_values, predicted_values, save_dir):
     # Calculate errors
