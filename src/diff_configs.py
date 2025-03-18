@@ -71,42 +71,42 @@ residual_block_s4_backbone_large = {
 
 diffusion_config = {
     "backbone_parameters": residual_block_s4_backbone,
-    "timesteps": 100,
+    "timesteps": 50,
     "diffusion_scheduler": linear_beta_schedule,
 }
 diffusion_small_config = {
     "backbone_parameters": residual_block_s4_backbone_small,
-    "timesteps": 100,
+    "timesteps": 50,
     "diffusion_scheduler": linear_beta_schedule,
 }
 
 diffusion_small_configv2 = {
     "backbone_parameters": residual_block_s4_backbone_smallv2,
-    "timesteps": 100,
+    "timesteps": 50,
     "diffusion_scheduler": linear_beta_schedule,
 }
 
 
 diffusion_small_config_dropout = {
     "backbone_parameters": residual_block_s4_backbone_small_dropout01,
-    "timesteps": 100,
+    "timesteps": 50,
     "diffusion_scheduler": linear_beta_schedule,
 }
 
 diffusion_small_config_dropout02 = {
     "backbone_parameters": residual_block_s4_backbone_small_dropout02,
-    "timesteps": 100,
+    "timesteps": 50,
     "diffusion_scheduler": linear_beta_schedule,
 }
 
 diffusion_small_config_dropout03 = {
     "backbone_parameters": residual_block_s4_backbone_small_dropout03,
-    "timesteps": 100,
+    "timesteps": 50,
     "diffusion_scheduler": linear_beta_schedule,
 }
 
 diffusion_large_config = {
     "backbone_parameters": residual_block_s4_backbone_large,
-    "timesteps": 100,
+    "timesteps": 50,
     "diffusion_scheduler": linear_beta_schedule,
 }

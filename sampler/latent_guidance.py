@@ -170,9 +170,9 @@ class latentGuidance(torch.nn.Module):
         elif self.guidance == "quantile":
             #z = self.model.encoder(y, t, features)
             z_denoised = self.model.fast_denoise(z, t, features)
-            y_reconstructed = self.model.decoder(z_denoised, features)
+            #y_reconstructed = self.model.decoder(z_denoised, features)
             #print('y_reconstructed:', y_reconstructed.shape)
-            #y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
+            y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
             return self.quantile_loss(
                 y_reconstructed,
                 observation,

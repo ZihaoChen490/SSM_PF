@@ -21,7 +21,7 @@ from gluonts.torch.batchify import batchify
 
 from utils import create_splitter
 from utils.data_utils import load_pretrained_model
-from src.callback import EvaluateCallback
+from src.callback import EvaluateCallback, EvalDiffusionCallback
 from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
 
 import wandb
@@ -33,7 +33,7 @@ guidance_map = {"ddpm": latentDDPMGuidance, "ddim": latentDDIMGuidance, 'csm':Co
 
 from src.test_encoder import evaluate_autoencoder, evaluate_guidance
 
-from run import test_pretrain_model
+from run import test_pretrain_model, prepare_test_dataloader
 
 
 
@@ -44,6 +44,7 @@ from run import test_pretrain_model
             
             
 def run_training(cfg: DictConfig):
+    test_loader, model, device, save_dir=prepare_test_dataloader(cfg, True)
     training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(cfg)
     print('Hey, we load the datasets')
 
@@ -73,7 +74,7 @@ def run_training(cfg: DictConfig):
         )
         print(f"Wandb ID: {wandb_logger.version}")
     pretrain_epochs = cfg.get("pretrain_epochs", 100)
-    load_pretrain_epochs = cfg.get("load_pretrain_epochs", 0)
+    load_pretrain_epochs = cfg.get("load_pretrain_epochs", 1000)
     pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(load_pretrain_epochs)-1)}.ckpt"    
         # 2) If user wants pretrain stage0
 
@@ -108,22 +109,23 @@ def run_training(cfg: DictConfig):
         devices=[int(cfg["device"].split(":")[-1])],
         enable_progress_bar=True,
         gradient_clip_val=cfg.get("gradient_clip_val", None),
-        log_every_n_steps=50,
+        log_every_n_steps=100,
         precision=32,
     )
     if cfg.get("do_pretrain", False):
         print('pretrain_ckpt_path',pretrain_ckpt_path)
         if pretrain_ckpt_path.exists():
             model=load_pretrained_model(model, pretrain_ckpt_path, device)
-            if load_pretrain_epochs == pretrain_epochs:          
-                pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
+            if load_pretrain_epochs == pretrain_epochs:    
+                pass      
+                #pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
             else:
                 model.pretrain_mode = True
                 pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
                 # Save or use best checkpoint
                 best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
                 model = model.to(device)
-                pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
+                #utoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
                 # Optionally load best checkpoint to continue from that
                 if best_pretrain_ckpt:
                     model = model.load_from_checkpoint(best_pretrain_ckpt)
@@ -136,17 +138,18 @@ def run_training(cfg: DictConfig):
             # Save or use best checkpoint
             best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
             model = model.to(device)
-            pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
+            #pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
             # Optionally load best checkpoint to continue from that
             if best_pretrain_ckpt:
                 model = model.load_from_checkpoint(best_pretrain_ckpt)
-    with open( save_dir / "pretrain_res.yaml", "w") as fp:
-        yaml.dump(
-            {"config": config_dict, "pretrain_metrics": pretrain_metrics, },
-            fp,
-        )
+    # with open( save_dir / "pretrain_res.yaml", "w") as fp:
+    #     yaml.dump(
+    #         {"config": config_dict, "pretrain_metrics": pretrain_metrics, },
+    #         fp,
+    #     )
     # Now disable pretrain
-    test_pretrain_model(cfg, model, dataset.test, transformation, save_dir, wandb_logger)
+    
+    # test_pretrain_model(cfg, model, test_loader, device, save_dir)
     model.pretrain_mode = False   
     diff_callbacks = []
     model = model.to(device)
@@ -170,7 +173,7 @@ def run_training(cfg: DictConfig):
         sampled_val_data = random.sample(list(val_data), num_val)
         # Then pass sampled_test_dataset to your EvaluateCallback:
         diff_callbacks = [
-            EvaluateCallback(
+            EvalDiffusionCallback(
                 context_length=cfg["context_length"],
                 prediction_length=cfg["prediction_length"],
                 sampler=cfg["sampler"],
@@ -178,8 +181,9 @@ def run_training(cfg: DictConfig):
                 num_samples=cfg["num_samples"],
                 model=model,
                 transformation=transformation,
-                test_dataset=sampled_test_dataset,  # use the sampled subset here
+                test_loader = test_loader,
                 val_dataset=sampled_val_data,
+                save_dir = str(save_dir),
                 eval_every=100,
             )
         ]

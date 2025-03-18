@@ -97,13 +97,6 @@ def prepare_test_dataloader(config, is_train=False):
         batch_size=config.batch_size,
         transform=test_transform,
         stack_fn=batchify,  )
-    load_pretrain_epochs = config.get("load_pretrain_epochs", 1000)
-
-    if test:
-        pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(load_pretrain_epochs)-1)}.ckpt"    
-        model=load_pretrained_model(model, pretrain_ckpt_path, device)
-
-    
     
 
     return test_loader, model, device, save_dir
@@ -111,6 +104,10 @@ def prepare_test_dataloader(config, is_train=False):
 
 def test(config, test=True):
     test_loader, model, device, save_dir=prepare_test_dataloader(config, test)
+    load_pretrain_epochs = config.get("load_pretrain_epochs", 1000)
+    if test:
+        pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(load_pretrain_epochs)-1)}.ckpt"    
+        model=load_pretrained_model(model, pretrain_ckpt_path, device)
     test_mse, test_mae = test_pretrain_model(config, model, test_loader, device, save_dir, test)
     return test_mse, test_mae
 

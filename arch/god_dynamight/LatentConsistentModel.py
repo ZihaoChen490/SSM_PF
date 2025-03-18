@@ -80,7 +80,7 @@ class god_dynamight(pl.LightningModule):
         self.adv_weight =0.2
         self.regularization_weight = 0.2
         self.save_hyperparameters()
-        self.timesteps = prediction_length
+        self.timesteps = min(timesteps, prediction_length)
         self.betas = diffusion_scheduler(self.timesteps)
         self.sqrt_one_minus_beta = torch.sqrt(1.0 - self.betas)
         self.alphas = 1 - self.betas
@@ -459,9 +459,10 @@ class god_dynamight(pl.LightningModule):
         #elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features)
         self.log("diffusion_loss", elbo_loss)
         # Optionally, every few epochs, produce a meta-visualization.
-        if self.current_epoch % 5 == 0 and idx == 0:
+        if self.current_epoch % 20 == 0 and idx == 0:
             # Create both animations for comparison.
-            ani_random = animate_diffusion_evolution(self, x, data, t, features=features)
+            
+            ani_random = animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
             #ani_chosen = self.animate_noise_interpolation(x, t, features=features, sample_idx=0, num_steps=6, baseline_mode="chosen")
         return {"loss": elbo_loss, "elbo_loss": elbo_loss}
     
@@ -489,11 +490,11 @@ class god_dynamight(pl.LightningModule):
         safe_check(log_var, "log_var")
         x_recon = self.decoder(z, features)
         safe_check(x_recon, "x_recon")
-        mse_loss_sample = torch.nn.functional.mse_loss(x_recon, x, reduction='none')
-        mse_loss_sample = mse_loss_sample.mean(dim=(-1, -2))
-        weight_mask = compute_sample_weights(x, window=x.shape[1] // 2, power=1.5)
-        self.weighted_loss = (mse_loss_sample * weight_mask).mean()
-        recon_loss = self.weighted_loss
+        recon_loss = torch.nn.functional.mse_loss(x_recon, x, reduction='mean')
+        #recon_loss = mse_loss_sample.mean()
+        # weight_mask = compute_sample_weights(x, window=x.shape[1] // 2, power=1.5)
+        # self.weighted_loss = (mse_loss_sample * weight_mask).mean()
+        # recon_loss = self.weighted_loss
 
         eps = 1e-22
         real_logits, D_real = self.discriminator(x, t)
@@ -512,7 +513,7 @@ class god_dynamight(pl.LightningModule):
             kl_loss = 0.0
         total_loss = recon_loss + self.adv_weight * adv_loss + 0.8 * kl_loss
 
-        if self.current_epoch % 2  == 1 and batch_idx==0:
+        if self.current_epoch % 100  == 1 and batch_idx==0:
             meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long), features=features)
         safe_check(total_loss, "total_loss")
         self.log("autoencoder_recon_loss", recon_loss)

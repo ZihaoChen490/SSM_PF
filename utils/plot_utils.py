@@ -89,7 +89,7 @@ def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=N
         fft_input_shift = np.fft.fftshift(fft_input)
         magnitude_input = np.abs(fft_input_shift)
         # Plot the background (original) spectrum as a solid black line.
-        axs[1].plot(np.log1p(magnitude_input), color="black", lw=2, linestyle='-', label="Original Spectrum")
+        axs[1].plot(np.log1p(magnitude_input), color="black", lw=0.8, linestyle='-', label="Original Spectrum")
         
         # Plot each component's reconstruction spectrum with thin dotted lines.
         for k in range(num_components):
@@ -107,8 +107,6 @@ def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=N
                 color=colors[k], 
                 linestyle='--',  # Dashed line
                 lw=0.6, 
-                marker='.', 
-                markersize=2,
                 alpha=0.6,  # Shallow color by adjusting transparency
                 label=f"Recon comp {k}")
         axs[1].set_title("Frequency Spectrum Comparison")
@@ -117,7 +115,7 @@ def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=N
         # Subplot 3: Noisy vs. Denoised Latent Signal.
         # Use x as the noisy signal.
         noisy_signal = x[0, :, 0].detach().cpu().numpy()
-        axs[2].plot(time_axis_signal, noisy_signal, color="gray", alpha=0.5, label="Noisy (orig)")
+        axs[2].plot(time_axis_signal, noisy_signal, color="gray", alpha=0.8,lw=0.8, label="original signal")
         for k in range(num_components):
             chosen_mu = mu[sample_idx, :, k, :]
             chosen_log_var = log_var[sample_idx, :, k, :]
@@ -128,8 +126,6 @@ def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=N
             denoised_signal = x_recon_comp[0, :, 0].detach().cpu().numpy()
             axs[2].plot(time_axis_signal, denoised_signal, color=colors[k], linestyle='--',  # Dashed line
                 lw=0.6, 
-                marker='.', 
-                markersize=2,
                 alpha=0.6,  # Shallow color by adjusting transparency
                 label=f"Denoised comp {k}")
         axs[2].set_title("Noisy vs. Denoised Latent Signal")
@@ -139,14 +135,14 @@ def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=N
         for k in range(num_components):
             # Flatten data to plot histogram
             mean_comp = mu[sample_idx, :, k, :].flatten().detach().cpu().numpy()
-            axs[3].hist(mean_comp, bins=20, color=colors[k], alpha=0.7, label=f"Mean comp {k}")
+            axs[3].hist(mean_comp, bins=10, color=colors[k], alpha=0.6, label=f"Mean comp {k}")
         axs[3].set_title("Latent Means Distribution")
         axs[3].legend()
 
         # Subplot 4: Latent Log Variances Histogram
         for k in range(num_components):
             logvar_comp = log_var[sample_idx, :, k, :].flatten().detach().cpu().numpy()
-            axs[4].hist(logvar_comp, bins=20, color=colors[k], alpha=0.7, label=f"log_var comp {k}")
+            axs[4].hist(logvar_comp, bins=10, color=colors[k], alpha=0.6, label=f"log_var comp {k}")
         axs[4].set_title("Latent Log Variances Distribution")
         axs[4].legend()
 
@@ -353,7 +349,7 @@ def plot_noise_interpolation(model, x, t, features=None, sample_idx=0, num_steps
     ax.legend(fontsize="small")
     return fig
 
-def animate_noise_interpolation(model, x, t, features=None, sample_idx=0, num_steps=10, baseline_mode="random"):
+def animate_noise_interpolation(model, x, t, features=None, save_dir = None,sample_idx=0, num_steps=10, baseline_mode="random"):
     """
     """
     import numpy as np
@@ -468,7 +464,7 @@ def animate_noise_interpolation(model, x, t, features=None, sample_idx=0, num_st
     # Save the animation as a GIF.
     from matplotlib.animation import PillowWriter
     writer = PillowWriter(fps=2)
-    save_dir_anim = Path(model.save_dir) / "diffusion_visualizations"
+    save_dir_anim = Path(save_dir) / "diffusion_visualizations"
     save_dir_anim.mkdir(parents=True, exist_ok=True)
     gif_path = save_dir_anim / f"noise_interpolation_{baseline_mode}_epoch_{model.current_epoch:04d}.gif"
     ani.save(str(gif_path), writer=writer)
@@ -612,7 +608,7 @@ def animate_full_latent_evolution_v2(x_original, x_recon, chosen_mu, mu, pi, log
 
 
 
-def animate_diffusion_evolution(model, x, batch, t, features=None, sample_idx=0):
+def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None, sample_idx=0):
     """
     Animate the evolution of the diffusion process over model.timesteps.
     The animation displays four subplots:
@@ -640,9 +636,6 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, sample_idx=0)
     recon_sequence = []          # Decoded reconstructions.
     noisy_latent_sequence = []   # Noisy latent (first channel).
     denoised_latent_sequence = []  # Denoised latent (first channel).
-
-
-
     t_index = model.timesteps - 1
     batch_sample = {}
     for key, value in batch.items():
@@ -650,9 +643,8 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, sample_idx=0)
             batch_sample[key] = value[sample_idx].detach().cpu().numpy()
         else:
             batch_sample[key] = value[sample_idx] if isinstance(value, (list, tuple)) else value
-
     item_id = batch_sample.get("item_id", f"item_{batch_sample.get('start', 'unknown')}")
-    save_dir = Path(model.save_dir) / "visualizations"
+    save_dir = Path(save_dir) / "visualizations"
     save_dir.mkdir(parents=True, exist_ok=True)
 
     past_idx_dict = batch_sample.get("past_indices")
@@ -664,22 +656,15 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, sample_idx=0)
     if full_series is None:
         print(f"Warning: No full series found for item_id: {item_id}")
         return
-
     # Background signals.
     x_original = x[sample_idx, :, 0].detach().cpu().numpy()
     if model.mode == 'Gaussian':
         z_start, mu, log_var = model.encoder(x, t=t, features=features)
     else:
         z_start, pi, mu, log_var, comp_idx = model.encoder(x, t=t, features=features)      
-
     original_latent = z_start[sample_idx, :, 0].detach().cpu().numpy()
-
-
     predicted_noise = model.denoiser(z_start, t, features)
     x_sample = x[sample_idx, :, 0].detach().cpu().numpy()
-
-
-    
     if model.mode == 'Gaussian':
         latent_noise = (z_start - mu) / torch.exp(0.5 * log_var)
     else:
@@ -848,7 +833,7 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, sample_idx=0)
     ani = animation.FuncAnimation(fig, update, init_func=init, frames=num_steps, interval=200, blit=True)
 
     # Save the animation as an MP4 file
-    video_path = Path(model.save_dir) / "visualizations" / f"diffusion_evolution_epoch_{model.current_epoch}_sample_{sample_idx}.gif"
+    video_path = Path(save_dir) / "visualizations" / f"diffusion_evolution_epoch_{model.current_epoch}_sample_{sample_idx}.gif"
     video_path.parent.mkdir(parents=True, exist_ok=True)
     ani.save(str(video_path), writer="ffmpeg", dpi=150)
     plt.close(fig)
