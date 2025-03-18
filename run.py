@@ -104,6 +104,7 @@ def prepare_test_dataloader(config, is_train=False):
 
 def test(config, test=True):
     test_loader, model, device, save_dir=prepare_test_dataloader(config, test)
+
     load_pretrain_epochs = config.get("load_pretrain_epochs", 1000)
     if test:
         pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(load_pretrain_epochs)-1)}.ckpt"    
@@ -135,12 +136,12 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
             # print('batch["past_target"]', batch["past_target"].shape)
             # print('batch["future_target"]', batch["future_target"].shape)
              #batch["future_time_feat"] = None
-            batch_y, scale, features = model._extract_features(batch)
+            batch_y, _, features = model._extract_features(batch)
             batch_y = batch_y.to(device)
             t = torch.randint(0, model.timesteps, (batch_y.shape[0],), device=device).long()
             z_start, pi, mu, log_var, comp_idx = model.encoder(batch_y, t=t, features=features)            
             x_recon = model.decoder(z_start, features)
-            outputs = x_recon[:, -model.prediction_length:, 0:] * scale
+            outputs = x_recon[:, -model.prediction_length:, 0:]
             batch_y_slice = batch_y[:, -model.prediction_length:, 0:].to(model.device)
             outputs = outputs.detach().cpu().numpy()
             x_recon = x_recon.detach().cpu().numpy()
