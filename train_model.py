@@ -227,7 +227,7 @@ def run_training(cfg: DictConfig):
         devices=[int(cfg["device"].split(":")[-1])],
         enable_progress_bar=True,
         gradient_clip_val=cfg.get("gradient_clip_val", None),
-        log_every_n_steps=5,
+        log_every_n_steps=50,
         precision=16,
     )
 
