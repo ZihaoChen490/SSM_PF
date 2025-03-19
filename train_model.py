@@ -2,7 +2,6 @@ import logging
 from omegaconf import DictConfig, OmegaConf
 
 import lightning
-import pytorch_lightning as pl
 from pathlib import Path
 import hydra
 
@@ -24,33 +23,11 @@ from run import test_pretrain_model, prepare_test_dataloader
 
 
 import torch
-
+import sys
+from src.utils.train_utils import load_pretrained_model
 
 guidance_map = {"ddpm": latentDDPMGuidance, "ddim": latentDDIMGuidance, 'csm':ConsistencyGuidance}
-
-
-def load_pretrained_model(model, pretrain_ckpt_path, device):
-    #print('pretrain_ckpt_path',pretrain_ckpt_path)
-    ckpt = torch.load(pretrain_ckpt_path, map_location=device)
-    if "state_dict" in ckpt:
-        state_dict = ckpt["state_dict"]
-    else:
-        state_dict = ckpt
-    missing_keys, unexpected_keys = model.load_state_dict(state_dict, strict=False)
-    # print("Missing keys:", missing_keys)
-    # print("Unexpected keys:", unexpected_keys)
-    #missing_cm_keys = [k for k in model.state_dict().keys() if k.startswith("cm.")]
-    # for key in missing_cm_keys:
-    #     # Map the cm key to an equivalent encoder key (modify as needed)
-    #     corresponding_encoder_key = key.replace("cm.", "denoiser.")
-    #     if corresponding_encoder_key in state_dict:
-    #         state_dict[key] = state_dict[corresponding_encoder_key]
-    #     else:
-    #         raise KeyError(
-    #             f"Cannot find corresponding encoder key for '{key}' in checkpoint!"
-    #         )            
-    #model.load_state_dict(state_dict, strict=True)
-    return model
+import pytorch_lightning as pl
 
 
             
@@ -105,7 +82,7 @@ def run_training(cfg: DictConfig):
             mode="min",
             filename="pretrain_{epoch}",
             save_top_k=-1,               # Save all checkpoints
-            every_n_epochs=100,           # Save every 100 epochs
+            every_n_epochs=50,           # Save every 100 epochs
             save_on_train_epoch_end=True
         ),
         RichProgressBar(),
@@ -129,7 +106,8 @@ def run_training(cfg: DictConfig):
         if pretrain_ckpt_path.exists():
             model=load_pretrained_model(model, pretrain_ckpt_path, device)
             if load_pretrain_epochs == pretrain_epochs:    
-                pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
+                #pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
+                pass
             else:
                 model.pretrain_mode = True
                 pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader

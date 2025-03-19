@@ -5,7 +5,7 @@ import numpy as np
 
 from omegaconf import OmegaConf, DictConfig
 import os
-from src.utils import metric, create_splitter, MaskInput 
+from src.utils import metric, create_splitter, MaskInput ,load_pretrained_model
 from src.utils.data_utils import prepare_dataset_and_transforms
 import matplotlib.pyplot as plt
 import hydra
@@ -15,28 +15,7 @@ from gluonts.dataset.loader import InferenceDataLoader
 from gluonts.torch.batchify import batchify
 from pathlib import Path
 
-def load_pretrained_model(model, pretrain_ckpt_path, device):
-    #print('pretrain_ckpt_path',pretrain_ckpt_path)
-    ckpt = torch.load(pretrain_ckpt_path, map_location=device)
-    if "state_dict" in ckpt:
-        state_dict = ckpt["state_dict"]
-    else:
-        state_dict = ckpt
-    missing_keys, unexpected_keys = model.load_state_dict(state_dict, strict=False)
-    # print("Missing keys:", missing_keys)
-    # print("Unexpected keys:", unexpected_keys)
-    #missing_cm_keys = [k for k in model.state_dict().keys() if k.startswith("cm.")]
-    # for key in missing_cm_keys:
-    #     # Map the cm key to an equivalent encoder key (modify as needed)
-    #     corresponding_encoder_key = key.replace("cm.", "denoiser.")
-    #     if corresponding_encoder_key in state_dict:
-    #         state_dict[key] = state_dict[corresponding_encoder_key]
-    #     else:
-    #         raise KeyError(
-    #             f"Cannot find corresponding encoder key for '{key}' in checkpoint!"
-    #         )            
-    #model.load_state_dict(state_dict, strict=True)
-    return model
+
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name=None)
 def main(cfg: DictConfig):
