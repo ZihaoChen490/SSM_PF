@@ -7,7 +7,7 @@ import torch
 import wandb
 import imageio
 from src import pad_frame_to_multiple
-from src.utilytools import get_lags_for_freq, extract
+from src.utils import get_lags_for_freq, extract
 
 
 

@@ -10,7 +10,7 @@ from gluonts.dataset.split import slice_data_entry
 from gluonts.transform import AdhocTransform, Chain
 
 from src.arch.linear._estimator import LinearEstimator
-from .utilytools import (
+from .utils import (
     GluonTSNumpyDataset,
     ScaleAndAddMeanFeature,
     ScaleAndAddMinMaxFeature,
