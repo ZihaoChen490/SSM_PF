@@ -19,10 +19,10 @@ import hydra
 # Initialize logger
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
-from arch.god_dynamight import god_dynamight
+from .arch.god_dynamight import god_dynamight
 from src import diff_configs, get_gts_dataset
-from sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance # Ensure correct import path
-from sampler.consistency_guidance import ConsistencyGuidance
+from .sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance # Ensure correct import path
+from .sampler.consistency_guidance import ConsistencyGuidance
 guidance_map = {
     "ddpm": latentDDPMGuidance,
     "ddim": latentDDIMGuidance,

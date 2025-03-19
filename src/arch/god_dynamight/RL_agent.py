@@ -5,9 +5,9 @@ import pytorch_lightning as pl
 from copy import deepcopy
 from pathlib import Path
 from typing import List, Optional, Tuple
-from arch.god_dynamight.LatentConditionModel import god_dynamight_cond
-from arch.god_dynamight.LatentRewardModel import LatentRewardModel
-from arch.god_dynamight.LatentConsistentModel import god_dynamight,PREDICTION_INPUT_NAMES
+from src.arch.god_dynamight.LatentConditionModel import god_dynamight_cond
+from src.arch.god_dynamight.LatentRewardModel import LatentRewardModel
+from src.arch.god_dynamight.LatentConsistentModel import god_dynamight,PREDICTION_INPUT_NAMES
 import wandb
 import matplotlib.pyplot as plt
 import numpy as np

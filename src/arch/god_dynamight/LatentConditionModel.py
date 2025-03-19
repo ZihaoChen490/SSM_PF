@@ -21,12 +21,11 @@ import torch
 
 
 from .TimeSeriesTransformer import TimeSeriesTransformer
-from arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder
+from src.arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder
 #from .flowBlock import ConditionalFlow
-from arch.god_dynamight.LatentRewardModel import LatentRewardModel
+from src.arch.god_dynamight.LatentRewardModel import LatentRewardModel
 # Optionally, you might also define a policy (controller) that operates in latent space:
-from arch.StateSpaceModel import BackboneModel, DynamightEncoder
-from arch.god_dynamight.LatentConsistentModel import god_dynamight,PREDICTION_INPUT_NAMES
+from src.arch.god_dynamight.LatentConsistentModel import god_dynamight,PREDICTION_INPUT_NAMES
 
 class LatentPolicy(nn.Module):
     def __init__(self, latent_dim, action_dim, hidden_dim=128):

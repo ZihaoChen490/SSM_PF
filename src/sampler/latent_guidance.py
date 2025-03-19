@@ -3,10 +3,10 @@
 
 import torch
 import torch.nn.functional as F
-from arch.god_dynamight.LatentConsistentModel import god_dynamight
+from src.arch.god_dynamight.LatentConsistentModel import god_dynamight
 from gluonts.torch.util import lagged_sequence_values
-from src.predictor import PyTorchPredictorWGrads
-from utils.train_utils import extract
+from ..predictor import PyTorchPredictorWGrads
+from ..utilytools import extract
 import numpy as np
 
 

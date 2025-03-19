@@ -2,8 +2,8 @@
 
 import torch
 import torch.nn.functional as F
-from sampler.latent_guidance import latentGuidance
-from arch.god_dynamight import god_dynamight
+from .latent_guidance import latentGuidance
+from src.arch.god_dynamight import god_dynamight
 
 def append_dims(x, target_dims):
     """Appends dimensions to the end of a tensor until it has target_dims dimensions."""

@@ -1,7 +1,7 @@
 import math
 import torch
 import torch.nn as nn
-from arch.s4 import S4
+from src.arch.s4 import S4
 
 import torch
 import torch.nn as nn

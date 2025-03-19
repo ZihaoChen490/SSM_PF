@@ -1,5 +1,5 @@
 from torch import nn
-from arch.transformer import Transformer
+from src.arch.transformer import Transformer
 from gluonts.time_feature import time_features_from_frequency_str
 from einops import rearrange
 import torch

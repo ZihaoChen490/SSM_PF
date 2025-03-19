@@ -1,17 +1,10 @@
 import logging
 from omegaconf import DictConfig, OmegaConf
-import torch
-import torch.nn as nn
-from torch.utils.data import DataLoader
-from torch.optim import Adam
+
 import lightning
 import pytorch_lightning as pl
-from tqdm.auto import tqdm
 from pathlib import Path
-
-import yaml
 import hydra
-import torch
 
 from pytorch_lightning.callbacks import ModelCheckpoint,RichProgressBar
 from gluonts.dataset.split import OffsetSplitter
@@ -19,26 +12,45 @@ from gluonts.dataset.loader import TrainDataLoader
 from gluonts.itertools import Cached
 from gluonts.torch.batchify import batchify
 
-from utils import create_splitter
-from utils.data_utils import load_pretrained_model
-from src.callback import EvaluateCallback, EvalDiffusionCallback
-from sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
 
 import wandb
 import random
-from utils.data_utils import prepare_dataset_and_transforms
+from src.test_encoder import evaluate_autoencoder, evaluate_guidance
+from src.utilytools.data_utils import  prepare_dataset_and_transforms
+from src.utilytools import create_splitter
+from src.callback import EvaluateCallback, EvalDiffusionCallback
+from src.sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
+from run import test_pretrain_model, prepare_test_dataloader
+
+
+import torch
+
 
 guidance_map = {"ddpm": latentDDPMGuidance, "ddim": latentDDIMGuidance, 'csm':ConsistencyGuidance}
 
 
-from src.test_encoder import evaluate_autoencoder, evaluate_guidance
-
-from run import test_pretrain_model, prepare_test_dataloader
-
-
-
-
-
+def load_pretrained_model(model, pretrain_ckpt_path, device):
+    #print('pretrain_ckpt_path',pretrain_ckpt_path)
+    ckpt = torch.load(pretrain_ckpt_path, map_location=device)
+    if "state_dict" in ckpt:
+        state_dict = ckpt["state_dict"]
+    else:
+        state_dict = ckpt
+    missing_keys, unexpected_keys = model.load_state_dict(state_dict, strict=False)
+    # print("Missing keys:", missing_keys)
+    # print("Unexpected keys:", unexpected_keys)
+    #missing_cm_keys = [k for k in model.state_dict().keys() if k.startswith("cm.")]
+    # for key in missing_cm_keys:
+    #     # Map the cm key to an equivalent encoder key (modify as needed)
+    #     corresponding_encoder_key = key.replace("cm.", "denoiser.")
+    #     if corresponding_encoder_key in state_dict:
+    #         state_dict[key] = state_dict[corresponding_encoder_key]
+    #     else:
+    #         raise KeyError(
+    #             f"Cannot find corresponding encoder key for '{key}' in checkpoint!"
+    #         )            
+    #model.load_state_dict(state_dict, strict=True)
+    return model
 
 
             
@@ -117,15 +129,14 @@ def run_training(cfg: DictConfig):
         if pretrain_ckpt_path.exists():
             model=load_pretrained_model(model, pretrain_ckpt_path, device)
             if load_pretrain_epochs == pretrain_epochs:    
-                pass      
-                #pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
+                pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
             else:
                 model.pretrain_mode = True
                 pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
                 # Save or use best checkpoint
                 best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
                 model = model.to(device)
-                #utoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
+                #evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
                 # Optionally load best checkpoint to continue from that
                 if best_pretrain_ckpt:
                     model = model.load_from_checkpoint(best_pretrain_ckpt)
