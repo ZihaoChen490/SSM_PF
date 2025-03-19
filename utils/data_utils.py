@@ -86,6 +86,8 @@ def prepare_dataset_and_transforms(cfg):
 
     # 1. 加载数据集（并注入 global_start_idx、item_id 等信息）
     dataset = get_gts_dataset_csv(dataset_name, prediction_length=prediction_length)
+    print('dataset.metadata.freq:',dataset.metadata.freq)
+    print('freq',freq)
     assert dataset.metadata.freq == freq
     # print('dataset.metadata.prediction_length:',dataset.metadata.prediction_length)
     # print('context_length:',dataset.metadata.context_length)

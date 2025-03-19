@@ -160,21 +160,19 @@ class latentGuidance(torch.nn.Module):
             #print('y:', y.shape)
             #z = self.model.encoder(y, t, features)
             z_denoised = self.model.fast_denoise(z, t, features)
-            y_reconstructed = self.model.decoder(z_denoised, features)
             #print('y_reconstructed:', y_reconstructed.shape)
             return F.mse_loss(
-                y_reconstructed,
+                z_denoised,
                 observation,
                 reduction="none",
             )[observation_mask == 1].sum()
         elif self.guidance == "quantile":
             #z = self.model.encoder(y, t, features)
             z_denoised = self.model.fast_denoise(z, t, features)
-            #y_reconstructed = self.model.decoder(z_denoised, features)
             #print('y_reconstructed:', y_reconstructed.shape)
-            y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
+            #y_reconstructed = self.fast_denoise_wrapper(z_denoised, t, features)
             return self.quantile_loss(
-                y_reconstructed,
+                z_denoised,
                 observation,
             )[observation_mask == 1].sum()
         else:
@@ -230,13 +228,10 @@ class latentGuidance(torch.nn.Module):
             stats=stats.to(device) if stats is not None else None,
         )
 
-        observation, scale_params, features = self.model._extract_features(
-            data
-        )
-        #print('observation:', observation.shape)
+        observation, scale_params, features = self.model._extract_features(data)
         observation = observation.to(device)
-        # print('observation 0',observation.shape)
-
+        
+        #print('observation 0',observation.shape)
         batch_size, length, ch = observation.shape
         #print('batch_size is',batch_size)
         prior_mask = past_observed_values[:, : -self.model.context_length]
@@ -262,18 +257,23 @@ class latentGuidance(torch.nn.Module):
             self.num_samples, dim=0
         )
         if features is not None:
+            orig_features = features
             features = features.repeat_interleave(self.num_samples, dim=0)
+        
         #print('observation 1:', observation.shape)
         # base_scale = self.scale / (
         #     context_mask.sum() / torch.ones_like(context_mask).sum()
         # )
         base_scale = self.scale
-
         pred = self.guide(observation, observation_mask, features, base_scale)
-        pred = pred[:, :, 0].reshape(batch_size, self.num_samples, -1)
+        #print('pred 1 after guide:', pred.shape)
+        pred = pred[:, :, :].reshape(batch_size,self.num_samples, length, ch)
+        pred = pred.mean(dim=1)
+        #print('pred 2 after reshape:', pred.shape)
+        pred = self.model.decoder(pred, orig_features)
         pred = pred * scale_params
-
-        return pred[..., length - self.prediction_length :]
+        #print('pred 3 decoder:', pred.shape)
+        return pred[:, -self.prediction_length:,:]
 
     def get_predictor(self, input_transform, batch_size=40, device=None):
         return PyTorchPredictorWGrads(
@@ -339,14 +339,14 @@ class latentDDPMGuidance(latentGuidance):
         batch_size = observation.shape[0]
         #print('observation batch_size:', batch_size)
         seq = torch.randn_like(observation)
-        #print('observation 1:', batch_size)
+        #print('batch_size 1:', batch_size)
+        #print('seq:', seq.shape)
         for i in reversed(range(0, self.model.timesteps)):
-            
             t = torch.full((batch_size,), i, device=device, dtype=torch.long)
+            z_observed, pi, mu, log_var, comp_idx  = self.model.encoder(observation,t, features) 
             #print('t:', t.shape)
             seq = self.model.p_sample(seq, t, i, features)
             #print('seq:', seq.shape)
-            #seq = self.model.decoder(seq, features)
             #print('seq 2:', seq.shape)
             scale = self.scale_func(seq, t, base_scale=base_scale)
             #print('scale 3:', scale.shape)
@@ -354,12 +354,10 @@ class latentDDPMGuidance(latentGuidance):
             seq = seq + scale * self.score_func(
                 seq,
                 t,
-                observation=observation,
+                observation=z_observed,
                 observation_mask=observation_mask,
                 features=features,
             )
-            seq = self.model.decoder(seq, features)
-
         return seq
 
     def guide(self, observation, observation_mask, features, base_scale):

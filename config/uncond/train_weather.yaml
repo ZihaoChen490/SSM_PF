@@ -4,7 +4,7 @@ normalization: mean
 use_features: False
 use_lags: False
 dataset: weather
-freq: 1D
+freq: D
 context_length: 360 # 360 for `D`
 prediction_length: 30 # 30 for `D`
 lr: 1.e-3

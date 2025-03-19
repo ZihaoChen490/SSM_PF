@@ -181,7 +181,7 @@ class EvaluateCallback(Callback):
         transformation,
         test_dataset,
         val_dataset,
-        eval_every=20,
+        eval_every=50,
     ):
         super().__init__()
         self.context_length = context_length
@@ -330,7 +330,7 @@ class EvalDiffusionCallback(Callback):
         transformation,
         test_loader,
         val_dataset,
-        eval_every=20,
+        eval_every=100,
         save_dir=None,
     ):
         super().__init__()
@@ -353,6 +353,14 @@ class EvalDiffusionCallback(Callback):
         }
         self.save_dir = save_dir
 
+        if sampler == "ddpm":
+            self.Guidance = latentDDPMGuidance
+        elif sampler == "ddim":
+            self.Guidance = latentDDIMGuidance
+        elif sampler == "csm":
+            self.Guidance = ConsistencyGuidance
+        else:
+            raise ValueError(f"Unknown sampler type: {sampler}")
 
     def on_train_epoch_end(self, trainer, pl_module):
         if (pl_module.current_epoch + 1) % self.eval_every == 0:
@@ -373,10 +381,17 @@ class EvalDiffusionCallback(Callback):
                 )
             preds = []
             trues = []
+            og = self.Guidance(
+                    self.model,
+                    self.prediction_length,
+                    num_samples=self.num_samples,
+                    **self.sampler_kwargs,
+                )
             ############### test ##################
             pl_module.eval()
+            total_batches = len(self.test_loader)
             with torch.no_grad():
-                for i, batch in enumerate(self.test_loader):
+                for i, batch in enumerate(tqdm(self.test_loader, total=total_batches, desc="Processing batches", leave=False)):
                     past_target = batch["past_target"]
                     batch["future_target"] = torch.zeros(past_target.shape[0], self.prediction_length, device=device)
                     #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
@@ -391,22 +406,27 @@ class EvalDiffusionCallback(Callback):
                     # print('batch["future_target"]', batch["future_target"].shape)
                     #batch["future_time_feat"] = None
                     batch_y, _, features = pl_module._extract_features(batch)
-                    batch_y = batch_y.to(device)
-                    t = torch.randint(0, pl_module.timesteps, (batch_y.shape[0],), device=device).long()
-                    z_start, pi, mu, log_var, comp_idx = pl_module.encoder(batch_y, t=t, features=features)            
-                    noise = torch.randn_like(z_start, device=device)
-                    z_noisy = pl_module.q_sample(z_start=z_start, t=t, noise=noise)
-                    predicted_noise = pl_module.denoiser(z_noisy, t, features)
-                    sqrt_recip_alphas_t = extract(pl_module.sqrt_recip_alphas, t, z_start.shape)
-                    betas_t =  extract(pl_module.betas, t, z_start.shape)
-                    sqrt_one_minus_alphas_cumprod_t = extract(pl_module.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
-                    #raise NotImplementedError()
-                    z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
-                    x_recon = pl_module.decoder(z_denoised, features)
-                    outputs = x_recon[:, -pl_module.prediction_length:, 0:]
+                    #print(features["past_observed_values"].shape)
+                    outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
+                                 feat_static_real= batch["feat_static_real"], 
+                                 past_time_feat = batch["past_time_feat"],
+                                 future_time_feat = batch["future_time_feat"])
+                    # batch_y = batch_y.to(device)
+                    # t = torch.randint(0, pl_module.timesteps, (batch_y.shape[0],), device=device).long()
+                    # z_start, pi, mu, log_var, comp_idx = pl_module.encoder(batch_y, t=t, features=features)            
+                    # noise = torch.randn_like(z_start, device=device)
+                    # z_noisy = pl_module.q_sample(z_start=z_start, t=t, noise=noise)
+                    # predicted_noise = pl_module.denoiser(z_noisy, t, features)
+                    # sqrt_recip_alphas_t = extract(pl_module.sqrt_recip_alphas, t, z_start.shape)
+                    # betas_t =  extract(pl_module.betas, t, z_start.shape)
+                    # sqrt_one_minus_alphas_cumprod_t = extract(pl_module.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
+                    # #raise NotImplementedError()
+                    # z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+                    # x_recon = pl_module.decoder(z_denoised, features)
+                    #outputs = x_recon[:, -pl_module.prediction_length:, 0:]
                     batch_y_slice = batch_y[:, -self.prediction_length:, 0:].to(pl_module.device)
                     outputs = outputs.detach().cpu().numpy()
-                    x_recon = x_recon.detach().cpu().numpy()
+                    #x_recon = x_recon.detach().cpu().numpy()
                     batch_y_slice = batch_y_slice.detach().cpu().numpy()
                     # print('outputs.shape',outputs.shape)
                     # print('batch_y_slice.shape',batch_y_slice.shape)

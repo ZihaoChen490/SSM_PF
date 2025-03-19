@@ -459,7 +459,7 @@ class god_dynamight(pl.LightningModule):
         #elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features)
         self.log("diffusion_loss", elbo_loss)
         # Optionally, every few epochs, produce a meta-visualization.
-        if self.current_epoch % 20 == 0 and idx == 0:
+        if self.current_epoch % 100 == 0 and idx == 0:
             # Create both animations for comparison.
             
             ani_random = animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
@@ -513,7 +513,7 @@ class god_dynamight(pl.LightningModule):
             kl_loss = 0.0
         total_loss = recon_loss + self.adv_weight * adv_loss + 0.8 * kl_loss
 
-        if self.current_epoch % 100  == 1 and batch_idx==0:
+        if self.current_epoch % 20  == 1 and batch_idx==0:
             meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long), features=features)
         safe_check(total_loss, "total_loss")
         self.log("autoencoder_recon_loss", recon_loss)
