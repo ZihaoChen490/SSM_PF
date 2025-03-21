@@ -190,6 +190,7 @@ def run_training(cfg: DictConfig):
     )
 
     print('save_dir',save_dir)
+    model.save_dir = save_dir
     checkpoint_callback = ModelCheckpoint(
         dirpath= str(save_dir),
         save_top_k=-1,               # Save all checkpoints
