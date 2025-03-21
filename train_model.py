@@ -228,7 +228,7 @@ def run_training(cfg: DictConfig):
 
     diffusion_ckpt_path = save_dir / f"diff_epoch_{config_epoch}.ckpt"
     print('diffusion_ckpt_path: ',diffusion_ckpt_path)
-    
+    model.trian()
     if diffusion_ckpt_path.exists():
         logger.info(f"Loading {diffusion_ckpt_path}.")
         model=load_pretrained_model(model, diffusion_ckpt_path, device)

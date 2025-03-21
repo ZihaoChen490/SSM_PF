@@ -627,7 +627,7 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None
     Returns:
         ani (FuncAnimation): The matplotlib animation object.
     """
-    model.eval()
+    #xmodel.eval()
     device = next(model.encoder.parameters()).device
     B, T, _ = x.shape
     num_steps = model.timesteps
