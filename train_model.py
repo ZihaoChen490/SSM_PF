@@ -154,12 +154,12 @@ def run_training(cfg: DictConfig):
             cfg["prediction_length"], num_rolling_evals
         )
         print('Hey, we load the validation set')
-        subset_fraction = 0.08
+        subset_fraction = 1
         num_instances = int(len(dataset.test) * subset_fraction)
         num_val = int(len(val_data) * subset_fraction)
         # If dataset.test is indexable (like a list), you can do:
         sampled_test_dataset = random.sample(list(dataset.test), num_instances)
-        sampled_val_data = random.sample(list(val_data), num_val)
+        #sampled_val_data = random.sample(list(val_data), num_val)
         # Then pass sampled_test_dataset to your EvaluateCallback:
         diff_callbacks = [
             EvalDiffusionCallback(
@@ -171,7 +171,7 @@ def run_training(cfg: DictConfig):
                 model=model,
                 transformation=transformation,
                 test_loader = test_loader,
-                val_dataset=sampled_val_data,
+                val_dataset=sampled_test_dataset,
                 save_dir = str(save_dir),
                 eval_every=100,
             )
