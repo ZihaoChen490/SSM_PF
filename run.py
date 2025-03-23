@@ -15,12 +15,15 @@ from gluonts.dataset.loader import InferenceDataLoader
 from gluonts.torch.batchify import batchify
 from pathlib import Path
 
+from src.sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance
+import copy
+from tqdm import tqdm
 
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name=None)
 def main(cfg: DictConfig):
-    mse, mae = test(cfg)
-
+    #mse, mae = test(cfg)
+    mse, mae = test_diffusion(cfg)
 
 def visual(true, preds=None, name='./pic/test.pdf'):
     """
@@ -103,6 +106,20 @@ def test(config, test=True):
     test_mse, test_mae = test_pretrain_model(config, model, test_loader, device, save_dir, test)
     return test_mse, test_mae
 
+
+def test_diffusion(config, test=True):
+    test_loader, model, device, save_dir=prepare_test_dataloader(config, test)
+
+    load_pretrain_epochs = config.get("load_pretrain_epochs", 1000)
+    if test:
+        pretrain_ckpt_path = save_dir / f"diff_epoch_{str(int(load_pretrain_epochs)-1)}.ckpt"    
+        model=load_pretrained_model(model, pretrain_ckpt_path, device)
+    test_mse, test_mae = test_diffusion_model(config, model, test_loader, device, save_dir, test)
+    return test_mse, test_mae
+
+
+
+
 def test_pretrain_model(config, model, test_loader, device, save_dir, test=True):
     folder_path = os.path.join(save_dir,'./test_results/')
     if not os.path.exists(folder_path):
@@ -175,6 +192,66 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
 
 
 
+# def test_diffusion_model(config, model, test_loader, device, save_dir, test=True):
+#     folder_path = os.path.join(save_dir,'./test_results/')
+#     if not os.path.exists(folder_path):
+#         os.makedirs(folder_path, exist_ok=True)
+#     config_dict = OmegaConf.to_container(config, resolve=True)
+#     preds = []
+#     trues = []
+#     ############### test ##################
+#     model.eval()
+#     with torch.no_grad():
+#         for i, batch in enumerate(test_loader):
+#             past_target = batch["past_target"]
+#             batch["future_target"] = torch.zeros(past_target.shape[0], model.prediction_length, device=device)
+#             #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
+#             batch = to_device(batch, device)
+#             batch_y, _, features = model._extract_features(batch)
+#             batch_y = batch_y.to(device)
+#             t = torch.randint(0, model.timesteps, (batch_y.shape[0],), device=device).long()
+#             z_start, pi, mu, log_var, comp_idx = model.encoder(batch_y, t=t, features=features)            
+#             x_recon = model.decoder(z_start, features)
+#             outputs = x_recon[:, -model.prediction_length:, 0:]
+#             batch_y_slice = batch_y[:, -model.prediction_length:, 0:].to(model.device)
+#             outputs = outputs.detach().cpu().numpy()
+#             x_recon = x_recon.detach().cpu().numpy()
+#             batch_y_slice = batch_y_slice.detach().cpu().numpy()
+#             # print('outputs.shape',outputs.shape)
+#             # print('batch_y_slice.shape',batch_y_slice.shape)
+#             preds.append(outputs)
+#             trues.append(batch_y_slice)
+#             if i % 20 == 0:
+#                 inp = batch_y.detach().cpu().numpy()
+#                 gt = np.concatenate((inp[0, :, -1], batch_y_slice[0, :, -1]), axis=0)
+#                 pd_series = np.concatenate((inp[0, :, -1], outputs[0, :, -1]), axis=0)
+#                 #pd_series = x_recon[0, :, -1]
+#                 visual(gt, pd_series, os.path.join(folder_path, f"{i}.pdf"))
+#     preds = np.concatenate(preds, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
+#     trues = np.concatenate(trues, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
+#     # print('preds.shape',preds.shape)
+#     # print('trues.shape',trues.shape)
+#     # Ensure correct shape
+#     assert preds.shape == trues.shape, f"Shape mismatch! preds: {preds.shape}, trues: {trues.shape}"
+#     true_values = trues[0, :, -1]
+#     predicted_values = preds[0, :, -1]
+#     plot_performance(true_values, predicted_values, save_dir)
+#     preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
+#     trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+#     mae, mse, rmse, mape, mspe = metric(preds, trues)
+#     print(f"Test MSE: {mse}, Test MAE: {mae}")
+#     folder_result = os.path.join(save_dir, './results/')
+#     if not os.path.exists(folder_result):
+#         os.makedirs(folder_result)
+#     with open(f"{save_dir}/results/diffusion_results.txt", "a") as f:
+#         f.write(str(config_dict) + "\n")  # Convert the dictionary to a string
+#         f.write(f"mse: {mse}, mae: {mae}\n\n")
+#     np.save(os.path.join(folder_result, 'metrics.npy'), np.array([mae, mse, rmse, mape, mspe]))
+#     np.save(os.path.join(folder_result, 'pred.npy'), preds)
+#     np.save(os.path.join(folder_result, 'true.npy'), trues)
+#     return mse, mae
+
+
 def test_diffusion_model(config, model, test_loader, device, save_dir, test=True):
     folder_path = os.path.join(save_dir,'./test_results/')
     if not os.path.exists(folder_path):
@@ -182,34 +259,38 @@ def test_diffusion_model(config, model, test_loader, device, save_dir, test=True
     config_dict = OmegaConf.to_container(config, resolve=True)
     preds = []
     trues = []
-    ############### test ##################
-    model.eval()
+    sampler = config["sampler"]
+    if sampler == "ddpm":
+        Guidance = latentDDPMGuidance
+    elif sampler == "ddim":
+        Guidance = latentDDIMGuidance
+    elif sampler == "csm":
+        Guidance = ConsistencyGuidance
+    else:
+        raise ValueError(f"Unknown sampler type: {sampler}")
+    prediction_length = config["prediction_length"]
+    og = Guidance(
+                    model,
+                    prediction_length,
+                    num_samples=config["num_samples"],
+                    **config["sampler_params"],
+                )
+    total_batches = len(test_loader)
     with torch.no_grad():
-        for i, batch in enumerate(test_loader):
+        for i, batch in enumerate(tqdm(test_loader, total=total_batches, desc="Processing batches", leave=False)):
             past_target = batch["past_target"]
-            batch["future_target"] = torch.zeros(past_target.shape[0], model.prediction_length, device=device)
+            batch["future_target"] = torch.zeros(past_target.shape[0], prediction_length, device=device)
             #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
             batch = to_device(batch, device)
-            # for key, value in batch.items():
-            #     print(f"Key: {key}, value: {value.shape}")
-            # raise ValueError
-            # print('batch["future_time_feat"]', batch["future_time_feat"].shape)
-            # print('batch["past_observed_values"]', batch["past_observed_values"].shape)
-            # print('batch["past_time_feat"]', batch["past_time_feat"].shape)
-            # print('batch["past_target"]', batch["past_target"].shape)
-            # print('batch["future_target"]', batch["future_target"].shape)
-             #batch["future_time_feat"] = None
             batch_y, _, features = model._extract_features(batch)
-            batch_y = batch_y.to(device)
-            t = torch.randint(0, model.timesteps, (batch_y.shape[0],), device=device).long()
-            z_start, pi, mu, log_var, comp_idx = model.encoder(batch_y, t=t, features=features)            
-            
-            
-            x_recon = model.decoder(z_start, features)
-            outputs = x_recon[:, -model.prediction_length:, 0:]
-            batch_y_slice = batch_y[:, -model.prediction_length:, 0:].to(model.device)
+            #print(features["past_observed_values"].shape)
+            outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
+                            feat_static_real= batch["feat_static_real"], 
+                            past_time_feat = batch["past_time_feat"],
+                            future_time_feat = batch["future_time_feat"])
+            batch_y_slice = batch_y[:, -prediction_length:, 0:].to(model.device)
             outputs = outputs.detach().cpu().numpy()
-            x_recon = x_recon.detach().cpu().numpy()
+            #x_recon = x_recon.detach().cpu().numpy()
             batch_y_slice = batch_y_slice.detach().cpu().numpy()
             # print('outputs.shape',outputs.shape)
             # print('batch_y_slice.shape',batch_y_slice.shape)
@@ -244,7 +325,6 @@ def test_diffusion_model(config, model, test_loader, device, save_dir, test=True
     np.save(os.path.join(folder_result, 'pred.npy'), preds)
     np.save(os.path.join(folder_result, 'true.npy'), trues)
     return mse, mae
-
 
 def plot_performance(true_values, predicted_values, save_dir):
     # Calculate errors
