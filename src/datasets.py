@@ -32,6 +32,29 @@ from gluonts.dataset.repository._m4 import generate_m4_dataset
 from gluonts.dataset.repository._m5 import generate_m5_dataset
 from gluonts.dataset.repository._tsf_datasets import generate_forecasting_dataset
 from gluonts.dataset.repository._uber_tlc import generate_uber_dataset
+from gluonts.dataset.common import MetaData, TrainDatasets, load_datasets
+
+# SPDX-License-Identifier: Apache-2.0
+import os
+import tarfile
+from pathlib import Path
+from urllib import request
+
+from gluonts.dataset.common import load_datasets
+from gluonts.dataset.repository.datasets import  get_download_path, JsonLinesWriter
+from gluonts.dataset import DatasetWriter
+
+from gluonts.dataset.common import Map, TrainDatasets
+import pandas as pd
+
+default_dataset_path: Path = get_download_path() / "datasets"
+wiki2k_download_link: str = "https://github.com/awslabs/gluonts/raw/b89f203595183340651411a41eeb0ee60570a4d9/datasets/wiki2000_nips.tar.gz"  # noqa: E501
+default_dataset_writer = JsonLinesWriter()
+
+import pandas as pd
+from typing import Optional
+
+
 
 
 def get_download_path() -> Path:
@@ -49,7 +72,7 @@ def get_download_path() -> Path:
     if mxnet_home is not None:
         return Path(mxnet_home)
 
-    return Path.home() / ".mxnet" / "gluon-ts"
+    return Path.home() / "great-explosion-murder-god-dynamight" / "temp"
 
 
 dataset_recipes = {
@@ -212,8 +235,6 @@ dataset_names = list(dataset_recipes.keys())
 
 default_dataset_path = get_download_path() / "datasets"
 
-default_dataset_writer = JsonLinesWriter()
-
 
 def materialize_dataset(
     dataset_name: str,
@@ -334,29 +355,94 @@ def get_dataset(
         train=dataset_path / "train",
         test=dataset_path / "test",
     )
-# SPDX-License-Identifier: Apache-2.0
-import os
-import tarfile
-from pathlib import Path
-from urllib import request
 
-from gluonts.dataset.common import load_datasets
-from gluonts.dataset.repository.datasets import materialize_dataset, get_download_path, JsonLinesWriter
-from gluonts.dataset import DatasetWriter
+def get_ETT_datasets(
+    dataset_name: str,
+    prediction_length: int,
+    csv_path: Path = None,
+    regenerate: bool = False,
+):
+    """
+    Load an ETT dataset (e.g., 'ETTh1', 'ETTh2', 'ETTm1', or 'ETTm2')
+    from a local CSV file and return a GluonTS TrainDatasets object.
 
-from gluonts.dataset.common import Map, TrainDatasets
-import pandas as pd
+    Parameters
+    ----------
+    dataset_name : str
+        The name of the dataset (e.g., 'ETTh1').
+    prediction_length : int
+        The prediction horizon (e.g., 48 for hourly data).
+    csv_path : Path, optional
+        The path to the CSV file. If not provided, it defaults to
+        default_dataset_path / dataset_name / f"{dataset_name}.csv".
+    regenerate : bool, default False
+        If True, forces reprocessing even if the dataset is already materialized.
 
-default_dataset_path: Path = get_download_path() / "datasets"
-wiki2k_download_link: str = "https://github.com/awslabs/gluonts/raw/b89f203595183340651411a41eeb0ee60570a4d9/datasets/wiki2000_nips.tar.gz"  # noqa: E501
-default_dataset_writer = JsonLinesWriter()
+    Returns
+    -------
+    ds : TrainDatasets
+        The loaded GluonTS dataset, containing train and test partitions.
+    """
+    # Set up the dataset directory
+    dataset_dir = default_dataset_path / dataset_name
+    dataset_dir.mkdir(parents=True, exist_ok=True)
 
-import pandas as pd
-from typing import Optional
+    # Determine the CSV file path if not provided.
+    if csv_path is None:
+        csv_path = dataset_dir / f"{dataset_name}.csv"
 
+    if not csv_path.exists():
+        raise FileNotFoundError(f"CSV file not found at {csv_path}")
 
+    # Load CSV data using pandas
+    df = pd.read_csv(csv_path)
+    df["date"] = pd.to_datetime(df["date"])
 
+    # Here we assume the second column contains the target values.
+    # Adjust target_col if your CSV layout differs.
+    target_col = df.columns[1]
+    target = df[target_col].tolist()
 
+    # Get the start timestamp from the first date in the CSV.
+    start = df["date"].iloc[0].strftime("%Y-%m-%d %H:%M:%S")
+
+    # Split the data into training and test parts (e.g., 80/20 split)
+    split_idx = int(len(target) * 0.8)
+    train_target = target[:split_idx]
+    # For the test partition, include prediction_length values from the end of train as context.
+    test_target = target[split_idx - prediction_length:]
+
+    # Create sample dictionaries for train and test partitions.
+    train_sample = {
+        "target": train_target,
+        "start": start,
+        "item_id": f"{dataset_name}_train",
+    }
+    test_sample = {
+        "target": test_target,
+        "start": start,
+        "item_id": f"{dataset_name}_test",
+    }
+
+    # Create the metadata object.
+    # Here we assume hourly frequency ('H') – adjust if needed.
+    meta = MetaData(cardinality=1, freq="H", prediction_length=prediction_length)
+
+    # Create the TrainDatasets object.
+    ds = TrainDatasets(metadata=meta, train=[train_sample], test=[test_sample])
+
+    # Materialize the processed dataset on disk if needed.
+    # We check if the "train" partition exists in the dataset directory.
+    if regenerate or not (dataset_dir / "train").exists():
+        ds.save(path_str=str(dataset_dir), writer=default_dataset_writer, overwrite=True)
+
+    # Reload and return the dataset using the standard GluonTS loader.
+    ds = load_datasets(
+        metadata=dataset_dir,
+        train=dataset_dir / "train",
+        test=dataset_dir / "test",
+    )
+    return ds
 
 
 # New function: get_gts_dataset_csv
@@ -381,6 +467,7 @@ def get_gts_dataset_csv(dataset_name: str, prediction_length: int):
     ds = get_gts_dataset(dataset_name, prediction_length)
     
     # The dataset is stored under default_dataset_path/dataset_name.
+    print('default_dataset_path:',default_dataset_path)
     dataset_path = default_dataset_path / dataset_name
     dataset_path.mkdir(parents=True, exist_ok=True)
 
@@ -452,9 +539,110 @@ def get_gts_dataset(dataset_name, prediction_length):
             metadata=wiki_dataset_path / "metadata",
             train=wiki_dataset_path / "train",
             test=wiki_dataset_path / "test", )
+    elif dataset_name in ["ETTh1", "ETTh2", "ETTm1", "ETTm2"]:
+        ds = get_ETT_datasets(dataset_name, prediction_length=prediction_length, regenerate=True)
     else:
         ds = get_dataset(dataset_name, prediction_length=prediction_length, regenerate=True)
     ds = inject_custom_metadata(ds, key="global_start_idx", value_fn=timestamp_to_index)
+    return ds
+
+
+def get_ETT_datasets(
+    dataset_name: str,
+    prediction_length: int,
+    csv_path: Path = None,
+    regenerate: bool = False,
+) -> TrainDatasets:
+    """
+    Load an ETTh dataset (e.g., 'ETTh1' or 'ETTh2') from a local CSV file and return
+    a GluonTS TrainDatasets object using fixed boundaries.
+
+    For ETTh datasets, the splitting boundaries are defined as:
+      - Train sample: data[0 : 12*30*24] (i.e. first 8640 data points)
+      - Test sample: data[(12*30*24 - prediction_length) : (12*30*24 + 4*30*24)]
+        (i.e. from 8640 - prediction_length to 8640 + 2880 = 11520)
+
+    Parameters
+    ----------
+    dataset_name : str
+        The name of the dataset (e.g., 'ETTh1').
+    prediction_length : int
+        The prediction horizon.
+    csv_path : Path, optional
+        The path to the CSV file. If not provided, it defaults to:
+        default_dataset_path / dataset_name / f"{dataset_name}.csv"
+    regenerate : bool, default False
+        If True, forces reprocessing of the CSV file even if the dataset is already materialized.
+
+    Returns
+    -------
+    ds : TrainDatasets
+        The loaded GluonTS dataset.
+    """
+    dataset_dir = default_dataset_path / dataset_name
+    data_dir = default_dataset_path / "ETT-small"
+    dataset_dir.mkdir(parents=True, exist_ok=True)
+
+    # Use the provided CSV file path or the default one inside the dataset directory.
+    if csv_path is None:
+        csv_path = data_dir / f"{dataset_name}.csv"
+
+    if not csv_path.exists():
+        raise FileNotFoundError(f"CSV file not found at {csv_path}")
+
+    metadata_file = dataset_dir / "metadata.json"
+
+    # If regeneration is requested or the dataset has not been materialized yet, process the CSV.
+    if regenerate or not metadata_file.exists():
+        if dataset_dir.exists():
+            shutil.rmtree(dataset_dir)
+        dataset_dir.mkdir(parents=True, exist_ok=True)
+
+        # Read and parse CSV.
+        df = pd.read_csv(csv_path)
+        df["date"] = pd.to_datetime(df["date"])
+
+        # Assume that the first column is the date and the second column is the target.
+        target_col = df.columns[1]
+        target = df[target_col].tolist()
+
+        # Use the first timestamp as the start of the series.
+        start = df["date"].iloc[0].strftime("%Y-%m-%d %H:%M:%S")
+
+        # Define fixed boundaries for ETTh datasets.
+        T_train = 12 * 30 * 24          # 8640 data points (approx. one year)
+        T_test_end = 12 * 30 * 24 + 4 * 30 * 24  # 8640 + 2880 = 11520 data points
+
+        # Create training and testing targets.
+        train_target = target[:T_train]
+        test_target = target[T_train - prediction_length:T_test_end]
+
+        # Build the GluonTS samples.
+        train_sample = {
+            "target": train_target,
+            "start": start,
+            "item_id": f"{dataset_name}_train",
+        }
+        test_sample = {
+            "target": test_target,
+            "start": start,
+            "item_id": f"{dataset_name}_test",
+        }
+
+        # For ETTh datasets, we assume hourly frequency.
+        freq = "H"
+        meta = MetaData(cardinality=1, freq=freq, prediction_length=prediction_length)
+        ds = TrainDatasets(metadata=meta, train=[train_sample], test=[test_sample])
+
+        # Materialize the dataset (this will create metadata.json, and train/ and test/ partitions).
+        ds.save(path_str=str(dataset_dir), writer=default_dataset_writer, overwrite=True)
+
+    # Load and return the dataset.
+    ds = load_datasets(
+        metadata=dataset_dir,
+        train=dataset_dir / "train",
+        test=dataset_dir / "test",
+    )
     return ds
 
 

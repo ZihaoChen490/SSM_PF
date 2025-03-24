@@ -714,13 +714,8 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None
     time_axis = np.arange(len(recon_sequence[0]))
     z_rand_hist = np.random.randn(1000)
     ref_idx = T // 2
-
     # Create figure with 1x4 subplots.
     fig, axs = plt.subplots(1, 6, figsize=(32, 6))
-
-
-
-
     # Subplot 0: Reconstruction.
     axs[0].plot(time_axis, x_original, color="gray", lw=2, label="Original Input")
     axs[0].axvline(model.context_length, color="red", linestyle="--", lw=2, label="Forecast Region")

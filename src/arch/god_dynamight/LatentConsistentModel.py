@@ -71,6 +71,7 @@ class god_dynamight(pl.LightningModule):
         pretrain_mode=True,
         consistency_mode=False,
         num_components =5,
+        autoregressive = False
     ):
         super().__init__()
         self.pretrain_mode=pretrain_mode
@@ -165,7 +166,26 @@ class god_dynamight(pl.LightningModule):
             num_time_features=num_features,
         )
 
-        self.denoiser = DynamightDenoiser(**backbone_parameters, num_features=num_features,init_skip=init_skip,)
+        if autoregressive:
+            T = self.timesteps
+            # Compute L (state slice length) and overlap.
+            total_length = self.context_length + self.prediction_length
+            L_float = (3 * total_length) / (2 * T + 1)  # state slice length as float
+            L = int(round(L_float))
+            self.denoiser = DynamightDenoiser(
+                    input_dim=backbone_parameters["input_dim"],
+                    hidden_dim = L,
+                    output_dim = backbone_parameters["output_dim"],
+                    step_emb = backbone_parameters["step_emb"],
+                    num_residual_blocks = backbone_parameters["num_residual_blocks"],
+                    residual_block="s4",
+                    dropout=0.0,
+                num_features=num_features,
+                init_skip=init_skip,
+            )
+        else:
+            self.denoiser = DynamightDenoiser(**backbone_parameters, num_features=num_features,init_skip=init_skip,)
+        
         self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=init_skip,    )
         self.ema_rate = []  # [0.9999]
         self.ema_state_dicts = [copy.deepcopy(self.denoiser.state_dict())
@@ -175,6 +195,69 @@ class god_dynamight(pl.LightningModule):
         self.wandb_logger= None
         self.visualization_frames = {}  # Initialize the dictionary for accumulating frames
         self.mode= ''
+
+    def p_losses_forecast(self, z_start, t, features, noise=None, loss_type="l2", reduction="mean"):
+        device = next(self.denoiser.parameters()).device
+        B = z_start.shape[0]
+        #print('z_start', z_start.shape)
+        #print('features', features.shape)
+        # Create mask and future_mask
+        mask = torch.zeros_like(z_start, device=device)
+        future_mask = torch.zeros_like(z_start, device=device)
+        total_length = self.context_length + self.prediction_length
+        T = self.timesteps
+        # Compute L (state slice length) and overlap.
+        L_float = (3 * total_length) / (2 * T + 1)  # state slice length as float
+        L = int(round(L_float))
+        overlap = int(round(L / 3))  # approximately one-third
+        # For each sample in the batch, extract the state slices for diffusion
+        rearranged_z_start = []  # will be a list (length B) of lists (length T) of state slices.
+        rearranged_features = []
+        rearranged_z_future = []
+        rearranged_z_future_features = []
+        for i in range(B):
+            current_t = t[i].item() if isinstance(t, torch.Tensor) else t
+            mask_start = current_t * (L - overlap)
+            mask_end = mask_start + L
+            mask[i, mask_start:mask_end, :] = 1.0
+            future_mask_start = (current_t + 1) * (L - overlap)
+            future_mask_end = future_mask_start + L
+            if future_mask_end > total_length:
+                future_mask_end = total_length
+                future_mask_start = max(0, total_length - L)
+            future_mask[i, future_mask_start:future_mask_end, :] = 1.0
+            rearranged_part = torch.cat([z_start[i, mask_start:, :], z_start[i, :mask_start, :]], dim=0)
+            rearranged_features_part =  torch.cat([features[i, mask_start:, :], features[i, :mask_start, :]], dim=0)
+            rearranged_z_start.append(rearranged_part)
+            rearranged_features.append(rearranged_features_part)
+            rearranged_z_future.append(torch.cat([z_start[i, future_mask_start:, :], z_start[i, :future_mask_start, :]], dim=0))
+            rearranged_z_future_features.append(torch.cat([features[i, future_mask_start:, :], features[i, :future_mask_start, :]], dim=0))
+        rearranged_z_start = torch.stack(rearranged_z_start, dim=0)
+        rearranged_features = torch.stack(rearranged_features, dim=0)
+        rearranged_z_future = torch.stack(rearranged_z_future, dim=0)
+        rearranged_z_future_features = torch.stack(rearranged_z_future_features, dim=0)
+        if noise is None:
+            noise = torch.randn_like(rearranged_z_start, device=device)
+        z_noisy = self.q_sample(z_start=rearranged_z_start, t=t, noise=noise)
+        #print('z_noisy', z_noisy.shape)
+        #print('rearranged_features', rearranged_features.shape)
+        #print('t', t.shape)
+        predicted_noise = self.denoiser(z_noisy, t, rearranged_features)
+        predicted_future_state = rearranged_z_start + predicted_noise  # Predict the future state directly
+        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, rearranged_z_start.shape)
+        betas_t = extract(self.betas, t, rearranged_z_start.shape)
+        sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, rearranged_z_start.shape)
+        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+        # Compute loss based on the mask
+        if loss_type == "l1":
+            loss = F.l1_loss(predicted_future_state, z_denoised, reduction=reduction)
+        elif loss_type == "l2":
+            loss = F.mse_loss(predicted_future_state, z_denoised, reduction=reduction)
+        elif loss_type == "huber":
+            loss = F.smooth_l1_loss(noise * mask, predicted_noise * future_mask, reduction=reduction)
+        else:
+            raise NotImplementedError()
+        return loss, z_denoised, z_noisy
 
 
     def configure_optimizers(self):
@@ -238,57 +321,6 @@ class god_dynamight(pl.LightningModule):
             raise NotImplementedError()
 
         return loss, z_denoised, z_noisy
-
-    def p_losses_forecast(self, z_start, t, features, noise=None, loss_type="l2", reduction="mean"):
-        device = next(self.denoiser.parameters()).device
-        B = z_start.shape[0]
-        
-        # Create mask and future_mask
-        mask = torch.zeros_like(z_start, device=device)
-        future_mask = torch.zeros_like(z_start, device=device)
-        rearranged_z_start = []
-        for i in range(B):
-            current_t = t[i].item() if isinstance(t, torch.Tensor) else t
-            mask_end = self.context_length + int((current_t / self.timesteps) * self.prediction_length)
-            mask_start = current_t
-            mask[i, mask_start:mask_end, :] = 1.0
-            future_mask[i, mask_start + 1:mask_end + 1, :] = 1.0
-            rearranged_part = torch.cat([z_start[i, mask_start:, :], z_start[i, :mask_start, :]], dim=0)
-            rearranged_z_start.append(rearranged_part)
-
-        if noise is None:
-            noise = torch.randn_like(z_start, device=device)
-        
-        # Stack the rearranged z_start back into a tensor
-        rearranged_z_start = torch.stack(rearranged_z_start, dim=0)
-
-        # Now use this rearranged z_start for q_sample and further processing
-        z_noisy = self.q_sample(z_start=rearranged_z_start, t=t, noise=noise)
-        predicted_noise = self.denoiser(z_noisy, t, features)
-        predicted_future_state = z_start + predicted_noise  # Predict the future state directly
-
-        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z_start.shape)
-        betas_t = extract(self.betas, t, z_start.shape)
-        sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
-
-        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
-        
-        # Compute loss based on the mask
-        if loss_type == "l1":
-            loss = F.l1_loss(noise[mask], predicted_noise[future_mask], reduction=reduction)
-        elif loss_type == "l2":
-            #loss = F.mse_loss(noise[mask.bool()], predicted_noise[future_mask.bool()], reduction=reduction)
-            loss = F.mse_loss(predicted_future_state[future_mask.bool()], z_start[future_mask.bool()], reduction=reduction)
-        elif loss_type == "huber":
-            loss = F.smooth_l1_loss(noise * mask, predicted_noise * future_mask, reduction=reduction)
-        else:
-            raise NotImplementedError()
-
-        return loss, z_denoised, z_noisy
-
-
-
-
 
         
 
@@ -454,8 +486,8 @@ class god_dynamight(pl.LightningModule):
             z_start, mu, log_var = self.encoder(x, t=t, features=features)
         else:
             z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)      
-        elbo_loss, zt, noise = self.p_losses(z_start, t, features  ,loss_type="l2")
-        #elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features)
+        #elbo_loss, zt, noise = self.p_losses(z_start, t, features  ,loss_type="l2")
+        elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features)
         self.log("diffusion_loss", elbo_loss)
         # Optionally, every few epochs, produce a meta-visualization.
         if self.current_epoch % 100 == 0 and idx == 0:
