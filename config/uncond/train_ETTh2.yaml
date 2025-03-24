@@ -1,0 +1,94 @@
+model: unconditional
+diffusion_config: diffusion_small_config
+normalization: mean
+use_features: False
+use_lags: False
+dataset: ETTh1
+freq: H
+context_length: 336 # 360 for `D`
+prediction_length: 24 # 30 for `D`
+lr: 1.e-3
+init_skip: False
+gradient_clip_val: 0.5
+max_epochs: 1000
+num_batches_per_epoch: 128
+batch_size: 16
+# Used only in callback,
+# the final evaluation uses 100 samples
+num_samples: 50
+pretrain_epochs: 100
+sampler: ddpm
+sampler_params:
+  guidance: quantile
+  scale: 2
+use_validation_set: True
+eval_every: 50
+device: cuda:0
+setup: forecasting
+do_pretrain: true
+missing_data_configs: None
+encoder:
+    context_length: 360            # Length of the past context
+    prediction_length: 30          # Length of the prediction horizon
+    latent_dim: 64                 # Latent embedding dimension
+    depth: 6                       # Depth of the Transformer (number of layers)
+    heads: 4                       # Number of attention heads
+    mlp_dim: 320                   # Hidden dimension of the MLP
+    dropout: 0.0                   # Dropout rate
+    emb_dropout: 0.0               # Embedding dropout rate
+    freq: H
+
+
+denoiser:
+    context_length: 360
+    depth: 6
+    heads: 4
+    mlp_dim: 320
+    dim_head: 64
+    dropout: 0.2
+    emb_dropout: 0.2
+    steps: 50
+
+decoder:
+    sequence_len: 512  # The same as the encoder's sequence_len
+    patch_size: 16    # The same as the encoder's patch_size
+    dim: 320          # The same dimensionality used in the encoder
+    depth: 6          # The same number of layers as in the encoder
+    heads: 4          # The same number of attention heads as in the encoder
+    mlp_dim: 320      # The same MLP dimension used in the encoder
+    latent_dim: 320
+    dim_head: 64      # The same dimension per head as in the encoder
+    dropout: 0.0      # The same dropout rate as in the encoder
+    emb_dropout: 0.0  # The same embedding dropout rate as in the encoder
+
+noise_scheduler:
+  beta_start: 0.08
+  beta_end: 0.002
+  beta_schedule: "quadratic"
+
+
+fast_dev_run: false
+timesteps: 20
+seed: 42
+base_lr:   1.5625e-5
+weight_decay: 1e-4
+num_workers: 4
+noise_ratio: 0.1
+
+
+num_sanity_val_steps: 0
+log_dir: "diffbyol"
+
+wandb:
+  enable: true
+  name: "chen_experiment_3"
+  project: "diffbyol"
+  entity: "956646192"
+
+ckpt_path: null
+lr_decay_epochs: 30
+lr_decay_rate: 0.1
+
+max_train_length: 3000
+load_pretrain_epochs: 100
+num_components: 5
