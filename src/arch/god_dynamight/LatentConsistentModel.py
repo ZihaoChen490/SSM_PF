@@ -70,8 +70,7 @@ class god_dynamight(pl.LightningModule):
         init_skip=True,
         pretrain_mode=True,
         consistency_mode=False,
-        num_components =5,
-        autoregressive = False
+        num_components =5
     ):
         super().__init__()
         self.pretrain_mode=pretrain_mode
@@ -166,26 +165,8 @@ class god_dynamight(pl.LightningModule):
             num_time_features=num_features,
         )
 
-        if autoregressive:
-            T = self.timesteps
-            # Compute L (state slice length) and overlap.
-            total_length = self.context_length + self.prediction_length
-            L_float = (3 * total_length) / (2 * T + 1)  # state slice length as float
-            L = int(round(L_float))
-            self.denoiser = DynamightDenoiser(
-                    input_dim=backbone_parameters["input_dim"],
-                    hidden_dim = L,
-                    output_dim = backbone_parameters["output_dim"],
-                    step_emb = backbone_parameters["step_emb"],
-                    num_residual_blocks = backbone_parameters["num_residual_blocks"],
-                    residual_block="s4",
-                    dropout=0.0,
-                num_features=num_features,
-                init_skip=init_skip,
-            )
-        else:
-            self.denoiser = DynamightDenoiser(**backbone_parameters, num_features=num_features,init_skip=init_skip,)
-        
+
+        self.denoiser = DynamightDenoiser(**backbone_parameters, num_features=num_features,init_skip=init_skip,)        
         self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=init_skip,    )
         self.ema_rate = []  # [0.9999]
         self.ema_state_dicts = [copy.deepcopy(self.denoiser.state_dict())
