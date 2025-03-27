@@ -6,6 +6,6 @@ from .train_utils import (
     ScaleAndAddMeanFeature, ScaleAndAddMinMaxFeature, GluonTSNumpyDataset,linear_beta_schedule,load_pretrained_model
     )
 
-from .plot_utils import (meta_pretrain, animate_diffusion_evolution)
+from .plot_utils import (meta_pretrain, animate_diffusion_evolution, Figure_3_plot_diffusion, Figure_2_plot_pretrain)
 
 from .metrics import metric

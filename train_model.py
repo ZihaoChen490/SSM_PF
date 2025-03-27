@@ -17,7 +17,7 @@ import random
 from src.test_encoder import evaluate_autoencoder, evaluate_guidance
 from src.utils.data_utils import  prepare_dataset_and_transforms
 from src.utils import create_splitter
-from src.callback import EvaluateCallback, EvalDiffusionCallback
+from src.callback import EvaluateCallback, EvalDiffusionCallback, EvalAutoregressiveDiffusionCallback
 from src.sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
 from run import test_pretrain_model, prepare_test_dataloader
 
@@ -119,12 +119,9 @@ def run_training(cfg: DictConfig):
                 if best_pretrain_ckpt:
                     model = model.load_from_checkpoint(best_pretrain_ckpt)
         else:
-            # Enable pretrain mode
             print("Pretraining model stage")
             model.pretrain_mode = True
-            # Pretrain trainer
             pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
-            # Save or use best checkpoint
             best_pretrain_ckpt = pretrain_callbacks[0].best_model_path
             model = model.to(device)
             #pretrain_metrics = evaluate_autoencoder(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"])
@@ -162,7 +159,7 @@ def run_training(cfg: DictConfig):
         #sampled_val_data = random.sample(list(val_data), num_val)
         # Then pass sampled_test_dataset to your EvaluateCallback:
         diff_callbacks = [
-            EvalDiffusionCallback(
+            EvalAutoregressiveDiffusionCallback(
                 context_length=cfg["context_length"],
                 prediction_length=cfg["prediction_length"],
                 sampler=cfg["sampler"],

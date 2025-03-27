@@ -4,7 +4,7 @@ from torch.nn import functional as F
 import copy
 import torch
 from gluonts.torch.util import lagged_sequence_values
-from src.utils import get_lags_for_freq, extract, meta_pretrain, animate_diffusion_evolution
+from src.utils import get_lags_for_freq, extract, meta_pretrain, animate_diffusion_evolution,Figure_3_plot_diffusion, Figure_2_plot_pretrain
 import numpy as np
 
 from typing import Optional
@@ -180,9 +180,6 @@ class god_dynamight(pl.LightningModule):
     def p_losses_forecast(self, z_start, t, features, noise=None, loss_type="l2", reduction="mean"):
         device = next(self.denoiser.parameters()).device
         B = z_start.shape[0]
-        #print('z_start', z_start.shape)
-        #print('features', features.shape)
-        # Create mask and future_mask
         mask = torch.zeros_like(z_start, device=device)
         future_mask = torch.zeros_like(z_start, device=device)
         total_length = self.context_length + self.prediction_length
@@ -471,10 +468,10 @@ class god_dynamight(pl.LightningModule):
         elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features)
         self.log("diffusion_loss", elbo_loss)
         # Optionally, every few epochs, produce a meta-visualization.
-        if self.current_epoch % 100 == 0 and idx == 0:
-            # Create both animations for comparison.
-            
-            ani_random = animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
+        if self.current_epoch % 2 == 0 and idx == 0:
+            # Call the refactored visualization function.
+            Figure_3_plot_diffusion(self, x, z_start, features, device, vis_dir=self.save_dir,final_step=self.timesteps - 1, step_interval=5)
+            #ani_random = animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
             #ani_chosen = self.animate_noise_interpolation(x, t, features=features, sample_idx=0, num_steps=6, baseline_mode="chosen")
         return {"loss": elbo_loss, "elbo_loss": elbo_loss}
     
@@ -525,8 +522,10 @@ class god_dynamight(pl.LightningModule):
             kl_loss = 0.0
         total_loss = recon_loss + self.adv_weight * adv_loss + 0.8 * kl_loss
 
-        if self.current_epoch % 20  == 1 and batch_idx==0:
-            meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long), features=features)
+        if self.current_epoch % 2  == 1 and batch_idx==0:
+            t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long)
+            meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
+            Figure_2_plot_pretrain(self, x, x_recon, batch, batch_idx, t, features=features)
         safe_check(total_loss, "total_loss")
         self.log("autoencoder_recon_loss", recon_loss)
         self.log("autoencoder_adv_loss", adv_loss)
