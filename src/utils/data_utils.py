@@ -76,21 +76,12 @@ def prepare_dataset_and_transforms(cfg):
     print('dataset.metadata.freq:',dataset.metadata.freq)
     print('freq',freq)
     assert dataset.metadata.freq == freq
-    # print('dataset.metadata.prediction_length:',dataset.metadata.prediction_length)
-    # print('context_length:',dataset.metadata.context_length)
-    # print('prediction_length:',prediction_length)
     assert dataset.metadata.prediction_length == prediction_length
-
-
     # 3. 构建完整序列字典（假设完整序列存储在 "target" 字段中）
     full_series_dict = {}
     for sample in list(dataset.train):
         item_id = sample["item_id"]
         full_series_dict[item_id] = np.asarray(sample["target"]).squeeze()
-
-    # 4. 创建模型并将 full_series_dict 附加到模型上
-    
-
     model = create_dynamight_model(cfg)
     model.full_series_dict = full_series_dict
 
