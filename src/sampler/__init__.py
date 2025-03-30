@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 from .observation_guidance import DDIMGuidance, DDPMGuidance
-from .latent_guidance import  latentDDPMGuidance, latentDDIMGuidance, EvalNoGuidance
+from .latent_guidance import  latentDDPMGuidance, latentDDIMGuidance, EvalNoGuidance,latentDDPMAutoReGuidance
 from .consistency_guidance import ConsistencyGuidance
 from .refiner import MostLikelyRefiner, MCMCRefiner
 
@@ -14,4 +14,5 @@ __all__ = [
     "ConsistencyGuidance"
     "MostLikelyRefiner",
     "MCMCRefiner",
+    "latentDDPMAutoReGuidance"
 ]

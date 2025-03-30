@@ -874,16 +874,87 @@ def animate_full_latent_evolution_v2(x_original, x_recon, chosen_mu, mu, pi, log
     plt.close(fig)
     return ani
 
+def autoregressive_stitching_reconstruction(model, x, z_start, features, device):
+    """
+    Reconstruct the full latent by autoregressively stitching together denoised segments.
+    For each diffusion step, the useful (future) region of the denoised latent is computed,
+    and its values overwrite the corresponding indices in a final latent tensor.
+    This implements the “last denoised segment” strategy (no averaging in the overlap).
 
+    Args:
+        model: The diffusion model containing encoder, denoiser, decoder, and diffusion parameters.
+        x: Input batch (e.g. time series), shape (B, total_length, input_dim).
+        z_start: The initial latent computed by the encoder, shape (B, total_length, latent_dim).
+        features: Additional features for conditioning.
+        device: Torch device.
+
+    Returns:
+        reconstruction: The final decoded reconstruction (after stitching) from the latent.
+        final_latent: The stitched latent representation (B, total_length, latent_dim).
+    """
+    # Total time series length (context + prediction) and number of diffusion steps.
+    T = model.timesteps
+    total_length = model.context_length + model.prediction_length
+    
+    # Compute the state slice length (L) and overlap (roughly one-third of L).
+    L_float = (3 * total_length) / (2 * T + 1)
+    L = int(round(L_float))
+    overlap = int(round(L / 3))
+    
+    # Create a container for the final latent (initialized to zeros).
+    final_latent = torch.zeros(z_start.shape[0], total_length, z_start.shape[2], device=device)
+    
+    # Loop over each diffusion step.
+    for cur_t in range(T):
+        # Define the current slice indices.
+        mask_start = cur_t * (L - overlap)
+        mask_end = mask_start + L
+        
+        # Create a mask for the current slice.
+        current_mask = torch.zeros_like(z_start, device=device)
+        current_mask[:, mask_start:mask_end, :] = 1.0
+
+        # Define the region for the "future" (useful) latent output.
+        future_mask_start = (cur_t + 1) * (L - overlap)
+        future_mask_end = future_mask_start + L
+        if future_mask_end > total_length:
+            future_mask_end = total_length
+            future_mask_start = max(0, total_length - L)
+        current_future_mask = torch.zeros_like(z_start, device=device)
+        current_future_mask[:, future_mask_start:future_mask_end, :] = 1.0
+
+        # Prepare the masked latent input.
+        z_start_masked = z_start * current_mask
+        t_cur = torch.full((x.shape[0],), cur_t, device=device, dtype=torch.long)
+        
+        # Forward diffusion step: get the noisy latent.
+        z_noisy = model.q_sample(z_start=z_start_masked, t=t_cur)
+        
+        # Denoise using the denoiser network.
+        predicted_noise = model.denoiser(z_noisy * current_mask, t=t_cur, features=features)
+        sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
+        betas_t = extract(model.betas, t_cur, z_start.shape)
+        sqrt_one_minus_alphas_cumprod_t = extract(model.sqrt_one_minus_alphas_cumprod, t_cur, z_start.shape)
+        
+        # Compute the denoised latent for this step.
+        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+        z_denoised = z_denoised * current_future_mask  # Keep only the useful region.
+        
+        # Stitch: overwrite the final latent in the region corresponding to the current step.
+        final_latent[:, future_mask_start:future_mask_end, :] = z_denoised[:, future_mask_start:future_mask_end, :]
+    
+    # Once the final latent is fully constructed, decode it to obtain the reconstruction.
+    reconstruction = model.decoder(final_latent, features)
+    return reconstruction, final_latent
 
 def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_step, step_interval=5):
     """
     Generate a composite static figure showing diffusion evolution snapshots,
-    but with rows representing the different plot types and columns representing
+    with rows representing different plot types and columns representing 
     diffusion steps (snapshots). The five plot types are:
-      1. Original vs. Reconstruction
+      1. Original vs. Reconstruction (with a vertical line marking the context window)
       2. Noisy vs. Denoised Latent
-      3. Noise Distribution Histogram
+      3. Noise Distribution Histogram with Gaussian overlay
       4. Frequency Spectrum: Original vs. Reconstruction
       5. Frequency Spectrum: Noisy vs. Denoised Latent
 
@@ -892,9 +963,14 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
     import os
     import numpy as np
     import matplotlib.pyplot as plt
+    from scipy.stats import norm
     import wandb
 
     sample_idx = 0  # select a sample index to visualize
+
+    # Use a distinct color palette.
+    palette = plt.get_cmap("tab10").colors  # for signals and lines
+    alt_palette = plt.get_cmap("Set2").colors  # for overlays, if needed
 
     # Extract the original signal (first channel) from x.
     original_signal = x[sample_idx, :, 0].detach().cpu().numpy()
@@ -919,7 +995,8 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
         mask_start = cur_t * (L - overlap)
         mask_end = mask_start + L
         current_mask[:, mask_start:mask_end, :] = 1.0
-        # Setup future mask based on context length and current step.
+        
+        # Setup future mask based on current step.
         future_mask_start = (cur_t + 1) * (L - overlap)
         future_mask_end = future_mask_start + L
         if future_mask_end > total_length:
@@ -960,9 +1037,15 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
     n_cols = len(snapshots)
     fig, axes = plt.subplots(n_rows, n_cols, figsize=(3 * n_cols, 3 * n_rows))
     
-    # If only one column, ensure axes is 2D.
+    # Ensure axes is 2D.
     if n_cols == 1:
         axes = axes.reshape(n_rows, 1)
+    
+    # Generate the final reconstruction using autoregressive stitching.
+    reconstruction, final_latent = autoregressive_stitching_reconstruction(model, x, z_start, features, device)
+    # Convert reconstruction to a numpy array for plotting.
+    # Assume reconstruction is shape (B, total_length, output_dim) and we use channel 0.
+    recon_np = reconstruction[sample_idx, :, 0].detach().cpu().numpy()
     
     # Loop over each snapshot (each column).
     for col, t in enumerate(snapshots):
@@ -974,56 +1057,69 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
         
         # Row 0: Original vs. Reconstructed Signal.
         ax = axes[0, col]
-        ax.plot(orig, label='Original', linewidth=1.5)
-        ax.plot(recon, label='Recon', linewidth=1.5, linestyle='--')
-        ax.set_title(f"t={t}\nOrig vs Recon")
+        ax.plot(orig, color=palette[0], label='Original', linewidth=1.8)
+        ax.plot(recon_np, color=palette[1], label='Recon', linewidth=1.8, linestyle='--')
+        # Add vertical line at the context window boundary.
+        ctx_boundary = model.context_length
+        ax.axvline(x=ctx_boundary, color='gray', linestyle='--', lw=1.5, 
+                   label='Context-Forecast Boundary' if col == 0 else None)
+        ax.set_title(f"t={t}\nOrig vs. Recon", fontsize=10)
         if col == 0:
-            ax.set_ylabel("Signal")
+            ax.set_ylabel("Signal", fontsize=10)
         ax.legend(fontsize='x-small')
-        ax.set_xlabel("Time")
+        ax.set_xlabel("Time", fontsize=8)
         
         # Row 1: Noisy vs. Denoised Latent.
         ax = axes[1, col]
-        ax.plot(latent_noisy, label='Noisy', linewidth=1.0)
-        ax.plot(latent_denoised, label='Denoised', linewidth=1.0, linestyle='--')
-        ax.set_title(f"t={t}\nLatents")
+        ax.plot(latent_noisy, color=palette[2], label='Noisy', linewidth=1.5)
+        ax.plot(latent_denoised, color=palette[3], label='Denoised', linewidth=1.5, linestyle='--')
+        ax.set_title(f"t={t}\nLatents", fontsize=10)
         if col == 0:
-            ax.set_ylabel("Latent")
+            ax.set_ylabel("Latent", fontsize=10)
         ax.legend(fontsize='x-small')
-        ax.set_xlabel("Time")
+        ax.set_xlabel("Time", fontsize=8)
         
-        # Row 2: Noise Distribution Histogram.
+        # Row 2: Noise Distribution Histogram with Gaussian overlay.
         ax = axes[2, col]
-        noise = latent_noisy - latent_denoised  # residual noise
-        ax.hist(noise, bins=30, color='gray', edgecolor='black')
-        ax.set_title(f"t={t}\nNoise Hist.")
+        noise_vals = latent_noisy - latent_denoised  # residual noise
+        n_vals, bins, patches = ax.hist(noise_vals, bins=30, density=True,
+                                    color=alt_palette[2], alpha=0.6, edgecolor='black', label='Noise Hist.')
+        # Fit a Gaussian and plot PDF.
+        mu_noise = np.mean(noise_vals)
+        std_noise = np.std(noise_vals)
+        xmin, xmax = bins[0], bins[-1]
+        x_gauss = np.linspace(xmin, xmax, 100)
+        p_gauss = norm.pdf(x_gauss, mu_noise, std_noise)
+        ax.plot(x_gauss, p_gauss, 'r-', lw=1.5, label='Gaussian Fit')
+        ax.set_title(f"t={t}\nNoise Dist.", fontsize=10)
         if col == 0:
-            ax.set_ylabel("Frequency")
-        ax.set_xlabel("Noise")
+            ax.set_ylabel("Density", fontsize=10)
+        ax.legend(fontsize='x-small')
+        ax.set_xlabel("Noise", fontsize=8)
         
         # Row 3: Frequency Spectrum of Original vs. Reconstruction.
         ax = axes[3, col]
         orig_freq = np.abs(np.fft.rfft(orig))
         recon_freq = np.abs(np.fft.rfft(recon))
-        ax.plot(orig_freq, label='Orig', linewidth=1.0)
-        ax.plot(recon_freq, label='Recon', linewidth=1.0, linestyle='--')
-        ax.set_title(f"t={t}\nFreq: Orig vs Recon")
+        ax.plot(orig_freq, color=palette[4], label='Orig Freq', linewidth=1.5)
+        ax.plot(recon_freq, color=palette[5], label='Recon Freq', linewidth=1.5, linestyle='--')
+        ax.set_title(f"t={t}\nFreq: Orig vs. Recon", fontsize=10)
         if col == 0:
-            ax.set_ylabel("Magnitude")
+            ax.set_ylabel("Magnitude", fontsize=10)
         ax.legend(fontsize='x-small')
-        ax.set_xlabel("Freq Bin")
+        ax.set_xlabel("Freq Bin", fontsize=8)
         
         # Row 4: Frequency Spectrum of Noisy vs. Denoised Latent.
         ax = axes[4, col]
         noisy_freq = np.abs(np.fft.rfft(latent_noisy))
         denoised_freq = np.abs(np.fft.rfft(latent_denoised))
-        ax.plot(noisy_freq, label='Noisy', linewidth=1.0)
-        ax.plot(denoised_freq, label='Denoised', linewidth=1.0, linestyle='--')
-        ax.set_title(f"t={t}\nFreq: Noisy vs Denoised")
+        ax.plot(noisy_freq, color=palette[6], label='Noisy Freq', linewidth=1.5)
+        ax.plot(denoised_freq, color=palette[7], label='Denoised Freq', linewidth=1.5, linestyle='--')
+        ax.set_title(f"t={t}\nFreq: Noisy vs Denoised", fontsize=10)
         if col == 0:
-            ax.set_ylabel("Magnitude")
+            ax.set_ylabel("Magnitude", fontsize=10)
         ax.legend(fontsize='x-small')
-        ax.set_xlabel("Freq Bin")
+        ax.set_xlabel("Freq Bin", fontsize=8)
     
     # Adjust layout and add a super title.
     plt.tight_layout()
@@ -1031,7 +1127,7 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
     fig.subplots_adjust(top=0.92)
     
     # Save the figure to disk.
-    vis_dir = Path(vis_dir) / "visualizations" 
+    vis_dir = os.path.join(str(vis_dir), "visualizations")
     os.makedirs(vis_dir, exist_ok=True)
     
     out_path = os.path.join(vis_dir, f"Figure_3_diffusion_epoch_{model.current_epoch}_sample_{sample_idx}.png")
@@ -1040,6 +1136,173 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
     
     # Log the saved image to Weights & Biases.
     wandb.log({"diffusion_snapshots": wandb.Image(out_path)})
+
+
+
+# def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_step, step_interval=5):
+#     """
+#     Generate a composite static figure showing diffusion evolution snapshots,
+#     but with rows representing the different plot types and columns representing
+#     diffusion steps (snapshots). The five plot types are:
+#       1. Original vs. Reconstruction
+#       2. Noisy vs. Denoised Latent
+#       3. Noise Distribution Histogram
+#       4. Frequency Spectrum: Original vs. Reconstruction
+#       5. Frequency Spectrum: Noisy vs. Denoised Latent
+
+#     The figure is saved to disk as a PNG and logged to Weights & Biases.
+#     """
+#     import os
+#     import numpy as np
+#     import matplotlib.pyplot as plt
+#     import wandb
+
+#     sample_idx = 0  # select a sample index to visualize
+
+#     # Extract the original signal (first channel) from x.
+#     original_signal = x[sample_idx, :, 0].detach().cpu().numpy()
+
+#     # Prepare dictionaries for outputs.
+#     reconstructed_signals = {}
+#     noisy_latents = {}
+#     denoised_latents = {}
+
+#     T = model.timesteps
+#     total_length = model.context_length + model.prediction_length
+
+#     # Compute L (state slice length) and overlap.
+#     L_float = (3 * total_length) / (2 * T + 1)  # state slice length as float
+#     L = int(round(L_float))
+#     overlap = int(round(L / 3))  # approximately one-third overlap
+
+#     # Loop over all diffusion steps to simulate evolution.
+#     for cur_t in range(model.timesteps):
+#         current_mask = torch.zeros_like(z_start, device=device)
+#         current_future_mask = torch.zeros_like(z_start, device=device)
+#         mask_start = cur_t * (L - overlap)
+#         mask_end = mask_start + L
+#         current_mask[:, mask_start:mask_end, :] = 1.0
+#         # Setup future mask based on context length and current step.
+#         future_mask_start = (cur_t + 1) * (L - overlap)
+#         future_mask_end = future_mask_start + L
+#         if future_mask_end > total_length:
+#             future_mask_end = total_length
+#             future_mask_start = max(0, total_length - L)
+#         current_future_mask[:, future_mask_start:future_mask_end, :] = 1.0
+
+#         z_start_masked = z_start * current_mask
+#         t_cur = torch.full((x.shape[0],), cur_t, device=device, dtype=torch.long)
+#         z_noisy = model.q_sample(z_start=z_start_masked, t=t_cur)
+
+#         predicted_noise = model.denoiser(z_noisy * current_mask, t=t_cur, features=features)
+#         sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
+#         betas_t = extract(model.betas, t_cur, z_start.shape)
+#         sqrt_one_minus_alphas_cumprod_t = extract(model.sqrt_one_minus_alphas_cumprod, t_cur, z_start.shape)
+#         z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+#         z_denoised = z_denoised * current_future_mask
+
+#         # Decode the denoised latent.
+#         z_dec = z_denoised[sample_idx].detach()
+#         if z_dec.dim() == 1:
+#             z_dec = z_dec.unsqueeze(-1)
+#         z_dec = z_dec.unsqueeze(0)
+#         x_recon_current = model.decoder(z_dec, features[sample_idx].unsqueeze(0))
+        
+#         # Save outputs for current diffusion step.
+#         reconstructed_signals[cur_t] = x_recon_current[0, :, 0].detach().cpu().numpy()
+#         noisy_latents[cur_t] = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
+#         denoised_latents[cur_t] = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
+
+#     # Determine snapshot steps (every step_interval, plus the final step).
+#     snapshots = list(range(0, final_step + 1, step_interval))
+#     if snapshots[-1] != final_step:
+#         snapshots.append(final_step)
+    
+#     # Transposed grid: rows = plot types (5), columns = snapshots.
+#     n_rows = 5
+#     n_cols = len(snapshots)
+#     fig, axes = plt.subplots(n_rows, n_cols, figsize=(3 * n_cols, 3 * n_rows))
+    
+#     # If only one column, ensure axes is 2D.
+#     if n_cols == 1:
+#         axes = axes.reshape(n_rows, 1)
+    
+#     # Loop over each snapshot (each column).
+#     for col, t in enumerate(snapshots):
+#         # Retrieve data for this diffusion step.
+#         orig = original_signal
+#         recon = reconstructed_signals[t]
+#         latent_noisy = noisy_latents[t]
+#         latent_denoised = denoised_latents[t]
+        
+#         # Row 0: Original vs. Reconstructed Signal.
+#         ax = axes[0, col]
+#         ax.plot(orig, label='Original', linewidth=1.5)
+#         ax.plot(recon, label='Recon', linewidth=1.5, linestyle='--')
+#         ax.set_title(f"t={t}\nOrig vs Recon")
+#         if col == 0:
+#             ax.set_ylabel("Signal")
+#         ax.legend(fontsize='x-small')
+#         ax.set_xlabel("Time")
+        
+#         # Row 1: Noisy vs. Denoised Latent.
+#         ax = axes[1, col]
+#         ax.plot(latent_noisy, label='Noisy', linewidth=1.0)
+#         ax.plot(latent_denoised, label='Denoised', linewidth=1.0, linestyle='--')
+#         ax.set_title(f"t={t}\nLatents")
+#         if col == 0:
+#             ax.set_ylabel("Latent")
+#         ax.legend(fontsize='x-small')
+#         ax.set_xlabel("Time")
+        
+#         # Row 2: Noise Distribution Histogram.
+#         ax = axes[2, col]
+#         noise = latent_noisy - latent_denoised  # residual noise
+#         ax.hist(noise, bins=30, color='gray', edgecolor='black')
+#         ax.set_title(f"t={t}\nNoise Hist.")
+#         if col == 0:
+#             ax.set_ylabel("Frequency")
+#         ax.set_xlabel("Noise")
+        
+#         # Row 3: Frequency Spectrum of Original vs. Reconstruction.
+#         ax = axes[3, col]
+#         orig_freq = np.abs(np.fft.rfft(orig))
+#         recon_freq = np.abs(np.fft.rfft(recon))
+#         ax.plot(orig_freq, label='Orig', linewidth=1.0)
+#         ax.plot(recon_freq, label='Recon', linewidth=1.0, linestyle='--')
+#         ax.set_title(f"t={t}\nFreq: Orig vs Recon")
+#         if col == 0:
+#             ax.set_ylabel("Magnitude")
+#         ax.legend(fontsize='x-small')
+#         ax.set_xlabel("Freq Bin")
+        
+#         # Row 4: Frequency Spectrum of Noisy vs. Denoised Latent.
+#         ax = axes[4, col]
+#         noisy_freq = np.abs(np.fft.rfft(latent_noisy))
+#         denoised_freq = np.abs(np.fft.rfft(latent_denoised))
+#         ax.plot(noisy_freq, label='Noisy', linewidth=1.0)
+#         ax.plot(denoised_freq, label='Denoised', linewidth=1.0, linestyle='--')
+#         ax.set_title(f"t={t}\nFreq: Noisy vs Denoised")
+#         if col == 0:
+#             ax.set_ylabel("Magnitude")
+#         ax.legend(fontsize='x-small')
+#         ax.set_xlabel("Freq Bin")
+    
+#     # Adjust layout and add a super title.
+#     plt.tight_layout()
+#     fig.suptitle("Diffusion Denoising Snapshots (Rows: Plot Types, Columns: Time Steps)", fontsize=16)
+#     fig.subplots_adjust(top=0.92)
+    
+#     # Save the figure to disk.
+#     vis_dir = Path(vis_dir) / "visualizations" 
+#     os.makedirs(vis_dir, exist_ok=True)
+    
+#     out_path = os.path.join(vis_dir, f"Figure_3_diffusion_epoch_{model.current_epoch}_sample_{sample_idx}.png")
+#     plt.savefig(out_path)
+#     plt.close(fig)
+    
+#     # Log the saved image to Weights & Biases.
+#     wandb.log({"diffusion_snapshots": wandb.Image(out_path)})
 
 
 

@@ -13,7 +13,7 @@ from gluonts.evaluation import make_evaluation_predictions, Evaluator
 from gluonts.transform import TestSplitSampler, InstanceSplitter
 from pytorch_lightning import Callback
 
-from .sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance
+from .sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance, latentDDPMAutoReGuidance
 from src import linear_pred_score
 from .utils import ConcatDataset, metric
 import os
@@ -507,6 +507,8 @@ class EvalAutoregressiveDiffusionCallback(Callback):
             self.Guidance = latentDDIMGuidance
         elif sampler == "csm":
             self.Guidance = ConsistencyGuidance
+        elif sampler == "auto_ddpm":
+            self.Guidance = latentDDPMAutoReGuidance
         else:
             raise ValueError(f"Unknown sampler type: {sampler}")
 

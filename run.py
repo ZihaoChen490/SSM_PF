@@ -15,15 +15,15 @@ from gluonts.dataset.loader import InferenceDataLoader
 from gluonts.torch.batchify import batchify
 from pathlib import Path
 
-from src.sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance
+from src.sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance, latentDDPMAutoReGuidance
 import copy
 from tqdm import tqdm
 
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name=None)
 def main(cfg: DictConfig):
-    mse, mae = test(cfg)
-    #mse, mae = test_diffusion(cfg)
+    #mse, mae = test(cfg)
+    mse, mae = test_diffusion(cfg)
 
 def visual(true, preds=None, name='./pic/test.pdf'):
     """
@@ -266,6 +266,8 @@ def test_diffusion_model(config, model, test_loader, device, save_dir, test=True
         Guidance = latentDDIMGuidance
     elif sampler == "csm":
         Guidance = ConsistencyGuidance
+    elif sampler == "auto_ddpm":
+        Guidance = latentDDPMAutoReGuidance
     else:
         raise ValueError(f"Unknown sampler type: {sampler}")
     prediction_length = config["prediction_length"]
@@ -288,7 +290,7 @@ def test_diffusion_model(config, model, test_loader, device, save_dir, test=True
                             feat_static_real= batch["feat_static_real"], 
                             past_time_feat = batch["past_time_feat"],
                             future_time_feat = batch["future_time_feat"])
-            batch_y_slice = batch_y[:, -prediction_length:, 0:].to(model.device)
+            batch_y_slice = batch_y[:, -prediction_length:, :].to(model.device)
             outputs = outputs.detach().cpu().numpy()
             #x_recon = x_recon.detach().cpu().numpy()
             batch_y_slice = batch_y_slice.detach().cpu().numpy()
@@ -320,7 +322,7 @@ def test_diffusion_model(config, model, test_loader, device, save_dir, test=True
         os.makedirs(folder_result)
     with open(f"{save_dir}/results/diffusion_results.txt", "a") as f:
         f.write(str(config_dict) + "\n")  # Convert the dictionary to a string
-        f.write(f"mse: {mse}, mae: {mae}\n\n")
+        f.write(f"mse: {mse}, mae: {mae}, load epoch: {config['max_epochs']}\n\n")
     np.save(os.path.join(folder_result, 'metrics.npy'), np.array([mae, mse, rmse, mape, mspe]))
     np.save(os.path.join(folder_result, 'pred.npy'), preds)
     np.save(os.path.join(folder_result, 'true.npy'), trues)

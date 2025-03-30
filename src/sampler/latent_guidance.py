@@ -304,6 +304,117 @@ class latentGuidance(torch.nn.Module):
 
 
 
+class latentDDPMAutoReGuidance(latentGuidance):
+    def __init__(
+        self,
+        model: god_dynamight,
+        prediction_length: int,
+        scale: float = 1,
+        num_samples: int = 1,
+        guidance: str = "quantile",
+        missing_scenario: str = "none",
+        missing_values: int = 0,
+    ):
+        super().__init__(
+            model,
+            prediction_length,
+            scale,
+            num_samples,
+            guidance,
+            missing_scenario,
+            missing_values,
+        )
+
+    def scale_func(self, y, t, base_scale):
+        # Scale factor from the model's posterior variance.
+        return extract(self.model.posterior_variance, t, y.shape) * base_scale
+
+    @torch.no_grad()
+    def _reverse_diffusion_autoregressive(self, observation, observation_mask, features, base_scale):
+        """
+        Perform reverse diffusion in an autoregressive, stitching manner.
+        The latent is divided into overlapping segments. For each segment,
+        only the "future" region (i.e. the segment portion not covered by the previous segment)
+        is updated, and later segments overwrite earlier ones in the overlapping region.
+        This implements the "last denoised segment" strategy.
+        """
+        device = observation.device
+        batch_size = observation.shape[0]
+        T = self.model.timesteps
+        total_length = self.model.context_length + self.model.prediction_length
+
+        # Compute state slice length (L) and overlap (about one-third of L).
+        L_float = (3 * total_length) / (2 * T + 1)
+        L = int(round(L_float))
+        overlap = int(round(L / 3))
+        
+        # Compute initial latent from the observation (at t=0).
+        t0 = torch.zeros(batch_size, device=device, dtype=torch.long)
+        if self.model.mode == 'Gaussian':
+            z_start, _, _ = self.model.encoder(observation, t=t0, features=features)
+        else:
+            z_start, _, _, _, _ = self.model.encoder(observation, t=t0, features=features)
+        
+        # Initialize final latent container.
+        final_latent = torch.zeros(z_start.shape[0], total_length, z_start.shape[2], device=device)
+        
+        # Loop over each segment (from 0 to T-1).
+        for seg in range(T):
+            # Compute indices for the current segment.
+            mask_start = seg * (L - overlap)
+            mask_end = mask_start + L
+            current_mask = torch.zeros_like(z_start, device=device)
+            current_mask[:, mask_start:mask_end, :] = 1.0
+
+            # Determine the "future" region (the useful region) for this segment.
+            future_mask_start = (seg + 1) * (L - overlap)
+            future_mask_end = future_mask_start + L
+            if future_mask_end > total_length:
+                future_mask_end = total_length
+                future_mask_start = max(0, total_length - L)
+            current_future_mask = torch.zeros_like(z_start, device=device)
+            current_future_mask[:, future_mask_start:future_mask_end, :] = 1.0
+
+            # Prepare the masked latent input.
+            z_start_masked = z_start * current_mask
+            t_cur = torch.full((batch_size,), seg, device=device, dtype=torch.long)
+            
+            # Forward diffusion step: sample a noisy latent for this segment.
+            z_noisy = self.model.q_sample(z_start=z_start_masked, t=t_cur)
+            
+            # Denoise using the model's p_sample (or a similar function).
+            # This call provides the denoised segment for the current step.
+            seq = self.model.p_sample(z_noisy, t_cur, seg, features)
+            
+            # Compute scale from the posterior variance.
+            scale = self.scale_func(seq, t_cur, base_scale=base_scale)
+            
+            # Apply the score function for guidance.
+            seq = seq + scale * self.score_func(
+                seq,
+                t_cur,
+                observation=observation,
+                observation_mask=observation_mask,
+                features=features,
+            )
+            
+            # Retain only the useful (future) part.
+            z_denoised = seq * current_future_mask
+            
+            # Overwrite the corresponding region in final_latent.
+            final_latent[:, future_mask_start:future_mask_end, :] = \
+                z_denoised[:, future_mask_start:future_mask_end, :]
+        
+        return final_latent
+
+    def guide(self, observation, observation_mask, features, base_scale):
+        # Use the autoregressive reverse diffusion to produce the final latent.
+        final_latent = self._reverse_diffusion_autoregressive(
+            observation, observation_mask, features, base_scale
+        )
+        # Decode the final stitched latent to produce the guided output.
+        guided_output = self.model.decoder(final_latent, features)
+        return guided_output
 
 
 
