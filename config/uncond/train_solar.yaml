@@ -1,8 +1,8 @@
 model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
-use_features: True
-use_lags: True
+use_features: False
+use_lags: False
 dataset: solar_nips
 freq: H
 do_pretrain: true

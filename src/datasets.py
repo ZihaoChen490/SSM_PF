@@ -524,25 +524,68 @@ def timestamp_to_index(sample):
     return global_idx
 
 
+import os
+from pathlib import Path
+import tarfile
+from urllib import request
+
 def get_gts_dataset(dataset_name, prediction_length):
-    #print('input_prediction_length',prediction_length)
+    # Define the path for the dataset
+    wiki_dataset_path = default_dataset_path / dataset_name
+    Path(default_dataset_path).mkdir(parents=True, exist_ok=True)
+
+    def dataset_exists_and_correct_length(dataset_path, prediction_length):
+        # Check if dataset exists and length matches prediction_length
+        if dataset_path.exists():
+            # Check if the path points to a directory or a file
+            dataset_file_path = dataset_path / "train"  # Assuming 'train' is the file to check
+            if os.path.isdir(dataset_file_path):
+                print(f"Error: {dataset_file_path} is a directory, not a file.")
+                return False
+            
+            # If it's a file, read its contents and check the length
+            if os.path.isfile(dataset_file_path):
+                with open(dataset_file_path, 'r') as file:
+                    data = file.readlines()
+                    dataset_length = len(data)
+                    return dataset_length == prediction_length
+        return False
+
+    # Load or generate dataset based on existence and length
     if dataset_name == "wiki2000_nips":
-        wiki_dataset_path = default_dataset_path / dataset_name
-        Path(default_dataset_path).mkdir(parents=True, exist_ok=True)
-        if not wiki_dataset_path.exists():
-            tar_file_path = wiki_dataset_path.parent / f"{dataset_name}.tar.gz"
-            request.urlretrieve(wiki2k_download_link, tar_file_path)
-            with tarfile.open(tar_file_path) as tar:
-                tar.extractall(path=wiki_dataset_path.parent)
-            os.remove(tar_file_path)
-        ds = load_datasets(
-            metadata=wiki_dataset_path / "metadata",
-            train=wiki_dataset_path / "train",
-            test=wiki_dataset_path / "test", )
+        if not dataset_exists_and_correct_length(wiki_dataset_path, prediction_length):
+            if not wiki_dataset_path.exists():
+                tar_file_path = wiki_dataset_path.parent / f"{dataset_name}.tar.gz"
+                request.urlretrieve(wiki2k_download_link, tar_file_path)
+                with tarfile.open(tar_file_path) as tar:
+                    tar.extractall(path=wiki_dataset_path.parent)
+                os.remove(tar_file_path)
+            # Load dataset after extraction
+            ds = load_datasets(
+                metadata=wiki_dataset_path / "metadata",
+                train=wiki_dataset_path / "train",
+                test=wiki_dataset_path / "test",
+            )
+        else:
+            print(f"{dataset_name} dataset already exists with the correct length.")
+            ds = load_datasets(
+                metadata=wiki_dataset_path / "metadata",
+                train=wiki_dataset_path / "train",
+                test=wiki_dataset_path / "test",
+            )
     elif dataset_name in ["ETTh1", "ETTh2", "ETTm1", "ETTm2"]:
-        ds = get_ETT_datasets(dataset_name, prediction_length=prediction_length, regenerate=True)
+        if not dataset_exists_and_correct_length(wiki_dataset_path, prediction_length):
+            ds = get_ETT_datasets(dataset_name, prediction_length=prediction_length, regenerate=False)
+        else:
+            print(f"{dataset_name} dataset already exists with the correct length.")
+            ds = get_ETT_datasets(dataset_name, prediction_length=prediction_length, regenerate=False)
     else:
-        ds = get_dataset(dataset_name, prediction_length=prediction_length, regenerate=True)
+        if not dataset_exists_and_correct_length(wiki_dataset_path, prediction_length):
+            ds = get_dataset(dataset_name, prediction_length=prediction_length, regenerate=True)
+        else:
+            print(f"{dataset_name} dataset already exists with the correct length.")
+            ds = get_dataset(dataset_name, prediction_length=prediction_length, regenerate=False)
+
     ds = inject_custom_metadata(ds, key="global_start_idx", value_fn=timestamp_to_index)
     return ds
 
