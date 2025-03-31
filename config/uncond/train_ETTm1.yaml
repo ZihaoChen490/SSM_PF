@@ -2,7 +2,7 @@ model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
 use_features: False
-use_lags: False
+use_lags: True
 dataset: ETTm1
 freq: H
 context_length: 336 # 360 for `D`
