@@ -230,7 +230,7 @@ class god_dynamight(pl.LightningModule):
             # Stage 2: Diffusion training where you optimize the denoiser only.
             monitor = "diffusion_loss"
             stage2_params = list(self.denoiser.parameters()) #+ list(self.encoder.parameters()) + list(self.decoder.parameters())
-            optimizer = torch.optim.Adam(stage2_params, lr=self.lr/5)
+            optimizer = torch.optim.Adam(stage2_params, lr=self.lr)
             scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5 * self.lr, patience=int(1e12))
             return [optimizer], {"scheduler": scheduler, "monitor": monitor}
 
