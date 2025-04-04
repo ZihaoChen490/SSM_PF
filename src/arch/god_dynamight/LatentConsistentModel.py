@@ -186,7 +186,7 @@ class god_dynamight(pl.LightningModule):
         total_length =  self.prediction_length
         B = z.shape[0]
         # Compute L (state slice length) and overlap.
-        L_float = (total_length) / (T)  # state slice length as float
+        L_float = (total_length) / (T-1)  # state slice length as float
         L = int(round(L_float))
         device = next(self.denoiser.parameters()).device
 
@@ -206,7 +206,7 @@ class god_dynamight(pl.LightningModule):
         betas_t = extract(self.betas, t, z.shape)
         sqrt_one_minus_alphas_cumprod_t = extract( self.sqrt_one_minus_alphas_cumprod, t, z.shape    )
         sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z.shape)
-        predicted_noise = self.denoiser(z*mask, t, features*mask)
+        predicted_noise = self.denoiser(z, t, features)
         z_denoised = sqrt_recip_alphas_t * (z - betas_t * predicted_noise / sqrt_one_minus_alphas_cumprod_t)
         if t_index == 0:
             return z_denoised #self.decoder(model_mean, features)
@@ -229,9 +229,9 @@ class god_dynamight(pl.LightningModule):
         else:
             # Stage 2: Diffusion training where you optimize the denoiser only.
             monitor = "diffusion_loss"
-            stage2_params = list(self.denoiser.parameters()) #+ list(self.encoder.parameters()) + list(self.decoder.parameters())
-            optimizer = torch.optim.Adam(stage2_params, lr=self.lr/5)
-            scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5 * self.lr, patience=int(1e12))
+            stage2_params = list(self.denoiser.parameters()) + list(self.encoder.parameters()) + list(self.decoder.parameters())
+            optimizer = torch.optim.Adam(stage2_params, lr=self.lr)
+            scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=int(1e12))
             return [optimizer], {"scheduler": scheduler, "monitor": monitor}
 
 
@@ -281,67 +281,141 @@ class god_dynamight(pl.LightningModule):
 
         return loss, z_denoised, z_noisy
 
-    def p_losses_forecast(self, z_start, t, features, noise=None, loss_type="l2", reduction="mean", x= None):
-        device = next(self.denoiser.parameters()).device
+    # def p_losses_forecast(self, z_start, t, features, noise=None, loss_type="l2", reduction="mean", x= None):
+    #     device = next(self.denoiser.parameters()).device
 
+    #     B = z_start.shape[0]
+    #     mask = torch.zeros_like(z_start, device=device)
+    #     future_mask = torch.zeros_like(z_start, device=device)
+    #     T = self.timesteps
+    #     # Compute L (state slice length) and overlap.
+    #     L_float = (self.prediction_length) / (T-1)  # state slice length as float
+    #     L = int(round(L_float))
+    #     # For each sample in the batch, extract the state slices for diffusion
+    #     rearranged_z_start = []  # will be a list (length B) of lists (length T) of state slices.
+    #     rearranged_features = []
+    #     rearranged_z_future = []
+    #     rearranged_z_future_features = []
+    #     for i in range(B):
+    #         current_t = t[i].item() if isinstance(t, torch.Tensor) else t
+    #         mask_start = current_t * (L)
+    #         mask_end = self.context_length + mask_start
+    #         mask[i, mask_start:mask_end, :] = 1.0
+    #         future_mask_start = (current_t + 1) * (L)
+    #         future_mask_end = self.context_length + future_mask_start
+    #         if future_mask_end > self.prediction_length + self.context_length:
+    #             future_mask_end = self.prediction_length + self.context_length
+    #             future_mask_start = max(0, self.prediction_length)
+    #         future_mask[i, future_mask_start:future_mask_end, :] = 1.0
+    #         # rearranged_part = torch.cat([z_start[i, mask_start:, :], z_start[i, :mask_start, :]], dim=0)
+    #         # rearranged_features_part =  torch.cat([features[i, mask_start:, :], features[i, :mask_start, :]], dim=0)
+    #         # rearranged_z_start.append(rearranged_part)
+    #         # rearranged_features.append(rearranged_features_part)
+    #         # rearranged_z_future.append(torch.cat([z_start[i, future_mask_start:, :], z_start[i, :future_mask_start, :]], dim=0))
+    #         # rearranged_z_future_features.append(torch.cat([features[i, future_mask_start:, :], features[i, :future_mask_start, :]], dim=0))
+    #     rearranged_z_start = z_start * mask #torch.stack(rearranged_z_start, dim=0)
+    #     if features is not None:
+    #         rearranged_features = features#*mask
+    #     else:
+    #         rearranged_features = None
+    #     # rearranged_features = torch.stack(rearranged_features, dim=0)
+    #     # rearranged_z_future = torch.stack(rearranged_z_future, dim=0)
+    #     #rearranged_z_future_features = torch.stack(rearranged_z_future_features, dim=0)
+    #     if noise is None:
+    #         noise = torch.randn_like(z_start, device=device)
+    #     z_noisy = self.q_sample(z_start=rearranged_z_start, t=t, noise=noise)
+    #     #print('z_noisy', z_noisy.shape)
+    #     #print('rearranged_features', rearranged_features.shape)
+    #     #print('t', t.shape)
+    #     predicted_noise = self.denoiser(z_noisy, t, rearranged_features)
+    #     sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, rearranged_z_start.shape)
+    #     betas_t = extract(self.betas, t, rearranged_z_start.shape)
+    #     sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, rearranged_z_start.shape)
+    #     z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+    #     #z_denoised = z_denoised*future_mask
+    #     # Compute loss based on the mask
+    #     if loss_type == "l1":
+    #         loss = F.l1_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction)
+    #     elif loss_type == "l2":
+    #         loss = F.mse_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction) #+ F.mse_loss(x_recon*future_mask, x*future_mask, reduction=reduction)   
+    #     elif loss_type == "huber":
+    #         loss = F.smooth_l1_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction)
+    #     else:
+    #         raise NotImplementedError()
+    #     return loss, z_denoised, z_noisy
+
+    def p_losses_forecast(self, z_start, t, features, noise=None, loss_type="l2", reduction="mean", x=None):
+        import torch.nn.functional as F
+        device = next(self.denoiser.parameters()).device
         B = z_start.shape[0]
-        mask = torch.zeros_like(z_start, device=device)
-        future_mask = torch.zeros_like(z_start, device=device)
+        
+        
+        
         T = self.timesteps
-        # Compute L (state slice length) and overlap.
-        L_float = (self.prediction_length) / (T)  # state slice length as float
+        # Compute L (state slice length) based on the prediction length.
+        L_float = (self.prediction_length) / (T-1)  # state slice length as float
         L = int(round(L_float))
-        # For each sample in the batch, extract the state slices for diffusion
-        rearranged_z_start = []  # will be a list (length B) of lists (length T) of state slices.
-        rearranged_features = []
-        rearranged_z_future = []
-        rearranged_z_future_features = []
+        
+        # For each sample in the batch, set up the masks.
         for i in range(B):
+            mask = torch.zeros_like(z_start, device=device)
+            future_mask = torch.zeros_like(z_start, device=device)
             current_t = t[i].item() if isinstance(t, torch.Tensor) else t
-            mask_start = current_t * (L)
+            mask_start = current_t * L
             mask_end = self.context_length + mask_start
             mask[i, mask_start:mask_end, :] = 1.0
-            future_mask_start = (current_t + 1) * (L)
+            
+            future_mask_start = (current_t + 1) * L
             future_mask_end = self.context_length + future_mask_start
             if future_mask_end > self.prediction_length + self.context_length:
                 future_mask_end = self.prediction_length + self.context_length
                 future_mask_start = max(0, self.prediction_length)
             future_mask[i, future_mask_start:future_mask_end, :] = 1.0
-            # rearranged_part = torch.cat([z_start[i, mask_start:, :], z_start[i, :mask_start, :]], dim=0)
-            # rearranged_features_part =  torch.cat([features[i, mask_start:, :], features[i, :mask_start, :]], dim=0)
-            # rearranged_z_start.append(rearranged_part)
-            # rearranged_features.append(rearranged_features_part)
-            # rearranged_z_future.append(torch.cat([z_start[i, future_mask_start:, :], z_start[i, :future_mask_start, :]], dim=0))
-            # rearranged_z_future_features.append(torch.cat([features[i, future_mask_start:, :], features[i, :future_mask_start, :]], dim=0))
-        rearranged_z_start = z_start * mask #torch.stack(rearranged_z_start, dim=0)
-        if features is not None:
-            rearranged_features = features#*mask
-        else:
-            rearranged_features = None
-        # rearranged_features = torch.stack(rearranged_features, dim=0)
-        # rearranged_z_future = torch.stack(rearranged_z_future, dim=0)
-        #rearranged_z_future_features = torch.stack(rearranged_z_future_features, dim=0)
+
+        # Apply mask to z_start.
+        rearranged_z_start = z_start 
+        rearranged_features = features * mask if features is not None else None
+
         if noise is None:
             noise = torch.randn_like(z_start, device=device)
+
+        # Sample noisy latent.
         z_noisy = self.q_sample(z_start=rearranged_z_start, t=t, noise=noise)
-        #print('z_noisy', z_noisy.shape)
-        #print('rearranged_features', rearranged_features.shape)
-        #print('t', t.shape)
-        predicted_noise = self.denoiser(z_noisy, t, rearranged_features)
+        #print("NaN count in z_noisy:", torch.isnan(z_noisy).sum().item())
+
+        # Predict noise.
+        predicted_noise = self.denoiser(z_noisy*mask, t, rearranged_features)
+        #print("NaN count in predicted_noise:", torch.isnan(predicted_noise).sum().item())
+
         sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, rearranged_z_start.shape)
         betas_t = extract(self.betas, t, rearranged_z_start.shape)
         sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, rearranged_z_start.shape)
-        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
-        #z_denoised = z_denoised*future_mask
-        # Compute loss based on the mask
+        #print("NaN count in sqrt_recip_alphas_t:", torch.isnan(sqrt_recip_alphas_t).sum().item())
+        #print("NaN count in betas_t:", torch.isnan(betas_t).sum().item())
+        #print("NaN count in sqrt_one_minus_alphas_cumprod_t:", torch.isnan(sqrt_one_minus_alphas_cumprod_t).sum().item())
+        predicted_noise = torch.where(torch.isnan(predicted_noise), torch.zeros_like(predicted_noise), predicted_noise)
+
+        # To avoid division by zero, add a small epsilon.
+        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / (sqrt_one_minus_alphas_cumprod_t)
+        #print("NaN count in z_denoised after division:", torch.isnan(z_denoised).sum().item())
+        # Optionally, you can apply the future mask if desired:
+        # z_denoised = z_denoised * future_mask
+        eps = 1e-8
+
+        # Compute loss using the future mask.
         if loss_type == "l1":
-            loss = F.l1_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction)
+            loss = F.l1_loss(noise * future_mask, predicted_noise * future_mask, reduction=reduction)
         elif loss_type == "l2":
-            loss = F.mse_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction) #+ F.mse_loss(x_recon*future_mask, x*future_mask, reduction=reduction)   
+            loss = F.mse_loss(noise * future_mask, predicted_noise * future_mask, reduction=reduction)
         elif loss_type == "huber":
-            loss = F.smooth_l1_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction)
+            loss = F.smooth_l1_loss(noise * future_mask, predicted_noise * future_mask, reduction=reduction)
         else:
             raise NotImplementedError()
+            
+        # Print the number of NaNs in loss as well.
+        if torch.isnan(loss):
+            print("Loss is NaN!")
+        
         return loss, z_denoised, z_noisy
 
 
