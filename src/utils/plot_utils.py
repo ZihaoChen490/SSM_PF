@@ -335,7 +335,10 @@ def Figure_2_plot_pretrain(model, x, x_recon, batch, batch_idx, t, features=None
         
         # Now the remaining subplots (local): 4 rows, num_components columns.
         gs_local = gridspec.GridSpec(4, num_components, top=0.70, bottom=0.05, left=0.05, right=0.95, hspace=0.5)
-        
+        if features is not None:
+            cur_feat = features[sample_idx].unsqueeze(0)
+        else:
+            cur_feat = None
         # Row 0 of gs_local: Frequency Spectrum for each component.
         for k in range(num_components):
             ax_freq = fig.add_subplot(gs_local[0, k])
@@ -345,7 +348,7 @@ def Figure_2_plot_pretrain(model, x, x_recon, batch, batch_idx, t, features=None
             sigma = torch.exp(0.5 * chosen_log_var)
             eps = torch.randn_like(sigma)
             z_component = chosen_mu + sigma * eps
-            x_recon_comp = model.decoder(z_component.unsqueeze(0), features[sample_idx].unsqueeze(0))
+            x_recon_comp = model.decoder(z_component.unsqueeze(0), cur_feat)
             x_recon_comp = x_recon_comp[0, :, 0].detach().cpu().numpy()
             # Also get original sample.
             x_sample = x[0, :, 0].detach().cpu().numpy()
@@ -383,7 +386,7 @@ def Figure_2_plot_pretrain(model, x, x_recon, batch, batch_idx, t, features=None
             sigma = torch.exp(0.5 * chosen_log_var)
             eps = torch.randn_like(sigma)
             z_component = chosen_mu + sigma * eps
-            x_recon_comp = model.decoder(z_component.unsqueeze(0), features[sample_idx].unsqueeze(0))
+            x_recon_comp = model.decoder(z_component.unsqueeze(0), cur_feat)
             x_recon_comp = x_recon_comp[0, :, 0].detach().cpu().numpy()
             
             ax_signal.plot(time_axis_signal, noisy_signal, color="gray", alpha=0.8, lw=0.8, label="Original Signal")
