@@ -1084,11 +1084,9 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
     # fig = plot_masked_reconstructions(model, x, z_start, features, device, mask_configs, sample_idx=0, save_dir=vis_dir)
 
     sample_idx = 0  # select a sample index to visualize
-
     # Use a distinct color palette.
     palette = plt.get_cmap("tab10").colors  # for signals and lines
     alt_palette = plt.get_cmap("Set2").colors  # for overlays, if needed
-
     # Extract the original signal (first channel) from x.
     original_signal = x[sample_idx, :, 0].detach().cpu().numpy()
 
@@ -1099,58 +1097,84 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
 
     T = model.timesteps
     total_length = model.prediction_length
+    if model.consistency_mode:
+        L_float = ( total_length) / (T-1)  # state slice length as float
+        L = int(round(L_float))
+        # Loop over all diffusion steps to simulate evolution using the new mask logic.
+        for cur_t in range(model.timesteps):
+            current_mask = torch.zeros_like(z_start, device=device)
+            current_future_mask = torch.zeros_like(z_start, device=device)
+            
+            # New mask indices: include the context window length.
+            mask_start = cur_t * (L)
+            mask_end = model.context_length + mask_start
+            current_mask[:, mask_start:mask_end, :] = 1.0
 
-    # Compute L (state slice length) and overlap.
-    L_float = ( total_length) / (T-1)  # state slice length as float
-    L = int(round(L_float))
-    # Loop over all diffusion steps to simulate evolution using the new mask logic.
-    for cur_t in range(model.timesteps):
-        current_mask = torch.zeros_like(z_start, device=device)
-        current_future_mask = torch.zeros_like(z_start, device=device)
-        
-        # New mask indices: include the context window length.
-        mask_start = cur_t * (L)
-        mask_end = model.context_length + mask_start
-        current_mask[:, mask_start:mask_end, :] = 1.0
+            # New future mask: also incorporate the context window.
+            future_mask_start = (cur_t + 1) * (L)
+            future_mask_end = model.context_length + future_mask_start
+            if future_mask_end > total_length:
+                future_mask_end = total_length
+                future_mask_start = max(0, total_length - model.context_length)
+            current_future_mask[:, future_mask_start:future_mask_end, :] = 1.0
 
-        # New future mask: also incorporate the context window.
-        future_mask_start = (cur_t + 1) * (L)
-        future_mask_end = model.context_length + future_mask_start
-        if future_mask_end > total_length:
-            future_mask_end = total_length
-            future_mask_start = max(0, total_length - model.context_length)
-        current_future_mask[:, future_mask_start:future_mask_end, :] = 1.0
+            # Apply the current mask to the starting latent.
+            z_start_masked = z_start
 
-        # Apply the current mask to the starting latent.
-        z_start_masked = z_start
-
-        # Create a time tensor for the current step.
-        t_cur = torch.full((x.shape[0],), cur_t, device=device, dtype=torch.long)
-        z_noisy = model.q_sample(z_start=z_start_masked, t=t_cur)
-        if features is not None:
-            current_features = features #* current_mask
-            cur_feat = current_features[sample_idx].unsqueeze(0)
-        else:
-            current_features = features
-            cur_feat = None
-        # Denoise.
-        predicted_noise = model.denoiser(z_noisy , t=t_cur, features=current_features)
-        sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
-        betas_t = extract(model.betas, t_cur, z_start.shape)
-        sqrt_one_minus_alphas_cumprod_t = extract(model.sqrt_one_minus_alphas_cumprod, t_cur, z_start.shape)
-        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
-        # Decode the denoised latent.
-        z_dec = (z_denoised)[sample_idx].detach()
-        if z_dec.dim() == 1:
-            z_dec = z_dec.unsqueeze(-1)
-        z_dec = z_dec.unsqueeze(0)
-        x_recon_current = model.decoder(z_dec,cur_feat )
-        
-        # Save outputs for current diffusion step.
-        reconstructed_signals[cur_t] = x_recon_current[0, :, 0].detach().cpu().numpy()
-        noisy_latents[cur_t] = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
-        denoised_latents[cur_t] = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
-
+            # Create a time tensor for the current step.
+            t_cur = torch.full((x.shape[0],), cur_t, device=device, dtype=torch.long)
+            z_noisy = model.q_sample(z_start=z_start_masked, t=t_cur)
+            if features is not None:
+                current_features = features #* current_mask
+                cur_feat = current_features[sample_idx].unsqueeze(0)
+            else:
+                current_features = features
+                cur_feat = None
+            # Denoise.
+            predicted_noise = model.denoiser(z_noisy , t=t_cur, features=current_features)
+            sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
+            betas_t = extract(model.betas, t_cur, z_start.shape)
+            sqrt_one_minus_alphas_cumprod_t = extract(model.sqrt_one_minus_alphas_cumprod, t_cur, z_start.shape)
+            z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+            # Decode the denoised latent.
+            z_dec = (z_denoised)[sample_idx].detach()
+            if z_dec.dim() == 1:
+                z_dec = z_dec.unsqueeze(-1)
+            z_dec = z_dec.unsqueeze(0)
+            x_recon_current = model.decoder(z_dec,cur_feat )
+            
+            # Save outputs for current diffusion step.
+            reconstructed_signals[cur_t] = x_recon_current[0, :, 0].detach().cpu().numpy()
+            noisy_latents[cur_t] = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
+            denoised_latents[cur_t] = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
+    else:
+        for cur_t in range(model.timesteps):
+            # Create a time tensor for the current step.
+            t_cur = torch.full((x.shape[0],), cur_t, device=device, dtype=torch.long)
+            z_noisy = model.q_sample(z_start=z_start, t=t_cur)
+            if features is not None:
+                current_features = features
+                cur_feat = current_features[sample_idx].unsqueeze(0)
+            else:
+                current_features = features
+                cur_feat = None
+            # Denoise.
+            predicted_noise = model.denoiser(z_noisy , t=t_cur, features=current_features)
+            sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
+            betas_t = extract(model.betas, t_cur, z_start.shape)
+            sqrt_one_minus_alphas_cumprod_t = extract(model.sqrt_one_minus_alphas_cumprod, t_cur, z_start.shape)
+            z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+            # Decode the denoised latent.
+            z_dec = (z_denoised)[sample_idx].detach()
+            if z_dec.dim() == 1:
+                z_dec = z_dec.unsqueeze(-1)
+            z_dec = z_dec.unsqueeze(0)
+            x_recon_current = model.decoder(z_dec,cur_feat )
+            
+            # Save outputs for current diffusion step.
+            reconstructed_signals[cur_t] = x_recon_current[0, :, 0].detach().cpu().numpy()
+            noisy_latents[cur_t] = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
+            denoised_latents[cur_t] = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
     # Determine snapshot steps (every step_interval, plus the final step).
     snapshots = list(range(0, final_step + 1, step_interval))
     if snapshots[-1] != final_step:

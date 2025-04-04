@@ -586,15 +586,15 @@ class god_dynamight(pl.LightningModule):
             z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)      
         # print('z_start', z_start.shape)
         # print('features', features.shape)
-        #elbo_loss, zt, noise = self.p_losses(z_start, t, features  ,loss_type="l2")
-        elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features,x=x)
+        if self.consistency_mode:
+            elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features,x=x)
+        else:
+            elbo_loss, zt, noise = self.p_losses(z_start, t, features  ,loss_type="l2")
         self.log("diffusion_loss", elbo_loss)
         # Optionally, every few epochs, produce a meta-visualization.
         if self.current_epoch % 10 == 0 and idx == 1:
             # Call the refactored visualization function.
-            
-            Figure_3_plot_diffusion(self, x, z_start, features, device, vis_dir=self.save_dir,final_step=self.timesteps - 1, step_interval=5)
-            
+            Figure_3_plot_diffusion(self, x, z_start, features, device, vis_dir=self.save_dir,final_step=self.timesteps - 1, step_interval=5)            
             animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
             #ani_chosen = self.animate_noise_interpolation(x, t, features=features, sample_idx=0, num_steps=6, baseline_mode="chosen")
         return {"loss": elbo_loss, "elbo_loss": elbo_loss}
@@ -667,8 +667,10 @@ class god_dynamight(pl.LightningModule):
             z_start, mu, log_var = self.encoder(x, t=t, features=features)
         else:
             z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)      
-        #elbo_loss, zt, noise = self.p_losses(z_start, t, features, loss_type="l2")
-        elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, loss_type="l2")
+        if self.consistency_mode:
+            elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, loss_type="l2")
+        else:
+            elbo_loss, zt, noise = self.p_losses(z_start, t, features, loss_type="l2")
         self.log("diffusion_loss", elbo_loss)
         return {"diffusion_loss": elbo_loss, "elbo_loss": elbo_loss, }
 

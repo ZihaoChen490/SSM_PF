@@ -353,6 +353,7 @@ class latentDDPMAutoReGuidance(latentGuidance):
         
         # Initialize final latent container (this should have a size of context_length + prediction_length).
         final_latent = torch.zeros(z_start.shape[0], context_length + prediction_length, z_start.shape[2], device=device)
+        seq = torch.randn_like(observation)
         
         # Loop over each segment (for autoregressive prediction).
         for seg in range(T):
@@ -379,14 +380,10 @@ class latentDDPMAutoReGuidance(latentGuidance):
                 future_mask_start = max(0,  prediction_length )
             current_future_mask = torch.zeros_like(z_start, device=device)
             current_future_mask[:, future_mask_start:future_mask_end, :] = 1.0
-
-            
-            # Forward diffusion step: sample a noisy latent for this segment.
-            z_noisy = self.model.q_sample(z_start=z_start, t=t_cur)
             
             # Denoise using the model's p_sample (or a similar function).
             # This call provides the denoised segment for the current step.
-            seq = self.model.p_sample_forecast(z_noisy, t_cur, seg, features)
+            seq = self.model.p_sample_forecast(seq, t_cur, seg, features)
             
             # Compute scale from the posterior variance.
             scale = self.scale_func(seq, t_cur, base_scale=base_scale)
@@ -451,17 +448,16 @@ class latentDDPMGuidance(latentGuidance):
         #print('observation batch_size:', batch_size)
         seq = torch.randn_like(observation)
         #print('batch_size 1:', batch_size)
-        #print('seq:', seq.shape)
+        t = torch.full((batch_size,), 0, device=device, dtype=torch.long)
+        z_observed, pi, mu, log_var, comp_idx  = self.model.encoder(observation,t, features) 
         for i in reversed(range(0, self.model.timesteps)):
             t = torch.full((batch_size,), i, device=device, dtype=torch.long)
-            z_observed, pi, mu, log_var, comp_idx  = self.model.encoder(observation,t, features) 
             #print('t:', t.shape)
             seq = self.model.p_sample(seq, t, i, features)
             #print('seq:', seq.shape)
             #print('seq 2:', seq.shape)
             scale = self.scale_func(seq, t, base_scale=base_scale)
             #print('scale 3:', scale.shape)
-
             seq = seq + scale * self.score_func(
                 seq,
                 t,

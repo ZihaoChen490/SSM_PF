@@ -41,3 +41,4 @@ ckpt_path: null
 do_consistency: false
 load_pretrain_epochs: 100
 num_components: 5
+consistency_mode: false

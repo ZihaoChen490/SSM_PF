@@ -561,14 +561,18 @@ class EvalAutoregressiveDiffusionCallback(Callback):
                     #batch["future_time_feat"] = None
                     batch_y, _, features = pl_module._extract_features(batch)
                     #print(features["past_observed_values"].shape)
-                    # outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
-                    #              feat_static_real= batch["feat_static_real"], 
-                    #              past_time_feat = batch["past_time_feat"],
-                    #              future_time_feat = batch["future_time_feat"])
+
                     t = torch.zeros(batch_y.shape[0], device=device, dtype=torch.long)  # t=0
                     z_start, pi, mu, log_var, comp_idx  = self.model.encoder(batch_y,t, features) 
-                    reconstruction, final_latent = autoregressive_stitching_reconstruction(pl_module, batch_y, z_start, features, device)
-                    outputs = reconstruction[:, -self.prediction_length:, :]
+                    if self.sampler == "auto_ddpm":
+                        reconstruction, final_latent = autoregressive_stitching_reconstruction(pl_module, batch_y, z_start, features, device)
+                        outputs = reconstruction[:, -self.prediction_length:, :]
+
+                    else:
+                        outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
+                                     feat_static_real= batch["feat_static_real"], 
+                                     past_time_feat = batch["past_time_feat"],
+                                     future_time_feat = batch["future_time_feat"])
                     # batch_y = batch_y.to(device)
                     # t = torch.randint(0, pl_module.timesteps, (batch_y.shape[0],), device=device).long()
                     # z_start, pi, mu, log_var, comp_idx = pl_module.encoder(batch_y, t=t, features=features)            
@@ -584,10 +588,7 @@ class EvalAutoregressiveDiffusionCallback(Callback):
                     #outputs = x_recon[:, -pl_module.prediction_length:, 0:]
                     batch_y_slice = batch_y[:, -self.prediction_length:, :].to(pl_module.device)
                     outputs = outputs.detach().cpu().numpy()
-                    #x_recon = x_recon.detach().cpu().numpy()
                     batch_y_slice = batch_y_slice.detach().cpu().numpy()
-                    # print('outputs.shape',outputs.shape)
-                    # print('batch_y_slice.shape',batch_y_slice.shape)
                     preds.append(outputs)
                     trues.append(batch_y_slice)
             preds = np.concatenate(preds, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
