@@ -177,65 +177,44 @@ class god_dynamight(pl.LightningModule):
         self.visualization_frames = {}  # Initialize the dictionary for accumulating frames
         self.mode= ''
 
-    def p_losses_forecast(self, z_start, t, features, noise=None, loss_type="l2", reduction="mean"):
-        device = next(self.denoiser.parameters()).device
-        B = z_start.shape[0]
-        mask = torch.zeros_like(z_start, device=device)
-        future_mask = torch.zeros_like(z_start, device=device)
-        total_length = self.context_length + self.prediction_length
+
+
+
+    @torch.no_grad()
+    def p_sample_forecast(self, z, t, t_index, features=None):
         T = self.timesteps
+        total_length =  self.prediction_length
+        B = z.shape[0]
         # Compute L (state slice length) and overlap.
-        L_float = (3 * total_length) / (2 * T + 1)  # state slice length as float
+        L_float = (total_length) / (T)  # state slice length as float
         L = int(round(L_float))
-        overlap = int(round(L / 3))  # approximately one-third
-        # For each sample in the batch, extract the state slices for diffusion
-        rearranged_z_start = []  # will be a list (length B) of lists (length T) of state slices.
-        rearranged_features = []
-        rearranged_z_future = []
-        rearranged_z_future_features = []
+        device = next(self.denoiser.parameters()).device
+
+        mask = torch.zeros_like(z, device=device)
+        future_mask = torch.zeros_like(z, device=device)
         for i in range(B):
             current_t = t[i].item() if isinstance(t, torch.Tensor) else t
-            mask_start = current_t * (L - overlap)
-            mask_end = mask_start + L
+            mask_start = current_t * (L)
+            mask_end = self.context_length + mask_start
             mask[i, mask_start:mask_end, :] = 1.0
-            future_mask_start = (current_t + 1) * (L - overlap)
-            future_mask_end = future_mask_start + L
+            future_mask_start = (current_t + 1) * (L)
+            future_mask_end = self.context_length + future_mask_start
             if future_mask_end > total_length:
                 future_mask_end = total_length
-                future_mask_start = max(0, total_length - L)
+                future_mask_start = max(0, total_length - self.context_length)
             future_mask[i, future_mask_start:future_mask_end, :] = 1.0
-            rearranged_part = torch.cat([z_start[i, mask_start:, :], z_start[i, :mask_start, :]], dim=0)
-            rearranged_features_part =  torch.cat([features[i, mask_start:, :], features[i, :mask_start, :]], dim=0)
-            rearranged_z_start.append(rearranged_part)
-            rearranged_features.append(rearranged_features_part)
-            rearranged_z_future.append(torch.cat([z_start[i, future_mask_start:, :], z_start[i, :future_mask_start, :]], dim=0))
-            rearranged_z_future_features.append(torch.cat([features[i, future_mask_start:, :], features[i, :future_mask_start, :]], dim=0))
-        rearranged_z_start = torch.stack(rearranged_z_start, dim=0)
-        rearranged_features = torch.stack(rearranged_features, dim=0)
-        rearranged_z_future = torch.stack(rearranged_z_future, dim=0)
-        rearranged_z_future_features = torch.stack(rearranged_z_future_features, dim=0)
-        if noise is None:
-            noise = torch.randn_like(rearranged_z_start, device=device)
-        z_noisy = self.q_sample(z_start=rearranged_z_start, t=t, noise=noise)
-        #print('z_noisy', z_noisy.shape)
-        #print('rearranged_features', rearranged_features.shape)
-        #print('t', t.shape)
-        predicted_noise = self.denoiser(z_noisy, t, rearranged_features)
-        predicted_future_state = rearranged_z_start + predicted_noise  # Predict the future state directly
-        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, rearranged_z_start.shape)
-        betas_t = extract(self.betas, t, rearranged_z_start.shape)
-        sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, rearranged_z_start.shape)
-        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
-        # Compute loss based on the mask
-        if loss_type == "l1":
-            loss = F.l1_loss(predicted_future_state, z_denoised, reduction=reduction)
-        elif loss_type == "l2":
-            loss = F.mse_loss(predicted_future_state, z_denoised, reduction=reduction)
-        elif loss_type == "huber":
-            loss = F.smooth_l1_loss(noise * mask, predicted_noise * future_mask, reduction=reduction)
+        betas_t = extract(self.betas, t, z.shape)
+        sqrt_one_minus_alphas_cumprod_t = extract( self.sqrt_one_minus_alphas_cumprod, t, z.shape    )
+        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z.shape)
+        predicted_noise = self.denoiser(z*mask, t, features*mask)
+        z_denoised = sqrt_recip_alphas_t * (z - betas_t * predicted_noise / sqrt_one_minus_alphas_cumprod_t)
+        if t_index == 0:
+            return z_denoised #self.decoder(model_mean, features)
         else:
-            raise NotImplementedError()
-        return loss, z_denoised, z_noisy
+            posterior_variance_t = extract(self.posterior_variance, t, z.shape)
+            noise = torch.randn_like(z)
+            return z_denoised+torch.sqrt(posterior_variance_t) * noise #self.decoder(model_mean + torch.sqrt(posterior_variance_t) * noise, features)
+
 
 
     def configure_optimizers(self):
@@ -250,9 +229,9 @@ class god_dynamight(pl.LightningModule):
         else:
             # Stage 2: Diffusion training where you optimize the denoiser only.
             monitor = "diffusion_loss"
-            stage2_params = list(self.denoiser.parameters())+ list(self.encoder.parameters()) + list(self.decoder.parameters())
-            optimizer = torch.optim.Adam(stage2_params, lr=self.lr)
-            scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=int(1e12))
+            stage2_params = list(self.denoiser.parameters()) #+ list(self.encoder.parameters()) + list(self.decoder.parameters())
+            optimizer = torch.optim.Adam(stage2_params, lr=self.lr/5)
+            scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5 * self.lr, patience=int(1e12))
             return [optimizer], {"scheduler": scheduler, "monitor": monitor}
 
 
@@ -283,6 +262,8 @@ class god_dynamight(pl.LightningModule):
         if noise is None:
             noise = torch.randn_like(z_start, device=device)
         z_noisy = self.q_sample(z_start=z_start, t=t, noise=noise)
+        # print('z_noisy', z_noisy.shape)
+        #print('features', features.shape)
         predicted_noise = self.denoiser(z_noisy, t, features)
         sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z_start.shape)
         betas_t =  extract(self.betas, t, z_start.shape)
@@ -300,7 +281,69 @@ class god_dynamight(pl.LightningModule):
 
         return loss, z_denoised, z_noisy
 
-        
+    def p_losses_forecast(self, z_start, t, features, noise=None, loss_type="l2", reduction="mean", x= None):
+        device = next(self.denoiser.parameters()).device
+
+        B = z_start.shape[0]
+        mask = torch.zeros_like(z_start, device=device)
+        future_mask = torch.zeros_like(z_start, device=device)
+        T = self.timesteps
+        # Compute L (state slice length) and overlap.
+        L_float = (self.prediction_length) / (T)  # state slice length as float
+        L = int(round(L_float))
+        # For each sample in the batch, extract the state slices for diffusion
+        rearranged_z_start = []  # will be a list (length B) of lists (length T) of state slices.
+        rearranged_features = []
+        rearranged_z_future = []
+        rearranged_z_future_features = []
+        for i in range(B):
+            current_t = t[i].item() if isinstance(t, torch.Tensor) else t
+            mask_start = current_t * (L)
+            mask_end = self.context_length + mask_start
+            mask[i, mask_start:mask_end, :] = 1.0
+            future_mask_start = (current_t + 1) * (L)
+            future_mask_end = self.context_length + future_mask_start
+            if future_mask_end > self.prediction_length + self.context_length:
+                future_mask_end = self.prediction_length + self.context_length
+                future_mask_start = max(0, self.prediction_length)
+            future_mask[i, future_mask_start:future_mask_end, :] = 1.0
+            # rearranged_part = torch.cat([z_start[i, mask_start:, :], z_start[i, :mask_start, :]], dim=0)
+            # rearranged_features_part =  torch.cat([features[i, mask_start:, :], features[i, :mask_start, :]], dim=0)
+            # rearranged_z_start.append(rearranged_part)
+            # rearranged_features.append(rearranged_features_part)
+            # rearranged_z_future.append(torch.cat([z_start[i, future_mask_start:, :], z_start[i, :future_mask_start, :]], dim=0))
+            # rearranged_z_future_features.append(torch.cat([features[i, future_mask_start:, :], features[i, :future_mask_start, :]], dim=0))
+        rearranged_z_start = z_start * mask #torch.stack(rearranged_z_start, dim=0)
+        if features is not None:
+            rearranged_features = features#*mask
+        else:
+            rearranged_features = None
+        # rearranged_features = torch.stack(rearranged_features, dim=0)
+        # rearranged_z_future = torch.stack(rearranged_z_future, dim=0)
+        #rearranged_z_future_features = torch.stack(rearranged_z_future_features, dim=0)
+        if noise is None:
+            noise = torch.randn_like(z_start, device=device)
+        z_noisy = self.q_sample(z_start=rearranged_z_start, t=t, noise=noise)
+        #print('z_noisy', z_noisy.shape)
+        #print('rearranged_features', rearranged_features.shape)
+        #print('t', t.shape)
+        predicted_noise = self.denoiser(z_noisy, t, rearranged_features)
+        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, rearranged_z_start.shape)
+        betas_t = extract(self.betas, t, rearranged_z_start.shape)
+        sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, rearranged_z_start.shape)
+        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+        #z_denoised = z_denoised*future_mask
+        # Compute loss based on the mask
+        if loss_type == "l1":
+            loss = F.l1_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction)
+        elif loss_type == "l2":
+            loss = F.mse_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction) #+ F.mse_loss(x_recon*future_mask, x*future_mask, reduction=reduction)   
+        elif loss_type == "huber":
+            loss = F.smooth_l1_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction)
+        else:
+            raise NotImplementedError()
+        return loss, z_denoised, z_noisy
+
 
     @torch.no_grad()
     def p_sample(self, z, t, t_index, features=None):
@@ -453,25 +496,32 @@ class god_dynamight(pl.LightningModule):
 
     def diffusion_training_step(self, data, idx):
         # (Optionally) freeze the encoder and decoder:
-        #self.freeze_encoder_decoder()
+        self.freeze_encoder_decoder()
         # Extract features from the batch.
         x, _, features = self._extract_features(data)
         device = next(self.encoder.parameters()).device
         # Sample diffusion time steps randomly for each example.
         t = torch.randint(0, self.timesteps, (x.shape[0],), device=device).long()
         # Compute diffusion loss, latent (denoised) output, and noise
+        #print('x', x.shape)
+        #print('features', features.shape)
+
         if self.mode== 'Gaussian':
             z_start, mu, log_var = self.encoder(x, t=t, features=features)
         else:
             z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)      
+        # print('z_start', z_start.shape)
+        # print('features', features.shape)
         #elbo_loss, zt, noise = self.p_losses(z_start, t, features  ,loss_type="l2")
-        elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features)
+        elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features,x=x)
         self.log("diffusion_loss", elbo_loss)
         # Optionally, every few epochs, produce a meta-visualization.
-        if self.current_epoch % 2 == 0 and idx == 0:
+        if self.current_epoch % 10 == 0 and idx == 1:
             # Call the refactored visualization function.
+            
             Figure_3_plot_diffusion(self, x, z_start, features, device, vis_dir=self.save_dir,final_step=self.timesteps - 1, step_interval=5)
-            #ani_random = animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
+            
+            animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
             #ani_chosen = self.animate_noise_interpolation(x, t, features=features, sample_idx=0, num_steps=6, baseline_mode="chosen")
         return {"loss": elbo_loss, "elbo_loss": elbo_loss}
     
@@ -543,7 +593,8 @@ class god_dynamight(pl.LightningModule):
             z_start, mu, log_var = self.encoder(x, t=t, features=features)
         else:
             z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)      
-        elbo_loss, zt, noise = self.p_losses(z_start, t, features, loss_type="l2")
+        #elbo_loss, zt, noise = self.p_losses(z_start, t, features, loss_type="l2")
+        elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, loss_type="l2")
         self.log("diffusion_loss", elbo_loss)
         return {"diffusion_loss": elbo_loss, "elbo_loss": elbo_loss, }
 
@@ -596,13 +647,13 @@ class god_dynamight(pl.LightningModule):
         #print("Feature sizes:", [f.shape for f in features])
 
         features = torch.cat(features, dim=-1)
-        # print('features', features.shape)
-        self.use_features=True
+        #print('features', features.shape)
         if self.use_lags:
             lags = lagged_sequence_values(self.lags_seq,  scaled_prior,  torch.cat([scaled_context, scaled_future], dim=1),   dim=1, )
             x = torch.cat([x[:, :, None], lags], dim=-1)
         else:
             x = x[:, :, None]
+        #print('self.use_features', self.use_features)
         if not self.use_features:
             features = None
         # print('x', x.shape)

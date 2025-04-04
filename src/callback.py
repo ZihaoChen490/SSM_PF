@@ -22,6 +22,8 @@ import wandb
 from pytorch_lightning.loggers import WandbLogger
 import random
 from tqdm import tqdm
+
+from src.utils.plot_utils import plot_diffusion_outputs, autoregressive_stitching_reconstruction
 class GradNormCallback(Callback):
     def __init__(self) -> None:
         super().__init__()
@@ -365,7 +367,7 @@ class EvalDiffusionCallback(Callback):
         if (pl_module.current_epoch + 1) % self.eval_every == 0:
             device = next(pl_module.denoiser.parameters()).device
             self.original_state_dict = deepcopy(pl_module.denoiser.state_dict())
-            pl_module.eval()
+            # pl_module.eval()
             assert pl_module.training is False
             for label, state_dict in zip(
                 [""] + [str(rate) for rate in pl_module.ema_rate],
@@ -387,8 +389,8 @@ class EvalDiffusionCallback(Callback):
                     **self.sampler_kwargs,
                 )
             ############### test ##################
-            pl_module.eval()
             total_batches = len(self.test_loader)
+            T= pl_module.timesteps
             with torch.no_grad():
                 for i, batch in enumerate(tqdm(self.test_loader, total=total_batches, desc="Processing batches", leave=False)):
                     past_target = batch["past_target"]
@@ -410,6 +412,7 @@ class EvalDiffusionCallback(Callback):
                                  feat_static_real= batch["feat_static_real"], 
                                  past_time_feat = batch["past_time_feat"],
                                  future_time_feat = batch["future_time_feat"])
+
                     # batch_y = batch_y.to(device)
                     # t = torch.randint(0, pl_module.timesteps, (batch_y.shape[0],), device=device).long()
                     # z_start, pi, mu, log_var, comp_idx = pl_module.encoder(batch_y, t=t, features=features)            
@@ -439,6 +442,9 @@ class EvalDiffusionCallback(Callback):
             assert preds.shape == trues.shape, f"Shape mismatch! preds: {preds.shape}, trues: {trues.shape}"
             true_values = trues[0, :, -1]
             predicted_values = preds[0, :, -1]
+            plot_diffusion_outputs(preds, trues, epoch=pl_module.current_epoch, save_dir=self.save_dir, sample_idx=0)
+            plot_diffusion_outputs(final_latent, z_start, epoch=pl_module.current_epoch, save_dir=self.save_dir, sample_idx=1)
+
             preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
             trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
             mae, mse, rmse, mape, mspe = metric(preds, trues)
@@ -455,9 +461,9 @@ class EvalDiffusionCallback(Callback):
                 trainer.logger.experiment.log({f"val_mse": mse})
                 trainer.logger.experiment.log({f"val_mae": mae})
                 
-            pl_module.denoiser.load_state_dict(
-                self.original_state_dict, strict=True
-            )
+            # pl_module.denoiser.load_state_dict(
+            #     self.original_state_dict, strict=True
+            # )
             pl_module.train()
 
             return mse, mae
@@ -516,8 +522,7 @@ class EvalAutoregressiveDiffusionCallback(Callback):
         if (pl_module.current_epoch + 1) % self.eval_every == 0:
             device = next(pl_module.denoiser.parameters()).device
             self.original_state_dict = deepcopy(pl_module.denoiser.state_dict())
-            pl_module.eval()
-            assert pl_module.training is False
+            #assert pl_module.training is False
             for label, state_dict in zip(
                 [""] + [str(rate) for rate in pl_module.ema_rate],
                 [pl_module.denoiser.state_dict()] + pl_module.ema_state_dicts,
@@ -538,7 +543,6 @@ class EvalAutoregressiveDiffusionCallback(Callback):
                     **self.sampler_kwargs,
                 )
             ############### test ##################
-            pl_module.eval()
             total_batches = len(self.test_loader)
             with torch.no_grad():
                 for i, batch in enumerate(tqdm(self.test_loader)):
@@ -557,10 +561,14 @@ class EvalAutoregressiveDiffusionCallback(Callback):
                     #batch["future_time_feat"] = None
                     batch_y, _, features = pl_module._extract_features(batch)
                     #print(features["past_observed_values"].shape)
-                    outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
-                                 feat_static_real= batch["feat_static_real"], 
-                                 past_time_feat = batch["past_time_feat"],
-                                 future_time_feat = batch["future_time_feat"])
+                    # outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
+                    #              feat_static_real= batch["feat_static_real"], 
+                    #              past_time_feat = batch["past_time_feat"],
+                    #              future_time_feat = batch["future_time_feat"])
+                    t = torch.zeros(batch_y.shape[0], device=device, dtype=torch.long)  # t=0
+                    z_start, pi, mu, log_var, comp_idx  = self.model.encoder(batch_y,t, features) 
+                    reconstruction, final_latent = autoregressive_stitching_reconstruction(pl_module, batch_y, z_start, features, device)
+                    outputs = reconstruction[:, -self.prediction_length:, :]
                     # batch_y = batch_y.to(device)
                     # t = torch.randint(0, pl_module.timesteps, (batch_y.shape[0],), device=device).long()
                     # z_start, pi, mu, log_var, comp_idx = pl_module.encoder(batch_y, t=t, features=features)            
@@ -574,7 +582,7 @@ class EvalAutoregressiveDiffusionCallback(Callback):
                     # z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
                     # x_recon = pl_module.decoder(z_denoised, features)
                     #outputs = x_recon[:, -pl_module.prediction_length:, 0:]
-                    batch_y_slice = batch_y[:, -self.prediction_length:, 0:].to(pl_module.device)
+                    batch_y_slice = batch_y[:, -self.prediction_length:, :].to(pl_module.device)
                     outputs = outputs.detach().cpu().numpy()
                     #x_recon = x_recon.detach().cpu().numpy()
                     batch_y_slice = batch_y_slice.detach().cpu().numpy()
@@ -584,12 +592,15 @@ class EvalAutoregressiveDiffusionCallback(Callback):
                     trues.append(batch_y_slice)
             preds = np.concatenate(preds, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
             trues = np.concatenate(trues, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
+            plot_diffusion_outputs(preds, trues, epoch=pl_module.current_epoch, save_dir=self.save_dir, sample_idx=0)
             # print('preds.shape',preds.shape)
             # print('trues.shape',trues.shape)
             # Ensure correct shape
             assert preds.shape == trues.shape, f"Shape mismatch! preds: {preds.shape}, trues: {trues.shape}"
             true_values = trues[0, :, -1]
             predicted_values = preds[0, :, -1]
+
+
             preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
             trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
             mae, mse, rmse, mape, mspe = metric(preds, trues)
@@ -606,9 +617,8 @@ class EvalAutoregressiveDiffusionCallback(Callback):
                 trainer.logger.experiment.log({f"val_mse": mse})
                 trainer.logger.experiment.log({f"val_mae": mae})
                 
-            pl_module.denoiser.load_state_dict(
-                self.original_state_dict, strict=True
-            )
+            # pl_module.denoiser.load_state_dict(
+            #     self.original_state_dict, strict=True
+            # )
             pl_module.train()
-
             return mse, mae

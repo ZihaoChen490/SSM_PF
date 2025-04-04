@@ -170,7 +170,7 @@ def run_training(cfg: DictConfig):
                 test_loader = test_loader,
                 val_dataset=sampled_test_dataset,
                 save_dir = str(save_dir),
-                eval_every=100,
+                eval_every=20,
             )
         ]
     else:

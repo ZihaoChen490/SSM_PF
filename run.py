@@ -5,7 +5,7 @@ import numpy as np
 
 from omegaconf import OmegaConf, DictConfig
 import os
-from src.utils import metric, create_splitter, MaskInput ,load_pretrained_model
+from src.utils import metric, create_splitter, MaskInput ,load_pretrained_model, load_diffusion_model
 from src.utils.data_utils import prepare_dataset_and_transforms
 import matplotlib.pyplot as plt
 import hydra
@@ -113,7 +113,7 @@ def test_diffusion(config, test=True):
     load_pretrain_epochs = config.get("load_pretrain_epochs", 1000)
     if test:
         pretrain_ckpt_path = save_dir / f"diff_epoch_{str(int(load_pretrain_epochs)-1)}.ckpt"    
-        model=load_pretrained_model(model, pretrain_ckpt_path, device)
+        model= load_diffusion_model(model, pretrain_ckpt_path, device)
     test_mse, test_mae = test_diffusion_model(config, model, test_loader, device, save_dir, test)
     return test_mse, test_mae
 
@@ -284,7 +284,9 @@ def test_diffusion_model(config, model, test_loader, device, save_dir, test=True
             batch["future_target"] = torch.zeros(past_target.shape[0], prediction_length, device=device)
             #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
             batch = to_device(batch, device)
+
             batch_y, _, features = model._extract_features(batch)
+
             #print(features["past_observed_values"].shape)
             outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
                             feat_static_real= batch["feat_static_real"], 
