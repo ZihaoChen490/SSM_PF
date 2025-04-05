@@ -1474,8 +1474,8 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None
             future_mask_start = max(0, total_length - model.context_length)
         current_future_mask[:, future_mask_start:future_mask_end, :] = 1.0
         t_cur = torch.full((B,), cur_t, device=device, dtype=torch.long)
-        z_noisy = model.q_sample(z_start=z_start, t=t_cur)
-
+        #z_noisy = model.q_sample(z_start=z_start, t=t_cur)
+        z_noisy = model.q_sample_dirchelet(z_start, t, pi, mu, log_var)
         # Denoise.
         if features is not None:
             current_features = features #* current_mask
@@ -1580,12 +1580,55 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None
     axs[1].legend(fontsize="small")
 
     # Subplot 2: Noise Distribution.
-    axs[2].hist(z_rand_hist, bins=30, color="lightgray", alpha=0.7, label="Noise Distribution")
+    # First, plot histogram as you already have
+    axs[2].hist(z_rand_hist, bins=30, density=True, color="lightgray", alpha=0.7, label="Noise Distribution")
+
+    # Prepare and plot the PDF from your model at timestep=0 (initial latent distribution)
+    from scipy.stats import norm
+
+    # Assuming 1D latent_dim for clarity
+    latent_dim = 0  
+
+    # Extract parameters for sample_idx at timestep 0
+    mu_t0 = mu[sample_idx, 0].detach().cpu().numpy()          # shape: [num_components, latent_dim]
+    std_t0 = torch.exp(0.5 * log_var[sample_idx, 0]).detach().cpu().numpy()  # shape: [num_components, latent_dim]
+    pi_t0 = pi[sample_idx, 0].detach().cpu().numpy()          # shape: [num_components]
+
+    x_vals = np.linspace(-5, 5, 500)  # Adjust range if needed
+
+    # Plot each Gaussian component individually
+    for comp_idx in range(len(pi_t0)):
+        component_pdf = pi_t0[comp_idx] * norm.pdf(
+            x_vals, 
+            mu_t0[comp_idx, latent_dim], 
+            std_t0[comp_idx, latent_dim]
+        )
+        axs[2].plot(
+            x_vals, 
+            component_pdf, 
+            linewidth=1.5,
+            label=f"Component {comp_idx} (π={pi_t0[comp_idx]:.2f})"
+        )
+
+    # Plot combined PDF clearly (weighted sum of all components)
+    combined_pdf = np.sum([
+        pi_t0[comp_idx] * norm.pdf(
+            x_vals, 
+            mu_t0[comp_idx, latent_dim], 
+            std_t0[comp_idx, latent_dim]
+        ) for comp_idx in range(len(pi_t0))
+    ], axis=0)
+
+    axs[2].plot(x_vals, combined_pdf, color='blue', linewidth=2, linestyle='--', label="Combined PDF")
+
+    # Add vertical line for current latent
     init_val = noisy_latent_sequence[0][ref_idx]
     vline = axs[2].axvline(x=init_val, color="red", lw=2, label="Current Latent")
-    axs[2].set_xlabel("Value")
-    axs[2].set_ylabel("Frequency")
-    axs[2].set_title("Noise Dist. (t=0)")
+
+    # Finalize subplot 2
+    axs[2].set_xlabel("Latent Value")
+    axs[2].set_ylabel("Density")
+    axs[2].set_title("Latent Distribution with Model PDF (t=0)")
     axs[2].legend(fontsize="small")
 
     # Subplot 3: Latent Signals.

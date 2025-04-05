@@ -257,6 +257,34 @@ class god_dynamight(pl.LightningModule):
         sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape )
         return (sqrt_alphas_cumprod_t * z_start + sqrt_one_minus_alphas_cumprod_t * noise )
 
+
+    def q_sample_dirchelet(self, z_start, t, pi, mu, log_var, noise=None):
+        device = z_start.device
+        B, T, latent_dim = z_start.shape
+        num_components = pi.shape[-1]
+
+        if noise is None:
+            # Convert log_var to std
+            std = torch.exp(0.5 * log_var)
+
+            # Sample component indices from pi
+            pi_flat = pi.view(-1, num_components)
+            comp_idx = torch.multinomial(pi_flat, num_samples=1).view(B, T)
+
+            # Gather chosen mu and std using the sampled indices
+            comp_idx_expanded = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
+            chosen_mu = torch.gather(mu, 2, comp_idx_expanded).squeeze(2)       # [B, T, latent_dim]
+            chosen_std = torch.gather(std, 2, comp_idx_expanded).squeeze(2)     # [B, T, latent_dim]
+
+            # Sample structured noise from chosen Gaussian components
+            noise = chosen_mu + chosen_std * torch.randn_like(chosen_std, device=device)
+
+        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, z_start.shape)
+        sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
+        
+        return sqrt_alphas_cumprod_t * z_start + sqrt_one_minus_alphas_cumprod_t * noise
+
+
     def p_losses(self,   z_start, t,        features=None,   noise=None,        loss_type="l2",  reduction="mean",    ):
         device = next(self.denoiser.parameters()).device
         if noise is None:

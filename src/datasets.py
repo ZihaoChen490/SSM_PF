@@ -548,6 +548,8 @@ def get_gts_dataset(dataset_name, prediction_length):
                 with open(dataset_file_path, 'r') as file:
                     data = file.readlines()
                     dataset_length = len(data)
+                    print('dataset_length:',dataset_length)
+                    print('prediction_length:',prediction_length)
                     return dataset_length == prediction_length
         return False
 
@@ -575,7 +577,7 @@ def get_gts_dataset(dataset_name, prediction_length):
             )
     elif dataset_name in ["ETTh1", "ETTh2", "ETTm1", "ETTm2"]:
         if not dataset_exists_and_correct_length(wiki_dataset_path, prediction_length):
-            ds = get_ETT_datasets(dataset_name, prediction_length=prediction_length, regenerate=False)
+            ds = get_ETT_datasets(dataset_name, prediction_length=prediction_length, regenerate=True)
         else:
             print(f"{dataset_name} dataset already exists with the correct length.")
             ds = get_ETT_datasets(dataset_name, prediction_length=prediction_length, regenerate=False)

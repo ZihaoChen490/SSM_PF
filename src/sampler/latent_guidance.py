@@ -259,7 +259,8 @@ class latentGuidance(torch.nn.Module):
         if features is not None:
             orig_features = features
             features = features.repeat_interleave(self.num_samples, dim=0)
-        
+        else:
+            orig_features = None
         #print('observation 1:', observation.shape)
         # base_scale = self.scale / (
         #     context_mask.sum() / torch.ones_like(context_mask).sum()
@@ -269,6 +270,7 @@ class latentGuidance(torch.nn.Module):
         #print('pred 1 after guide:', pred.shape)
         pred = pred[:, :, :].reshape(batch_size,self.num_samples, length, ch)
         pred = pred.mean(dim=1)
+        pred = self.model.decoder(pred, orig_features)
         #print('pred 2 after reshape:', pred.shape)
         #print('pred 3 decoder:', pred.shape)
         return pred[:,-self.prediction_length:,:]
