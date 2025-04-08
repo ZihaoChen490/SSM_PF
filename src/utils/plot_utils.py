@@ -1515,7 +1515,7 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None
             else:
                 current_features = features
                 cur_feat = None
-            predicted_noise = model.denoiser(z_noisy * current_mask, t=t_cur, features=current_features)
+            predicted_noise = model.denoiser(z_noisy, t=t_cur, features=features)
             sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
             betas_t = extract(model.betas, t_cur, z_start.shape)
             sqrt_one_minus_alphas_cumprod_t = extract(model.sqrt_one_minus_alphas_cumprod, t_cur, z_start.shape)
