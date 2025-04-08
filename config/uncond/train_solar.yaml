@@ -41,3 +41,4 @@ wandb:
 ckpt_path: null
 missing_data_configs: null
 num_components: 5
+consistency_mode: false

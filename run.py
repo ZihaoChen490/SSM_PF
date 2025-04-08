@@ -22,8 +22,8 @@ from tqdm import tqdm
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name=None)
 def main(cfg: DictConfig):
-    mse, mae = test(cfg)
-    #mse, mae = test_diffusion(cfg)
+    #mse, mae = test(cfg)
+    mse, mae = test_diffusion(cfg)
 
 def visual(true, preds=None, name='./pic/test.pdf'):
     """

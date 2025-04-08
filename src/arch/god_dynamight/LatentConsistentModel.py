@@ -168,7 +168,7 @@ class god_dynamight(pl.LightningModule):
 
         self.denoiser = DynamightDenoiser(**backbone_parameters, num_features=num_features,init_skip=init_skip,)        
         self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=init_skip,    )
-        self.ema_rate = []  # [0.9999]
+        self.ema_rate = [0.9999]
         self.ema_state_dicts = [copy.deepcopy(self.denoiser.state_dict())
             for _ in range(len(self.ema_rate))]
         self.full_series_dict = {}
@@ -782,7 +782,6 @@ class god_dynamight(pl.LightningModule):
         for i in reversed(range(0, self.timesteps)):
             t = torch.full((num_samples,), i, device=device, dtype=torch.long)
             samples = self.p_sample(samples, t, i, features=None)
-            samples = self.decoder(samples)
         samples = samples.cpu().numpy()
 
         if return_lags:

@@ -1,4 +1,3 @@
-
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
@@ -893,7 +892,7 @@ def autoregressive_stitching_reconstruction(model, x, z_start, features, device)
     Reconstruct the full latent by autoregressively stitching together denoised segments.
     For each diffusion step, the useful (future) region of the denoised latent is computed,
     and its values overwrite the corresponding indices in a final latent tensor.
-    This implements the “last denoised segment” strategy (no averaging in the overlap).
+    This implements the "last denoised segment" strategy (no averaging in the overlap).
 
     Args:
         model: The diffusion model containing encoder, denoiser, decoder, and diffusion parameters.
@@ -1285,7 +1284,7 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
 
 
 
-def plot_autoregressive_latents(z_start, z_noisy, final_latent, sample_idx=0, save_dir=None):
+def plot_autoregressive_latents(z_start, seq, final_latent, sample_idx=0, save_dir=None):
     """
     Plot the evolution of the latent representations:
       - z_start: The original latent computed by the encoder (t=0).
@@ -1307,40 +1306,40 @@ def plot_autoregressive_latents(z_start, z_noisy, final_latent, sample_idx=0, sa
     Returns:
         fig (matplotlib.figure.Figure): The created figure.
     """
-    import matplotlib.pyplot as plt
-    import numpy as np
-    from pathlib import Path
-    import wandb
-
-    # Extract the first channel (for visualization) for the given sample.
-    z_start_np = z_start[sample_idx, :, 0].detach().cpu().numpy()
-    z_noisy_np = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
-    final_latent_np = final_latent[sample_idx, :, 0].detach().cpu().numpy()
+    # 创建图像
+    fig, ax = plt.subplots(figsize=(10, 6))
     
-    time_axis = np.arange(z_start_np.shape[0])
+    # 绘制初始潜在表示
+    ax.plot(z_start[sample_idx, :, 0].cpu().numpy(), label='Initial', color='blue')
     
-    # Create the figure.
-    fig, ax = plt.subplots(figsize=(12, 6))
-    ax.plot(time_axis, z_start_np, label="Initial Latent (z_start)", marker='o', lw=2)
-    ax.plot(time_axis, z_noisy_np, label="Noisy Latent (z_noisy)", marker='x', lw=2)
-    ax.plot(time_axis, final_latent_np, label="Final Stitched Latent", marker='s', lw=2)
-    ax.set_xlabel("Time Step")
-    ax.set_ylabel("Latent Value (Channel 0)")
-    ax.set_title("Autoregressive Diffusion Latent Evolution")
+    # 绘制序列
+    for i, z in enumerate(seq):
+        ax.plot(z[sample_idx, :, 0].cpu().numpy(), label=f'Step {i}', alpha=0.5)
+    
+    # 绘制最终潜在表示
+    ax.plot(final_latent[sample_idx, :, 0].cpu().numpy(), label='Final', color='red')
+    
+    # 添加图例和标签
     ax.legend()
-    fig.tight_layout()
+    ax.set_title('Autoregressive Latents')
+    ax.set_xlabel('Time')
+    ax.set_ylabel('Value')
+    ax.grid(True)
     
-    # Save and log the figure.
-    if save_dir is not None:
-        save_dir = Path(save_dir)
-        save_dir.mkdir(parents=True, exist_ok=True)
-        out_path = save_dir / "autoregressive_latents.png"
-        fig.savefig(str(out_path))
-        wandb.log({"autoregressive_latents": wandb.Image(str(out_path))})
-    else:
-        wandb.log({"autoregressive_latents": wandb.Image(fig)})    
+    # 保存图像
+    if save_dir:
+        os.makedirs(save_dir, exist_ok=True)
+        plt.savefig(os.path.join(save_dir, f'autoregressive_latents_{sample_idx}.png'))
+    
+    # 记录到wandb（如果已初始化）
+    try:
+        import wandb
+        if wandb.run is not None:
+            wandb.log({"autoregressive_latents": wandb.Image(fig)})
+    except (ImportError, AttributeError):
+        pass
+    
     return fig
-
 
 
 def plot_diffusion_outputs(preds, trues, epoch, save_dir, sample_idx=0):
