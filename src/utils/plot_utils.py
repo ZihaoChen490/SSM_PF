@@ -1458,51 +1458,83 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None
     L_float = (total_length) / (T-1)  # state slice length as float
     L = int(round(L_float))
     # Loop over all diffusion steps to simulate evolution.
-    for cur_t in range(model.timesteps):
-        current_mask = torch.zeros_like(z_start, device=device)
-        current_future_mask = torch.zeros_like(z_start, device=device)
-        # New mask indices: incorporate the context window.
-        mask_start = cur_t * (L)
-        mask_end = model.context_length + mask_start
-        current_mask[:, mask_start:mask_end, :] = 1.0
+    
+    
+    if model.consistency_mode:
+        for cur_t in range(model.timesteps):
+            current_mask = torch.zeros_like(z_start, device=device)
+            current_future_mask = torch.zeros_like(z_start, device=device)
+            # New mask indices: incorporate the context window.
+            mask_start = cur_t * (L)
+            mask_end = model.context_length + mask_start
+            current_mask[:, mask_start:mask_end, :] = 1.0
 
-        # New future mask: similarly include the context.
-        future_mask_start = (cur_t + 1) * (L)
-        future_mask_end = model.context_length + future_mask_start
-        if future_mask_end > total_length:
-            future_mask_end = total_length
-            future_mask_start = max(0, total_length - model.context_length)
-        current_future_mask[:, future_mask_start:future_mask_end, :] = 1.0
-        t_cur = torch.full((B,), cur_t, device=device, dtype=torch.long)
-        #z_noisy = model.q_sample(z_start=z_start, t=t_cur)
-        z_noisy = model.q_sample_dirchelet(z_start, t, pi, mu, log_var)
-        # Denoise.
-        if features is not None:
-            current_features = features #* current_mask
-            cur_feat = current_features[sample_idx].unsqueeze(0)
-        else:
-            current_features = features
-            cur_feat = None
-        predicted_noise = model.denoiser(z_noisy * current_mask, t=t_cur, features=current_features)
-        sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
-        betas_t = extract(model.betas, t_cur, z_start.shape)
-        sqrt_one_minus_alphas_cumprod_t = extract(model.sqrt_one_minus_alphas_cumprod, t_cur, z_start.shape)
-        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
-        # Decode reconstruction.
-        z_dec = z_denoised[sample_idx].detach()
-        if z_dec.dim() == 1:
-            z_dec = z_dec.unsqueeze(-1)
-        z_dec = z_dec.unsqueeze(0)
-        x_recon_current = model.decoder(z_dec, cur_feat)
-        recon_sample = x_recon_current[0, :, 0].detach().cpu().numpy()
-        recon_sequence.append(recon_sample)
+            # New future mask: similarly include the context.
+            future_mask_start = (cur_t + 1) * (L)
+            future_mask_end = model.context_length + future_mask_start
+            if future_mask_end > total_length:
+                future_mask_end = total_length
+                future_mask_start = max(0, total_length - model.context_length)
+            current_future_mask[:, future_mask_start:future_mask_end, :] = 1.0
+            t_cur = torch.full((B,), cur_t, device=device, dtype=torch.long)
+            #z_noisy = model.q_sample(z_start=z_start, t=t_cur)
+            z_noisy = model.q_sample_dirchelet(z_start, t_cur, pi, mu, log_var)
+            # Denoise.
+            if features is not None:
+                current_features = features #* current_mask
+                cur_feat = current_features[sample_idx].unsqueeze(0)
+            else:
+                current_features = features
+                cur_feat = None
+            predicted_noise = model.denoiser(z_noisy * current_mask, t=t_cur, features=current_features)
+            sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
+            betas_t = extract(model.betas, t_cur, z_start.shape)
+            sqrt_one_minus_alphas_cumprod_t = extract(model.sqrt_one_minus_alphas_cumprod, t_cur, z_start.shape)
+            z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+            # Decode reconstruction.
+            z_dec = z_denoised[sample_idx].detach()
+            if z_dec.dim() == 1:
+                z_dec = z_dec.unsqueeze(-1)
+            z_dec = z_dec.unsqueeze(0)
+            x_recon_current = model.decoder(z_dec, cur_feat)
+            recon_sample = x_recon_current[0, :, 0].detach().cpu().numpy()
+            recon_sequence.append(recon_sample)
 
-        # Save noisy and denoised latent signals (first channel).
-        noisy_latent = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
-        denoised_latent = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
-        noisy_latent_sequence.append(noisy_latent)
-        denoised_latent_sequence.append(denoised_latent)
+            # Save noisy and denoised latent signals (first channel).
+            noisy_latent = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
+            denoised_latent = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
+            noisy_latent_sequence.append(noisy_latent)
+            denoised_latent_sequence.append(denoised_latent)
+    else:
+        for cur_t in range(model.timesteps):
+            t_cur = torch.full((B,), cur_t, device=device, dtype=torch.long)
+            z_noisy = model.q_sample(z_start=z_start, t=t_cur)
+            # Denoise.
+            if features is not None:
+                current_features = features #* current_mask
+                cur_feat = current_features[sample_idx].unsqueeze(0)
+            else:
+                current_features = features
+                cur_feat = None
+            predicted_noise = model.denoiser(z_noisy * current_mask, t=t_cur, features=current_features)
+            sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
+            betas_t = extract(model.betas, t_cur, z_start.shape)
+            sqrt_one_minus_alphas_cumprod_t = extract(model.sqrt_one_minus_alphas_cumprod, t_cur, z_start.shape)
+            z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+            # Decode reconstruction.
+            z_dec = z_denoised[sample_idx].detach()
+            if z_dec.dim() == 1:
+                z_dec = z_dec.unsqueeze(-1)
+            z_dec = z_dec.unsqueeze(0)
+            x_recon_current = model.decoder(z_dec, cur_feat)
+            recon_sample = x_recon_current[0, :, 0].detach().cpu().numpy()
+            recon_sequence.append(recon_sample)
 
+            # Save noisy and denoised latent signals (first channel).
+            noisy_latent = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
+            denoised_latent = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
+            noisy_latent_sequence.append(noisy_latent)
+            denoised_latent_sequence.append(denoised_latent)
 
     original_latent = z_start[sample_idx, :, 0].detach().cpu().numpy()
     x_sample = x[sample_idx, :, 0].detach().cpu().numpy()
