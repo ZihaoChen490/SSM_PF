@@ -1,32 +1,51 @@
+# Basic Model Configuration
 model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
 use_features: False
 use_lags: False
+
+# Dataset Configuration
 dataset: weather
 freq: D
-context_length: 360 # 360 for `D`
-prediction_length: 30 # 30 for `D`
+context_length: 360
+prediction_length: 30
+
+# Training Parameters
 lr: 1.e-3
-init_skip: False
 gradient_clip_val: 0.5
 max_epochs: 1000
 num_batches_per_epoch: 128
 batch_size: 32
-# Used only in callback,
-# the final evaluation uses 100 samples
-num_samples: 4
+pretrain_epochs: 100
+load_pretrain_epochs: 100
+do_pretrain: true
+do_consistency: false
+
+# Sampler Configuration
 sampler: ddpm
 sampler_params:
   guidance: quantile
   scale: 2
+num_samples: 4  # Used only in callback, final evaluation uses 100 samples
+
+# Evaluation Configuration
 use_validation_set: True
 eval_every: 50
 device: cuda:0
 setup: forecasting
-pretrain_epochs: 100
 
+# Diffusion Mode Configuration
+# 'traditional': Complete sequence diffusion (default)
+# 'autoregressive': Autoregressive diffusion mode
+diffusion_mode: traditional
 
+# Other Configuration
+num_components: 7
+missing_data_configs: null
+ckpt_path: null
+
+# Experiment Configuration
 log_dir: "diffbyol"
 fast_dev_run: false
 seed: 49
@@ -36,11 +55,4 @@ wandb:
   name: "chen_experiment_3"
   project: "diffbyol"
   entity: "956646192"
-
-ckpt_path: null
-missing_data_configs: null
-do_consistency: false
-do_pretrain: true
-load_pretrain_epochs: 100
-num_components: 7
-consistency_mode: false
+diffusion_mode: traditional

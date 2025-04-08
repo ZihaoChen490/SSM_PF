@@ -1096,7 +1096,36 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
 
     T = model.timesteps
     total_length = model.prediction_length
-    if model.consistency_mode:
+
+    if model.diffusion_mode=="traditional":
+        for cur_t in range(model.timesteps):
+            # Create a time tensor for the current step.
+            t_cur = torch.full((x.shape[0],), cur_t, device=device, dtype=torch.long)
+            z_noisy = model.q_sample(z_start=z_start, t=t_cur)
+            if features is not None:
+                current_features = features
+                cur_feat = current_features[sample_idx].unsqueeze(0)
+            else:
+                current_features = features
+                cur_feat = None
+            # Denoise.
+            predicted_noise = model.denoiser(z_noisy , t=t_cur, features=current_features)
+            sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
+            betas_t = extract(model.betas, t_cur, z_start.shape)
+            sqrt_one_minus_alphas_cumprod_t = extract(model.sqrt_one_minus_alphas_cumprod, t_cur, z_start.shape)
+            z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+            # Decode the denoised latent.
+            z_dec = (z_denoised)[sample_idx].detach()
+            if z_dec.dim() == 1:
+                z_dec = z_dec.unsqueeze(-1)
+            z_dec = z_dec.unsqueeze(0)
+            x_recon_current = model.decoder(z_dec,cur_feat )
+            
+            # Save outputs for current diffusion step.
+            reconstructed_signals[cur_t] = x_recon_current[0, :, 0].detach().cpu().numpy()
+            noisy_latents[cur_t] = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
+            denoised_latents[cur_t] = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
+    else:
         L_float = ( total_length) / (T-1)  # state slice length as float
         L = int(round(L_float))
         # Loop over all diffusion steps to simulate evolution using the new mask logic.
@@ -1125,34 +1154,6 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
             z_noisy = model.q_sample(z_start=z_start_masked, t=t_cur)
             if features is not None:
                 current_features = features #* current_mask
-                cur_feat = current_features[sample_idx].unsqueeze(0)
-            else:
-                current_features = features
-                cur_feat = None
-            # Denoise.
-            predicted_noise = model.denoiser(z_noisy , t=t_cur, features=current_features)
-            sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
-            betas_t = extract(model.betas, t_cur, z_start.shape)
-            sqrt_one_minus_alphas_cumprod_t = extract(model.sqrt_one_minus_alphas_cumprod, t_cur, z_start.shape)
-            z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
-            # Decode the denoised latent.
-            z_dec = (z_denoised)[sample_idx].detach()
-            if z_dec.dim() == 1:
-                z_dec = z_dec.unsqueeze(-1)
-            z_dec = z_dec.unsqueeze(0)
-            x_recon_current = model.decoder(z_dec,cur_feat )
-            
-            # Save outputs for current diffusion step.
-            reconstructed_signals[cur_t] = x_recon_current[0, :, 0].detach().cpu().numpy()
-            noisy_latents[cur_t] = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
-            denoised_latents[cur_t] = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
-    else:
-        for cur_t in range(model.timesteps):
-            # Create a time tensor for the current step.
-            t_cur = torch.full((x.shape[0],), cur_t, device=device, dtype=torch.long)
-            z_noisy = model.q_sample(z_start=z_start, t=t_cur)
-            if features is not None:
-                current_features = features
                 cur_feat = current_features[sample_idx].unsqueeze(0)
             else:
                 current_features = features
@@ -1459,7 +1460,7 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None
     # Loop over all diffusion steps to simulate evolution.
     
     
-    if model.consistency_mode:
+    if model.diffusion_mode=="autoregressive":
         for cur_t in range(model.timesteps):
             current_mask = torch.zeros_like(z_start, device=device)
             current_future_mask = torch.zeros_like(z_start, device=device)
@@ -1504,7 +1505,7 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None
             denoised_latent = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
             noisy_latent_sequence.append(noisy_latent)
             denoised_latent_sequence.append(denoised_latent)
-    else:
+    elif model.diffusion_mode=="tranditional":
         for cur_t in range(model.timesteps):
             t_cur = torch.full((B,), cur_t, device=device, dtype=torch.long)
             z_noisy = model.q_sample(z_start=z_start, t=t_cur)

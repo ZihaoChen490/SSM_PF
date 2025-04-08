@@ -27,7 +27,7 @@ cfg.num_samples=100
 cfg.prediction_length=192
 cfg.use_lags=True 
 cfg.use_features=False 
-cfg.consistency_mode=False 
+cfg.diffusion_mode = "traditional"
 cfg.sampler="ddpm" 
 cfg.sampler_params.scale=1.0
 

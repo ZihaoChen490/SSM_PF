@@ -39,6 +39,7 @@ import os
 import tarfile
 from pathlib import Path
 from urllib import request
+import json
 
 from gluonts.dataset.common import load_datasets
 from gluonts.dataset.repository.datasets import  get_download_path, JsonLinesWriter
@@ -535,25 +536,35 @@ def get_gts_dataset(dataset_name, prediction_length):
     Path(default_dataset_path).mkdir(parents=True, exist_ok=True)
 
     def dataset_exists_and_correct_length(dataset_path, prediction_length):
-        # Check if dataset exists and length matches prediction_length
-        if dataset_path.exists():
-            # Check if the path points to a directory or a file
-            dataset_file_path = dataset_path / "train"  # Assuming 'train' is the file to check
-            if os.path.isdir(dataset_file_path):
-                print(f"Error: {dataset_file_path} is a directory, not a file.")
-                return False
+        # Check if dataset exists and has correct structure
+        if not dataset_path.exists():
+            return False
             
-            # If it's a file, read its contents and check the length
-            if os.path.isfile(dataset_file_path):
-                with open(dataset_file_path, 'r') as file:
-                    data = file.readlines()
-                    dataset_length = len(data)
-                    print('dataset_length:',dataset_length)
-                    print('prediction_length:',prediction_length)
-                    return dataset_length == prediction_length
-        return False
+        # Check if metadata file exists
+        metadata_path = dataset_path / "metadata.json"
+        if not metadata_path.exists():
+            return False
+            
+        # Check if train and test directories exist
+        train_path = dataset_path / "train"
+        test_path = dataset_path / "test"
+        if not (train_path.exists() and test_path.exists()):
+            return False
+            
+        # Load metadata to check prediction length
+        try:
+            with open(metadata_path, 'r') as f:
+                metadata = json.load(f)
+                if metadata.get('prediction_length') != prediction_length:
+                    print(f"Prediction length mismatch: expected {prediction_length}, got {metadata.get('prediction_length')}")
+                    return False
+        except Exception as e:
+            print(f"Error reading metadata: {e}")
+            return False
+            
+        return True
 
-    # Load or generate dataset based on existence and length
+    # Load or generate dataset based on existence and structure
     if dataset_name == "wiki2000_nips":
         if not dataset_exists_and_correct_length(wiki_dataset_path, prediction_length):
             if not wiki_dataset_path.exists():
@@ -569,7 +580,7 @@ def get_gts_dataset(dataset_name, prediction_length):
                 test=wiki_dataset_path / "test",
             )
         else:
-            print(f"{dataset_name} dataset already exists with the correct length.")
+            print(f"{dataset_name} dataset already exists with correct structure and prediction length.")
             ds = load_datasets(
                 metadata=wiki_dataset_path / "metadata",
                 train=wiki_dataset_path / "train",
@@ -579,15 +590,21 @@ def get_gts_dataset(dataset_name, prediction_length):
         if not dataset_exists_and_correct_length(wiki_dataset_path, prediction_length):
             ds = get_ETT_datasets(dataset_name, prediction_length=prediction_length, regenerate=True)
         else:
-            print(f"{dataset_name} dataset already exists with the correct length.")
+            print(f"{dataset_name} dataset already exists with correct structure and prediction length.")
             ds = get_ETT_datasets(dataset_name, prediction_length=prediction_length, regenerate=False)
     else:
         if not dataset_exists_and_correct_length(wiki_dataset_path, prediction_length):
             ds = get_dataset(dataset_name, prediction_length=prediction_length, regenerate=True)
         else:
-            print(f"{dataset_name} dataset already exists with the correct length.")
+            print(f"{dataset_name} dataset already exists with correct structure and prediction length.")
             ds = get_dataset(dataset_name, prediction_length=prediction_length, regenerate=False)
 
+    # Verify dataset separation
+    train_samples = list(ds.train)
+    test_samples = list(ds.test)
+    print(f"Train samples: {len(train_samples)}, Test samples: {len(test_samples)}")
+    
+    # Add global start index to metadata
     ds = inject_custom_metadata(ds, key="global_start_idx", value_fn=timestamp_to_index)
     return ds
 

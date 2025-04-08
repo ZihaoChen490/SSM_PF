@@ -95,11 +95,12 @@ class god_dynamight(pl.LightningModule):
         lr: float = 1e-3,
         init_skip=True,
         pretrain_mode=True,
-        consistency_mode=False,
+        diffusion_mode="traditional",  # Changed from consistency_mode to diffusion_mode
+        num_components =5
     ):
         super().__init__()
         self.pretrain_mode=pretrain_mode
-        self.consistency_mode=consistency_mode
+        self.diffusion_mode=diffusion_mode  # Changed from consistency_mode to diffusion_mode
         self.regularization = 'kl'
         self.adv_weight =0.2
         self.regularization_weight = 0.2

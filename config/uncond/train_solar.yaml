@@ -41,4 +41,7 @@ wandb:
 ckpt_path: null
 missing_data_configs: null
 num_components: 5
-consistency_mode: false
+# 扩散模式选择
+# 'traditional': 传统的完整序列扩散（默认）
+# 'autoregressive': 自回归扩散模式
+diffusion_mode: traditional

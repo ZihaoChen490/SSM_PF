@@ -39,7 +39,7 @@ def create_model(config):
             lr=config["lr"],
             init_skip=config["init_skip"],
             num_components=config["num_components"],
-            consistency_mode=config["consistency_mode"]
+            diffusion_mode=config["diffusion_mode"]
         )
     return model
 
@@ -61,7 +61,7 @@ def load_model(cfg):
 
 def load_datasets(config):
 
-    # Use training script’s dataset preparation for consistency
+    # Use training script's dataset preparation for consistency
     training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(config)
     num_rolling_evals = int(len(dataset.test) / len(dataset.train))
 

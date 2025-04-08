@@ -1,5 +1,3 @@
-
-
 import torch
 
 from gluonts.dataset.split import OffsetSplitter
@@ -55,7 +53,7 @@ def create_dynamight_model(config):
             lr=config["lr"],
             init_skip=config["init_skip"],
             num_components=config["num_components"],
-            consistency_mode=config["consistency_mode"]
+            diffusion_mode=config["diffusion_mode"]
         )
     model.to(config["device"])
     return model

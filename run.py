@@ -22,8 +22,10 @@ from tqdm import tqdm
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name=None)
 def main(cfg: DictConfig):
-    #mse, mae = test(cfg)
-    mse, mae = test_diffusion(cfg)
+    if cfg.do_pretrain:
+        mse, mae = test_pretrain(cfg)
+    else:
+        mse, mae = test_diffusion(cfg)
 
 def visual(true, preds=None, name='./pic/test.pdf'):
     """
@@ -96,7 +98,7 @@ def prepare_test_dataloader(config, is_train=False):
     return test_loader, model, device, save_dir
 
 
-def test(config, test=True):
+def test_pretrain(config, test=True):
     test_loader, model, device, save_dir=prepare_test_dataloader(config, test)
 
     load_pretrain_epochs = config.get("load_pretrain_epochs", 1000)
@@ -112,7 +114,7 @@ def test_diffusion(config, test=True):
 
     load_pretrain_epochs = config.get("load_pretrain_epochs", 1000)
     if test:
-        pretrain_ckpt_path = save_dir / f"diff_epoch_{str(int(load_pretrain_epochs)-1)}.ckpt"    
+        pretrain_ckpt_path = save_dir / f"diff_{model.diffusion_mode}_epoch_{str(int(load_pretrain_epochs)-1)}.ckpt"    
         model= load_diffusion_model(model, pretrain_ckpt_path, device)
     test_mse, test_mae = test_diffusion_model(config, model, test_loader, device, save_dir, test)
     return test_mse, test_mae

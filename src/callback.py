@@ -279,7 +279,7 @@ class EvaluateCallback(Callback):
                     tss_pytorch, forecasts_pytorch
                 )
                 metrics_pytorch["CRPS"] = metrics_pytorch["mean_wQuantileLoss"]
-                ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_epoch_{pl_module.current_epoch}.ckpt"
+                ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_{pl_module.diffusion_mode}_epoch_{pl_module.current_epoch}.ckpt"
                 torch.save(
                     pl_module.state_dict(),
                     ckpt_path_2,
@@ -360,6 +360,8 @@ class EvalDiffusionCallback(Callback):
             self.Guidance = latentDDIMGuidance
         elif sampler == "csm":
             self.Guidance = ConsistencyGuidance
+        elif sampler == "auto_ddpm":
+            self.Guidance = latentDDPMAutoReGuidance
         else:
             raise ValueError(f"Unknown sampler type: {sampler}")
 
@@ -375,7 +377,7 @@ class EvalDiffusionCallback(Callback):
             ):
                 pl_module.denoiser.load_state_dict(state_dict, strict=True)
                 pl_module.to(device)
-                ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_epoch_{pl_module.current_epoch}.ckpt"
+                ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_{pl_module.diffusion_mode}_epoch_{pl_module.current_epoch}.ckpt"
                 torch.save(
                     pl_module.state_dict(),
                     ckpt_path_2,
@@ -529,7 +531,7 @@ class EvalAutoregressiveDiffusionCallback(Callback):
             ):
                 pl_module.denoiser.load_state_dict(state_dict, strict=True)
                 pl_module.to(device)
-                ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_epoch_{pl_module.current_epoch}.ckpt"
+                ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_{pl_module.diffusion_mode}_epoch_{pl_module.current_epoch}.ckpt"
                 torch.save(
                     pl_module.state_dict(),
                     ckpt_path_2,

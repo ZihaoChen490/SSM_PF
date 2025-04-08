@@ -69,12 +69,12 @@ class god_dynamight(pl.LightningModule):
         lr: float = 1e-3,
         init_skip=True,
         pretrain_mode=True,
-        consistency_mode=False,
+        diffusion_mode="traditional",
         num_components =5
     ):
         super().__init__()
         self.pretrain_mode=pretrain_mode
-        self.consistency_mode=consistency_mode
+        self.diffusion_mode=diffusion_mode
         self.regularization = 'kl'
         self.adv_weight =0.2
         self.regularization_weight = 0.2
@@ -181,7 +181,7 @@ class god_dynamight(pl.LightningModule):
 
 
     @torch.no_grad()
-    def p_sample_forecast(self, z, t, t_index, features=None):
+    def p_sample_autoregressive(self, z, t, t_index, features=None):
         T = self.timesteps
         total_length =  self.prediction_length
         B = z.shape[0]
@@ -614,10 +614,10 @@ class god_dynamight(pl.LightningModule):
             z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)      
         # print('z_start', z_start.shape)
         # print('features', features.shape)
-        if self.consistency_mode:
-            elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features,x=x)
+        if self.diffusion_mode == "traditional":
+            elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, x=x)
         else:
-            elbo_loss, zt, noise = self.p_losses(z_start, t, features  ,loss_type="l2")
+            elbo_loss, zt, noise = self.p_losses(z_start, t, features, loss_type="l2")
         self.log("diffusion_loss", elbo_loss)
         # Optionally, every few epochs, produce a meta-visualization.
         if self.current_epoch % 10 == 0 and idx == 1:
@@ -695,7 +695,7 @@ class god_dynamight(pl.LightningModule):
             z_start, mu, log_var = self.encoder(x, t=t, features=features)
         else:
             z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)      
-        if self.consistency_mode:
+        if self.diffusion_mode == "traditional":
             elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, loss_type="l2")
         else:
             elbo_loss, zt, noise = self.p_losses(z_start, t, features, loss_type="l2")

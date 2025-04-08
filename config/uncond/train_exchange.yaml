@@ -42,3 +42,4 @@ do_consistency: false
 load_pretrain_epochs: 200
 num_components: 5
 consistency_mode: false
+diffusion_mode: traditional

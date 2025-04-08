@@ -94,3 +94,4 @@ lr_decay_rate: 0.1
 max_train_length: 3000
 load_pretrain_epochs: 100
 num_components: 5
+diffusion_mode: traditional
