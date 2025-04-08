@@ -358,6 +358,7 @@ class latentDDPMAutoReGuidance(latentGuidance):
         seq = torch.randn_like(observation)
         
         # Loop over each segment (for autoregressive prediction).
+        seqs=[]
         for seg in range(T):
             # Compute indices for the current segment.
             t_cur = torch.full((batch_size,), seg, device=device, dtype=torch.long)
@@ -398,12 +399,12 @@ class latentDDPMAutoReGuidance(latentGuidance):
                 observation_mask=observation_mask,
                 features=features,
             )
-            
+            seqs.append(seq)
 
             # # Overwrite the corresponding region in final_latent.
             final_latent[:, future_mask_start:future_mask_end, :] = \
                 seq[:, future_mask_start:future_mask_end, :]
-        fig = plot_autoregressive_latents(z_start, z_noisy, seq, sample_idx=0, save_dir=self.model.save_dir)
+        fig = plot_autoregressive_latents(z_start, seqs, final_latent, sample_idx=0, save_dir=self.model.save_dir)
 
         return final_latent
 
