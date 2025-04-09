@@ -229,7 +229,7 @@ class god_dynamight(pl.LightningModule):
         else:
             # Stage 2: Diffusion training where you optimize the denoiser only.
             monitor = "diffusion_loss"
-            stage2_params = list(self.denoiser.parameters()) + list(self.encoder.parameters()) + list(self.decoder.parameters())
+            stage2_params = list(self.denoiser.parameters()) #+ list(self.encoder.parameters()) + list(self.decoder.parameters())
             optimizer = torch.optim.Adam(stage2_params, lr=self.lr)
             scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=int(1e12))
             return [optimizer], {"scheduler": scheduler, "monitor": monitor}
@@ -401,8 +401,8 @@ class god_dynamight(pl.LightningModule):
             future_mask[i, future_mask_start:future_mask_end, :] = 1.0
 
         # Apply mask to z_start.
-        rearranged_z_start = z_start 
-        rearranged_features = features * mask if features is not None else None
+        rearranged_z_start = z_start
+        rearranged_features = features if features is not None else None
 
         if noise is None:
             noise = torch.randn_like(z_start, device=device)
@@ -422,19 +422,16 @@ class god_dynamight(pl.LightningModule):
         #print("NaN count in betas_t:", torch.isnan(betas_t).sum().item())
         #print("NaN count in sqrt_one_minus_alphas_cumprod_t:", torch.isnan(sqrt_one_minus_alphas_cumprod_t).sum().item())
         predicted_noise = torch.where(torch.isnan(predicted_noise), torch.zeros_like(predicted_noise), predicted_noise)
-
         # To avoid division by zero, add a small epsilon.
-        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / (sqrt_one_minus_alphas_cumprod_t)
+        z_denoised = sqrt_recip_alphas_t * (z_noisy*mask - betas_t * predicted_noise) / (sqrt_one_minus_alphas_cumprod_t)
         #print("NaN count in z_denoised after division:", torch.isnan(z_denoised).sum().item())
-        # Optionally, you can apply the future mask if desired:
         # z_denoised = z_denoised * future_mask
         eps = 1e-8
-
         # Compute loss using the future mask.
         if loss_type == "l1":
             loss = F.l1_loss(noise * future_mask, predicted_noise * future_mask, reduction=reduction)
         elif loss_type == "l2":
-            loss = F.mse_loss(noise * future_mask, predicted_noise * future_mask, reduction=reduction)
+            loss = F.mse_loss(noise, predicted_noise, reduction=reduction) + F.mse_loss(z_denoised * future_mask, z_start * future_mask, reduction=reduction)  
         elif loss_type == "huber":
             loss = F.smooth_l1_loss(noise * future_mask, predicted_noise * future_mask, reduction=reduction)
         else:
@@ -698,9 +695,10 @@ class god_dynamight(pl.LightningModule):
         else:
             z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)      
         if self.diffusion_mode == "traditional":
-            elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, loss_type="l2")
-        else:
             elbo_loss, zt, noise = self.p_losses(z_start, t, features, loss_type="l2")
+        else:
+            elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, loss_type="l2")
+
         self.log("diffusion_loss", elbo_loss)
         return {"diffusion_loss": elbo_loss, "elbo_loss": elbo_loss, }
 
