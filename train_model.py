@@ -223,7 +223,7 @@ def run_training(cfg: DictConfig):
     
     print('dataset_name: ',dataset_name)
 
-    diffusion_ckpt_path = save_dir / f"diff_epoch_{config_epoch}.ckpt"
+    diffusion_ckpt_path = save_dir / f"diff_{model.mode}_epoch_{config_epoch}.ckpt"
     print('diffusion_ckpt_path: ',diffusion_ckpt_path)
     model.train()
     if diffusion_ckpt_path.exists():
