@@ -1147,6 +1147,7 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
                 current_features = features
                 cur_feat = current_features[sample_idx].unsqueeze(0)
             else:
+                current_features = features
                 cur_feat = None
             predicted_noise = model.denoiser(z_noisy, t=t_cur, features=current_features)
             sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
