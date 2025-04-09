@@ -363,9 +363,10 @@ class latentDDPMAutoReGuidance(latentGuidance):
             # Compute indices for the current segment.
             t_cur = torch.full((batch_size,), seg, device=device, dtype=torch.long)
             if self.model.mode == 'Gaussian':
-                z_start, _, _ = self.model.encoder(observation, t=t_cur, features=features)
+                z_observed, _, _ = self.model.encoder(observation, t=t_cur, features=features)
             else:
                 z_observed, pi, mu, log_var, comp_idx = self.model.encoder(observation, t=t_cur, features=features)
+            self.decoder(z_observed, features)
             mask_start = seg * (L)
             mask_end = mask_start + context_length
             if mask_end > context_length + prediction_length:

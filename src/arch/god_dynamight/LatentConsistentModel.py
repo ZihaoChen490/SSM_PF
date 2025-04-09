@@ -614,10 +614,12 @@ class god_dynamight(pl.LightningModule):
             z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)      
         # print('z_start', z_start.shape)
         # print('features', features.shape)
-        if self.diffusion_mode == "traditional":
+        if self.diffusion_mode == "autoregressive":
             elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, x=x)
-        else:
+        elif self.diffusion_mode == "traditional":
             elbo_loss, zt, noise = self.p_losses(z_start, t, features, loss_type="l2")
+        else:
+            raise NotImplementedError()
         self.log("diffusion_loss", elbo_loss)
         # Optionally, every few epochs, produce a meta-visualization.
         if self.current_epoch % 10 == 0 and idx == 1:

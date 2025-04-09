@@ -1315,7 +1315,7 @@ def plot_autoregressive_latents(z_start, seq, final_latent, sample_idx=0, save_d
     
     # 绘制序列
     for i, z in enumerate(seq):
-        ax.plot(z[sample_idx, :, 0].cpu().numpy(), label=f'Step {i}', alpha=0.5)
+        ax.plot(z[sample_idx, :, 0].cpu().numpy(), label=f'Step {i}', alpha=0.8)
     
     # 绘制最终潜在表示
     ax.plot(final_latent[sample_idx, :, 0].cpu().numpy(), label='Final', color='red')
