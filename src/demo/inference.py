@@ -169,6 +169,113 @@ def simulate_diffusion(model, z_start, features, num_steps, pi, mu, log_var):
     
     return forward_latents, reverse_latents
 
+import torch
+from torch.distributions import Beta
+
+def run_demo_sample_with_noise_strategy(model, batch, diffusion_steps, noise_strategy="Standard Gaussian"):
+    """
+    Runs a demo sample with a chosen noise injection strategy.
+    
+    Args:
+        model: The diffusion model (with frozen encoder/decoder).
+        batch: A batch from the DataLoader (expects, e.g., key "past_target").
+        diffusion_steps: Number of diffusion steps to simulate.
+        noise_strategy: One of:
+            - "Standard Gaussian": Use standard normal noise.
+            - "Scaled Gaussian": Multiply standard normal noise by a factor (e.g., 0.8).
+            - "Alternative Noise": Use a noise sampled from a Beta distribution converted to zero mean.
+            
+    Returns:
+        forward_latents: List of forward (diffused) latent tensors.
+        reverse_latents: List of latent tensors at each reverse (denoising) step.
+        predicted_output: The final decoded output from the last reverse latent.
+        per_step_metrics: List of MSE values computed between reverse latent and z_start at each reverse step.
+    """
+    device = next(model.parameters()).device
+    # Use the first sample in the batch for demonstration.
+    sample_idx = 0
+    for key, value in batch.items():
+        if isinstance(value, torch.Tensor):
+            batch[key] = value.to(device)
+    # Assume the input for the encoder is stored under "past_target".
+    # Modify this key if your dataset differs.
+    x,_,features = model._extract_features(batch)    
+    # Create a dummy time tensor (t=0) for the encoder.
+    t_dummy = torch.zeros(x.shape[0], device=device, dtype=torch.long)
+
+    with torch.no_grad():
+        # Compute the initial latent representation using the encoder (z_0).
+        # We assume model.encoder returns (latent, extra_info).
+        z_start, pi, mu, log_var, comp_idx = model.encoder(x, t_dummy, features=features)
+
+    # --------------------
+    # Forward diffusion: generate a list of forward latents.
+    # --------------------
+    forward_latents = []
+    for t in range(diffusion_steps):
+        # Create a time index tensor for current step.
+        t_idx = torch.full((z_start.shape[0],), t, device=device, dtype=torch.long)
+        
+        # Choose the noise based on strategy.
+        if noise_strategy == "Standard Gaussian":
+            noise = torch.randn_like(z_start)
+        elif noise_strategy == "Scaled Gaussian":
+            noise = 0.8 * torch.randn_like(z_start)
+        elif noise_strategy == "Alternative Noise":
+            # Sample noise from a Beta distribution.
+            # Beta(0.5, 0.5) is chosen as an example; adjust alpha and beta as needed.
+            beta_dist = Beta(torch.tensor(0.5).to(device), torch.tensor(0.5).to(device))
+            # Sample noise with the same shape as z_start; Beta produces samples in [0,1].
+            noise_sample = beta_dist.sample(z_start.shape).to(device)
+            # Convert to mean zero: transform from [0,1] to [-1,1].
+            noise = 2 * (noise_sample - 0.5)
+        else:
+            noise = torch.randn_like(z_start)
+        
+        # Retrieve scaling factors using your helper function (assumed defined elsewhere).
+        sqrt_alphas_cumprod = extract(model.sqrt_alphas_cumprod, t_idx, z_start.shape)
+        sqrt_one_minus_alphas_cumprod = extract(model.sqrt_one_minus_alphas_cumprod, t_idx, z_start.shape)
+        
+        # Forward diffusion: compute z_t from z_0.
+        z_t = sqrt_alphas_cumprod * z_start + sqrt_one_minus_alphas_cumprod * noise
+        forward_latents.append(z_t)
+    
+    # --------------------
+    # Reverse diffusion: iteratively denoise starting from the last forward latent.
+    # --------------------
+    reverse_latents = []
+    current_latent = forward_latents[-1]  # start from the noisiest latent.
+    
+    # Reverse for-loop: from diffusion_steps-1 down to 0.
+    for t in reversed(range(diffusion_steps)):
+        t_idx = torch.full((current_latent.shape[0],), t, device=device, dtype=torch.long)
+        
+        # Predict noise from the denoiser.
+        pred_noise = model.denoiser(current_latent, t_idx, features=None)
+        
+        # Retrieve scaling factors for reverse update.
+        sqrt_alphas_cumprod = extract(model.sqrt_alphas_cumprod, t_idx, current_latent.shape)
+        sqrt_one_minus_alphas_cumprod = extract(model.sqrt_one_minus_alphas_cumprod, t_idx, current_latent.shape)
+        
+        # Reverse update similar to your fast_denoise (ignoring potential mask for simplicity).
+        new_latent = (current_latent - sqrt_one_minus_alphas_cumprod * pred_noise) / sqrt_alphas_cumprod
+        
+        reverse_latents.append(new_latent)
+        current_latent = new_latent  # update for the next reverse step.
+    
+    # Decode the final latent to get the predicted output (forecast).
+    predicted_output = model.decoder(current_latent)
+    
+    # --------------------
+    # Compute per-step metrics: for example, MSE between each reverse latent and the original latent.
+    # (This is only a proxy to assess denoising quality.)
+    # --------------------
+    per_step_metrics = []
+    for latent in reverse_latents:
+        mse = torch.mean((latent - z_start) ** 2).item()
+        per_step_metrics.append(mse)
+    
+    return forward_latents, reverse_latents, predicted_output, per_step_metrics
 
 
 def run_demo_sample(model, input_data, diffusion_steps):

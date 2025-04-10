@@ -229,7 +229,7 @@ class god_dynamight(pl.LightningModule):
         else:
             # Stage 2: Diffusion training where you optimize the denoiser only.
             monitor = "diffusion_loss"
-            stage2_params = list(self.denoiser.parameters()) #+ list(self.encoder.parameters()) + list(self.decoder.parameters())
+            stage2_params = list(self.denoiser.parameters())+ list(self.encoder.parameters()) + list(self.decoder.parameters())
             optimizer = torch.optim.Adam(stage2_params, lr=self.lr)
             scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=int(1e12))
             return [optimizer], {"scheduler": scheduler, "monitor": monitor}
@@ -550,14 +550,56 @@ class god_dynamight(pl.LightningModule):
         return np.stack(seqs, axis=0)
 
     def fast_denoise(self, zt, t, features=None, noise=None):
-        if noise is None:
-            noise = self.denoiser(zt, t, features)
-        # print('noise', noise.shape)
-        sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, zt.shape)
-        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, zt.shape)
-        return (
-            zt - sqrt_one_minus_alphas_cumprod_t * noise
-        ) / sqrt_alphas_cumprod_t
+        if self.diffusion_mode=="traditional":
+            if noise is None:
+                noise = self.denoiser(zt, t, features)
+            # print('noise', noise.shape)
+            sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, zt.shape)
+            sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, zt.shape)
+            return (
+                zt - sqrt_one_minus_alphas_cumprod_t * noise
+            ) / sqrt_alphas_cumprod_t
+        elif self.diffusion_mode=="autoregressive":
+            B, L, C = zt.shape
+            # Compute state slice length (a fraction of prediction_length per diffusion step)
+            # Here L_state is the amount of forecast “unlocked” per diffusion step.
+            L_float = self.prediction_length / (self.timesteps - 1)
+            L_state = int(round(L_float))
+            # Compute the autoregressive mask.
+            # The idea: for each sample, from index mask_start to mask_end we allow updating.
+            # For example, let:
+            #   mask_start = t * L_state
+            #   mask_end   = context_length + (t * L_state)
+            # This means that when t is low, only a small block of the future is updated,
+            # and as t increases, a larger portion of the forecast is allowed to change.
+            current_t = int(t.item() if hasattr(t, 'item') else t)
+            mask_start = current_t * L_state
+            mask_end = self.context_length + current_t * L_state
+            # Clamp mask_end so that it does not exceed the sequence length
+            mask_end = min(mask_end, L)
+            # Create the mask: 1 for positions that should be updated (forecast region), 0 elsewhere.
+            # Here we assume that the context tokens (typically at the beginning) remain fixed.
+            mask = torch.zeros_like(zt)
+            mask[:, mask_start:mask_end, :] = 1.0
+            # Multiply the latent with the mask before sending it to the denoiser.
+            # This way, the denoiser focuses its prediction on the forecast part.
+            zt_masked = zt * mask
+            # Predict noise on the masked region (if not provided).
+            if noise is None:
+                noise = self.denoiser(zt_masked, t, features)
+            # Extract the necessary scaling factors.
+            sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, zt.shape)
+            betas_t = extract(self.betas, t, zt.shape)
+            sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, zt.shape)
+            # Update only the masked (forecast) portion, using the standard DDPM update:
+            # z_{t-1} = sqrt_recip_alphas_t * (zt_masked - betas_t * noise) / sqrt_one_minus_alphas_cumprod_t
+            z_denoised_masked = sqrt_recip_alphas_t * (zt_masked - betas_t * noise) / sqrt_one_minus_alphas_cumprod_t
+            # Combine the denoised forecast region with the unchanged context.
+            # For positions in the mask, use the denoised value, elsewhere keep the original zt.
+            z_denoised = zt.clone()
+            z_denoised[:, mask_start:mask_end, :] = z_denoised_masked[:, mask_start:mask_end, :]
+            return z_denoised
+
 
     def forward(self, x, mask):
         raise NotImplementedError()
@@ -595,7 +637,7 @@ class god_dynamight(pl.LightningModule):
 
     def diffusion_training_step(self, data, idx):
         # (Optionally) freeze the encoder and decoder:
-        self.freeze_encoder_decoder()
+        #self.freeze_encoder_decoder()
         # Extract features from the batch.
         x, _, features = self._extract_features(data)
         device = next(self.encoder.parameters()).device
@@ -713,7 +755,11 @@ class god_dynamight(pl.LightningModule):
         prior = data["past_target"][:, : -self.context_length]
         context = data["past_target"][:, -self.context_length :]
         context_observed = data["past_observed_values"][:, -self.context_length : ]
-
+        # print('prior', prior.shape)
+        # print('context_observed', context_observed.shape)
+        # print('context', context.shape)
+        # print('data["past_target"]', data["past_target"].shape)
+        # print('data["past_observed_values"]', data["past_observed_values"].shape)
         # print('future_target', data["future_target"].shape)
         # print('context', context.shape)
         if self.normalization == "zscore":
@@ -727,7 +773,7 @@ class god_dynamight(pl.LightningModule):
         x = torch.cat([scaled_context, scaled_future], dim=1)
         # print('scaled_context', scaled_context.shape)
         # print('scaled_future', scaled_future.shape)
-        # print('x', x.shape)
+        #print('x', x.shape)
         if data["feat_static_cat"] is not None:
             features.append(self.embedder(data["feat_static_cat"]))
         if data["feat_static_real"] is not None:

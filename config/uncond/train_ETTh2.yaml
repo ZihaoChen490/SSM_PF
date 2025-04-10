@@ -102,5 +102,4 @@ wandb:
   name: "chen_experiment_3"
   project: "diffbyol"
   entity: "956646192"
-diffusion_mode: traditional
 init_skip: False

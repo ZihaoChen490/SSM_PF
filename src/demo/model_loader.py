@@ -49,7 +49,7 @@ def load_model(cfg):
     model.to(device)
     
     # Load pretrained weights from checkpoint.
-    ckpt_path = Path("diffbyol/diffbyol/traffic_ud2_pred192/diff_epoch_139.ckpt")
+    ckpt_path = Path(f"diffbyol/diffbyol/exchange_feat0_lags0_0_pred{cfg.prediction_length}/pretrain_epoch={cfg.load_pretrain_epochs}.ckpt")
     if ckpt_path.exists():
         model = load_pretrained_model(model, ckpt_path, device)
         print("Model loaded from checkpoint.")

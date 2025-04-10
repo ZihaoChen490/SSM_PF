@@ -8,7 +8,7 @@ use_lags: False
 # Dataset Configuration
 dataset: weather
 freq: D
-context_length: 360
+context_length: 336
 prediction_length: 30
 
 # Training Parameters

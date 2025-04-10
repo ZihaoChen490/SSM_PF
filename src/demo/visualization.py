@@ -1,9 +1,38 @@
 # demo/visualization.py
 import matplotlib.pyplot as plt
 import numpy as np
-
-import matplotlib.pyplot as plt
-import numpy as np
+import torch
+def plot_step_metrics(metrics):
+    """
+    Plot error metrics versus diffusion step.
+    
+    Parameters:
+      metrics (list or array): A sequence of scalar error metrics (e.g. MSE) 
+        computed at each diffusion (denoising) step.
+        
+    Returns:
+      fig: A matplotlib figure displaying the metrics over diffusion steps.
+    """
+    # Convert metrics to a NumPy array if necessary.
+    metrics = np.array(metrics)
+    
+    # Create a figure and axes.
+    fig, ax = plt.subplots(figsize=(8, 4))
+    
+    # Plot the metrics as a function of the diffusion step.
+    steps = np.arange(len(metrics))
+    ax.plot(steps, metrics, marker='o', linestyle='-', color='blue')
+    
+    # Label axes and title.
+    ax.set_xlabel("Reverse Diffusion Step")
+    ax.set_ylabel("Metric (e.g., MSE)")
+    ax.set_title("Per-Step Error Metrics")
+    
+    # Optionally add grid.
+    ax.grid(True)
+    
+    # Return the created figure.
+    return fig
 
 def plot_diffusion_evolution(latents, model=None, sample_idx=0, channel=0):
     """
@@ -57,83 +86,133 @@ def plot_diffusion_evolution(latents, model=None, sample_idx=0, channel=0):
     plt.tight_layout()
     return fig
 
-
-def plot_noisy_vs_denoised(latents, model=None, sample_idx=0, channel=0):
+def plot_noisy_vs_denoised(true_latent, denoised_latent, model=None, sample_idx=0, channel=0):
     """
-    Plot a comparison between a noisy latent state and a denoised (final) state.
-    Expects each latent in the list to have shape [B, T, C]. This function selects a 
-    specific sample (sample_idx) and channel (channel) to create 2D images for visualization.
-    """
-    if len(latents) < 2:
-        return None  # not enough data
-
-    latent_noisy = latents[0]   # assumed shape: [B, T, C]
-    latent_final = latents[-1]
-
-    # Decode both latents using the model's decoder if available.
-    if model and hasattr(model, "decoder"):
-        # Move to correct device and decode:
-        img_noisy = model.decoder(latent_noisy.to(next(model.parameters()).device))
-        img_final = model.decoder(latent_final.to(next(model.parameters()).device))
-        img_noisy = img_noisy.squeeze().cpu().detach().numpy()  # shape: [B, T, C]
-        img_final = img_final.squeeze().cpu().detach().numpy()  # shape: [B, T, C]
-    else:
-        img_noisy = latent_noisy.squeeze().cpu().detach().numpy()
-        img_final = latent_final.squeeze().cpu().detach().numpy()
+    Plot a time-series comparison between the decoded true latent and the decoded denoised latent.
+    Instead of an image, a line plot is created where the x-axis denotes time.
+    The Mean Squared Error (MSE) between the two signals is computed and overlaid
+    in the upper right corner.
     
-    # Select the specified sample and channel.
-    # Here, we assume that the decoded images have shape (B, T, C).
-    # We extract the sample (sample_idx) and channel (channel).
-    img_noisy = img_noisy[sample_idx, :, channel]
-    img_final = img_final[sample_idx, :, channel]
-    # Expand dims so that shape becomes (T, 1) which is acceptable for imshow.
-    img_noisy = np.expand_dims(img_noisy, axis=1)
-    img_final = np.expand_dims(img_final, axis=1)
+    Parameters:
+        true_latent: Tensor of shape [B, T, C] (or [T, C]) – the true latent from the encoder.
+        denoised_latent: Tensor with the final latent from the reverse diffusion process.
+        model: (Optional) If provided and model.decoder is available, the latents are decoded.
+        sample_idx (int): Which sample to select (if a batch).
+        channel (int): Which channel (feature) to visualize.
+        
+    Returns:
+        A matplotlib Figure with a line plot and overlaid metric.
+    """
+    # If a decoder is available, decode both latents.
+    if model and hasattr(model, "decoder"):
+        device = next(model.parameters()).device
+        true_latent = true_latent.to(device)
+        denoised_latent = denoised_latent.to(device)
+        decoded_true = model.decoder(true_latent)
+        decoded_denoised = model.decoder(denoised_latent)
+        # Squeeze and convert to NumPy arrays.
+        decoded_true = decoded_true.squeeze().detach().cpu().numpy()
+        decoded_denoised = decoded_denoised.squeeze().detach().cpu().numpy()
+    else:
+        decoded_true = true_latent.squeeze().detach().cpu().numpy()
+        decoded_denoised = denoised_latent.squeeze().detach().cpu().numpy()
+        
+    # Extract the time-series.
+    if decoded_true.ndim == 3:
+        ts_true = decoded_true[sample_idx, :, channel]
+    elif decoded_true.ndim == 2:
+        ts_true = decoded_true[:, channel]
+    else:
+        raise ValueError(f"Unexpected shape for true latent decoded: {decoded_true.shape}")
 
-    # Plot side by side
-    fig, axes = plt.subplots(1, 2, figsize=(6, 3))
-    axes[0].imshow(img_noisy, cmap='gray', aspect='auto')
-    axes[0].set_title("Initial Noise")
-    axes[0].axis('off')
-    axes[1].imshow(img_final, cmap='gray', aspect='auto')
-    axes[1].set_title("After Diffusion")
-    axes[1].axis('off')
-    fig.suptitle("Noisy vs. Denoised Latent", fontsize=14)
+    if decoded_denoised.ndim == 3:
+        ts_denoised = decoded_denoised[sample_idx, :, channel]
+    elif decoded_denoised.ndim == 2:
+        ts_denoised = decoded_denoised[:, channel]
+    else:
+        raise ValueError(f"Unexpected shape for denoised latent decoded: {decoded_denoised.shape}")
+
+    # Compute Mean Squared Error between the two time series.
+    mse = np.mean((ts_true - ts_denoised)**2)
+
+    # Create a line plot.
+    fig, ax = plt.subplots(figsize=(8, 4))
+    time_axis = np.arange(len(ts_true))
+    ax.plot(time_axis, ts_true, label="True Latent", color="blue")
+    ax.plot(time_axis, ts_denoised, label="Denoised Latent", color="red", linestyle="--")
+    ax.set_xlabel("Time Step")
+    ax.set_ylabel("Value")
+    ax.legend()
+    
+    # Overlay the MSE metric in the upper right corner.
+    textstr = f"MSE: {mse:.4f}"
+    props = dict(boxstyle='round', facecolor='white', alpha=0.5)
+    ax.text(0.95, 0.95, textstr, transform=ax.transAxes, fontsize=10,
+            verticalalignment='top', horizontalalignment='right', bbox=props)
+    
+    fig.suptitle("True vs. Denoised Latent (Decoded)")
     return fig
 
-def plot_forecast_vs_groundtruth(prediction, ground_truth, sample_idx=0, channel=0):
+def plot_forecast_vs_groundtruth(predicted, ground_truth, sample_idx=0, channel=0):
     """
-    Plot the model's forecast vs the ground truth for the sample.
-    Assumes both prediction and ground_truth are tensors (or arrays) that can be converted 
-    to numpy arrays. If they have extra dimensions, select the sample and channel.
+    Plot a line plot comparison between the forecasted output and the ground truth time series.
+    Instead of displaying an image, this function plots the time series curves and overlays a metric (MSE)
+    in the upper right corner.
+    
+    Parameters:
+      predicted: Tensor or array with forecasted values with shape [B, T, C] or [T, C].
+      ground_truth: Tensor or array with ground truth values with shape [B, T, C] or [T, C].
+      sample_idx: Index of the sample in the batch (if applicable).
+      channel: Channel (feature) to select for visualization.
+      
+    Returns:
+      A matplotlib Figure showing the time series and an overlaid metric.
     """
-    # Convert tensors to numpy arrays if needed.
-    if hasattr(prediction, 'detach'):
-        pred_img = prediction.detach().cpu().numpy()
+    # Convert to NumPy arrays if needed.
+    if torch.is_tensor(predicted):
+        pred_np = predicted.squeeze().cpu().detach().numpy()
     else:
-        pred_img = np.array(prediction)
-    if hasattr(ground_truth, 'detach'):
-        gt_img = ground_truth.detach().cpu().numpy()
+        pred_np = np.array(predicted)
+    
+    if torch.is_tensor(ground_truth):
+        gt_np = ground_truth.squeeze().cpu().detach().numpy()
     else:
-        gt_img = np.array(ground_truth)
+        gt_np = np.array(ground_truth)
+        
+    # Extract the desired time-series.
+    if pred_np.ndim == 3:
+        ts_pred = pred_np[sample_idx, :, channel]
+    elif pred_np.ndim == 2:
+        ts_pred = pred_np[:, channel]
+    else:
+        raise ValueError(f"Unexpected shape for predicted data: {pred_np.shape}")
+
+    if gt_np.ndim == 3:
+        ts_gt = gt_np[sample_idx, :, channel]
+    elif gt_np.ndim == 2:
+        ts_gt = gt_np[:, channel]
+    else:
+        raise ValueError(f"Unexpected shape for ground truth: {gt_np.shape}")
     
-    # If images have shape (B, T, C), select the sample and channel.
-    if pred_img.ndim == 3:
-        pred_img = pred_img[sample_idx, :, channel]
-        pred_img = np.expand_dims(pred_img, axis=1)
-    if gt_img.ndim == 3:
-        gt_img = gt_img[sample_idx, :, channel]
-        gt_img = np.expand_dims(gt_img, axis=1)
+    # Compute MSE between forecast and ground truth.
+    mse = np.mean((ts_pred - ts_gt) ** 2)
     
-    # Plot side by side
-    fig, axes = plt.subplots(1, 2, figsize=(6, 3))
-    axes[0].imshow(pred_img, cmap='gray', aspect='auto')
-    axes[0].set_title("Model Forecast")
-    axes[0].axis('off')
-    axes[1].imshow(gt_img, cmap='gray', aspect='auto')
-    axes[1].set_title("Ground Truth")
-    axes[1].axis('off')
-    fig.suptitle("Forecast vs Ground Truth", fontsize=14)
+    # Create a line plot.
+    fig, ax = plt.subplots(figsize=(8, 4))
+    time_axis = np.arange(len(ts_pred))
+    ax.plot(time_axis, ts_pred, label="Forecast", color="red")
+    ax.plot(time_axis, ts_gt, label="Ground Truth", color="green")
+    ax.set_xlabel("Time Step")
+    ax.set_ylabel("Value")
+    ax.legend()
+    
+    # Overlay the MSE metric.
+    textstr = f"MSE: {mse:.4f}"
+    props = dict(boxstyle='round', facecolor='white', alpha=0.5)
+    ax.text(0.95, 0.95, textstr, transform=ax.transAxes, fontsize=10,
+            verticalalignment='top', horizontalalignment='right', bbox=props)
+    
+    fig.suptitle("Forecast vs Ground Truth")
     return fig
 
 def plot_diffusion_steps(latents, model=None, sample_idx=0, channel=0):

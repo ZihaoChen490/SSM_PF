@@ -5,7 +5,7 @@ use_features: False
 use_lags: False
 dataset: m4_hourly
 freq: H
-context_length: 312 # 360 for `D`
+context_length: 336 # 360 for `D`
 prediction_length: 48 # 30 for `D`
 lr: 1.e-3
 init_skip: False
