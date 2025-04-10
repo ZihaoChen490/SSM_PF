@@ -715,7 +715,7 @@ class god_dynamight(pl.LightningModule):
             kl_loss = 0.0
         total_loss = recon_loss + self.adv_weight * adv_loss + 0.8 * kl_loss
 
-        if self.current_epoch % 2  == 1 and batch_idx==0:
+        if self.current_epoch % 50  == 1 and batch_idx==0:
             t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long)
             meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
             Figure_2_plot_pretrain(self, x, x_recon, batch, batch_idx, t, features=features)
