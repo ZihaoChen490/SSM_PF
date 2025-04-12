@@ -28,8 +28,6 @@ setup: forecasting
 do_pretrain: true
 missing_data_configs: None
 encoder:
-    context_length: 360            # Length of the past context
-    prediction_length: 30          # Length of the prediction horizon
     latent_dim: 64                 # Latent embedding dimension
     depth: 6                       # Depth of the Transformer (number of layers)
     heads: 4                       # Number of attention heads
@@ -40,7 +38,6 @@ encoder:
 
 
 denoiser:
-    context_length: 360
     depth: 6
     heads: 4
     mlp_dim: 320
@@ -50,7 +47,6 @@ denoiser:
     steps: 50
 
 decoder:
-    sequence_len: 512  # The same as the encoder's sequence_len
     patch_size: 16    # The same as the encoder's patch_size
     dim: 320          # The same dimensionality used in the encoder
     depth: 6          # The same number of layers as in the encoder
