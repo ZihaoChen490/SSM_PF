@@ -112,4 +112,4 @@ def load_datasets(config):
         transform=training_splitter,
         num_batches_per_epoch=config["num_batches_per_epoch"],
     )
-    return train_loader, test_loader
+    return train_loader, test_loader, transformed_data,transformation, training_data, dataset

@@ -257,6 +257,13 @@ class god_dynamight(pl.LightningModule):
         sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape )
         return (sqrt_alphas_cumprod_t * z_start + sqrt_one_minus_alphas_cumprod_t * noise )
 
+    def q_sample_autoregressive(self, z_start, t, noise=None):
+        device = next(self.encoder.parameters()).device
+        if noise is None:
+            noise = torch.randn_like(z_start, device=device)
+        sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, z_start.shape )
+        sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape )
+        return (sqrt_alphas_cumprod_t * z_start + sqrt_one_minus_alphas_cumprod_t * noise )
 
     def q_sample_dirchelet(self, z_start, t, pi, mu, log_var, noise=None):
         device = z_start.device
@@ -377,61 +384,52 @@ class god_dynamight(pl.LightningModule):
         device = next(self.denoiser.parameters()).device
         B = z_start.shape[0]
         
-        
+        total_length= self.prediction_length+ self.context_length
         
         T = self.timesteps
         # Compute L (state slice length) based on the prediction length.
-        L_float = (self.prediction_length) / (T-1)  # state slice length as float
+        L_float = (total_length) // (T+1)  # state slice length as float
         L = int(round(L_float))
-        
+        mask_end = L
+        mask = torch.zeros_like(z_start, device=device)
+        if features is not None:
+            feature_mask = torch.zeros_like(features, device=device)
         # For each sample in the batch, set up the masks.
-        for i in range(B):
-            mask = torch.zeros_like(z_start, device=device)
-            future_mask = torch.zeros_like(z_start, device=device)
+        future_mask = torch.zeros_like(z_start, device=device)
+        for i in range(B):           
             current_t = t[i].item() if isinstance(t, torch.Tensor) else t
-            mask_start = current_t * L
-            mask_end = self.context_length + mask_start
-            mask[i, mask_start:mask_end, :] = 1.0
-            
-            future_mask_start = (current_t + 1) * L
-            future_mask_end = self.context_length + future_mask_start
-            if future_mask_end > self.prediction_length + self.context_length:
-                future_mask_end = self.prediction_length + self.context_length
-                future_mask_start = max(0, self.prediction_length)
-            future_mask[i, future_mask_start:future_mask_end, :] = 1.0
-
-        # Apply mask to z_start.
-        rearranged_z_start = z_start
-        rearranged_features = features if features is not None else None
+            mask_end = L*current_t+ L
+            future_mask[i,:mask_end+L] = 1.0
+            mask[i,:mask_end,:] = 1
+            if mask_end > self.prediction_length + self.context_length:
+                mask_end = max(0, total_length)
+            if features is not None:
+                feature_mask[i, :mask_end,:] = 1.0
 
         if noise is None:
             noise = torch.randn_like(z_start, device=device)
 
         # Sample noisy latent.
-        z_noisy = self.q_sample(z_start=rearranged_z_start, t=t, noise=noise)
+        z_noisy = self.q_sample(z_start=z_start, t=t, noise=noise)
         #print("NaN count in z_noisy:", torch.isnan(z_noisy).sum().item())
-
         # Predict noise.
-        predicted_noise = self.denoiser(z_noisy*mask, t, rearranged_features)
+        predicted_noise = self.denoiser(z_noisy*mask, t, features*feature_mask)
         #print("NaN count in predicted_noise:", torch.isnan(predicted_noise).sum().item())
-
-        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, rearranged_z_start.shape)
-        betas_t = extract(self.betas, t, rearranged_z_start.shape)
-        sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, rearranged_z_start.shape)
+        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z_start.shape)
+        betas_t = extract(self.betas, t, z_start.shape)
+        sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
         #print("NaN count in sqrt_recip_alphas_t:", torch.isnan(sqrt_recip_alphas_t).sum().item())
         #print("NaN count in betas_t:", torch.isnan(betas_t).sum().item())
         #print("NaN count in sqrt_one_minus_alphas_cumprod_t:", torch.isnan(sqrt_one_minus_alphas_cumprod_t).sum().item())
-        predicted_noise = torch.where(torch.isnan(predicted_noise), torch.zeros_like(predicted_noise), predicted_noise)
         # To avoid division by zero, add a small epsilon.
-        z_denoised = sqrt_recip_alphas_t * (z_noisy*mask - betas_t * predicted_noise) / (sqrt_one_minus_alphas_cumprod_t)
+        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / (sqrt_one_minus_alphas_cumprod_t)
         #print("NaN count in z_denoised after division:", torch.isnan(z_denoised).sum().item())
         # z_denoised = z_denoised * future_mask
-        eps = 1e-8
         # Compute loss using the future mask.
         if loss_type == "l1":
             loss = F.l1_loss(noise * future_mask, predicted_noise * future_mask, reduction=reduction)
         elif loss_type == "l2":
-            loss = F.mse_loss(noise, predicted_noise, reduction=reduction) + F.mse_loss(z_denoised * future_mask, z_start * future_mask, reduction=reduction)  
+            loss = F.mse_loss(noise*future_mask, predicted_noise, reduction=reduction) 
         elif loss_type == "huber":
             loss = F.smooth_l1_loss(noise * future_mask, predicted_noise * future_mask, reduction=reduction)
         else:
@@ -637,7 +635,7 @@ class god_dynamight(pl.LightningModule):
 
     def diffusion_training_step(self, data, idx):
         # (Optionally) freeze the encoder and decoder:
-        #self.freeze_encoder_decoder()
+        self.freeze_encoder_decoder()
         # Extract features from the batch.
         x, _, features = self._extract_features(data)
         device = next(self.encoder.parameters()).device
@@ -660,11 +658,11 @@ class god_dynamight(pl.LightningModule):
         else:
             raise NotImplementedError()
         self.log("diffusion_loss", elbo_loss)
-        # Optionally, every few epochs, produce a meta-visualization.
-        if self.current_epoch % 10 == 0 and idx == 1:
-            # Call the refactored visualization function.
-            Figure_3_plot_diffusion(self, x, z_start, features, device, vis_dir=self.save_dir,final_step=self.timesteps - 1, step_interval=5)            
-            animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
+        # # Optionally, every few epochs, produce a meta-visualization.
+        # if self.current_epoch % 10 == 0 and idx == 1:
+        #     # Call the refactored visualization function.
+        #     Figure_3_plot_diffusion(self, x, z_start, features, device, vis_dir=self.save_dir,final_step=self.timesteps - 1, step_interval=5)            
+        #     animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
             #ani_chosen = self.animate_noise_interpolation(x, t, features=features, sample_idx=0, num_steps=6, baseline_mode="chosen")
         return {"loss": elbo_loss, "elbo_loss": elbo_loss}
     
@@ -692,7 +690,7 @@ class god_dynamight(pl.LightningModule):
         safe_check(log_var, "log_var")
         x_recon = self.decoder(z, features)
         safe_check(x_recon, "x_recon")
-        recon_loss = torch.nn.functional.l1_loss(x_recon, x, reduction='mean')
+        recon_loss = torch.nn.functional.mse_loss(x_recon, x, reduction='mean')
         #recon_loss = mse_loss_sample.mean()
         # weight_mask = compute_sample_weights(x, window=x.shape[1] // 2, power=1.5)
         # self.weighted_loss = (mse_loss_sample * weight_mask).mean()
