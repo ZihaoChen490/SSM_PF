@@ -385,7 +385,9 @@ class god_dynamight(pl.LightningModule):
         mask, future_mask = self.mask_by_t(z_start, t)
         if features is not None:
             feature_mask,_ = self.mask_by_t(z_start, t)
-
+            features = features * feature_mask
+        else:
+            feature_mask = None
         if noise is None:
             noise = torch.randn_like(z_start, device=device)
 
@@ -393,7 +395,7 @@ class god_dynamight(pl.LightningModule):
         z_noisy = self.q_sample_autoregressive(z_start=z_start, t=t, noise=noise)
         #print("NaN count in z_noisy:", torch.isnan(z_noisy).sum().item())
         # Predict noise.
-        predicted_noise = self.denoiser(z_noisy*mask, t, features*feature_mask)
+        predicted_noise = self.denoiser(z_noisy*mask, t, features)
         #print("NaN count in predicted_noise:", torch.isnan(predicted_noise).sum().item())
         sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z_start.shape)
         betas_t = extract(self.betas, t, z_start.shape)
@@ -550,15 +552,13 @@ class god_dynamight(pl.LightningModule):
             #   mask_end   = context_length + (t * L_state)
             # This means that when t is low, only a small block of the future is updated,
             # and as t increases, a larger portion of the forecast is allowed to change.
-            current_t = int(t.item() if hasattr(t, 'item') else t)
+            current_t = int(t[0])
             mask_start = current_t * L_state
-            mask_end = self.context_length + current_t * L_state
             # Clamp mask_end so that it does not exceed the sequence length
-            mask_end = min(mask_end, L)
             # Create the mask: 1 for positions that should be updated (forecast region), 0 elsewhere.
             # Here we assume that the context tokens (typically at the beginning) remain fixed.
             mask = torch.zeros_like(zt)
-            mask[:, mask_start:mask_end, :] = 1.0
+            mask[:, mask_start:, :] = 1.0
             # Multiply the latent with the mask before sending it to the denoiser.
             # This way, the denoiser focuses its prediction on the forecast part.
             zt_masked = zt * mask
@@ -571,11 +571,10 @@ class god_dynamight(pl.LightningModule):
             sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, zt.shape)
             # Update only the masked (forecast) portion, using the standard DDPM update:
             # z_{t-1} = sqrt_recip_alphas_t * (zt_masked - betas_t * noise) / sqrt_one_minus_alphas_cumprod_t
-            z_denoised_masked = sqrt_recip_alphas_t * (zt_masked - betas_t * noise) / sqrt_one_minus_alphas_cumprod_t
+            z_denoised = sqrt_recip_alphas_t * (zt_masked - betas_t * noise) / sqrt_one_minus_alphas_cumprod_t
             # Combine the denoised forecast region with the unchanged context.
             # For positions in the mask, use the denoised value, elsewhere keep the original zt.
             z_denoised = zt.clone()
-            z_denoised[:, mask_start:mask_end, :] = z_denoised_masked[:, mask_start:mask_end, :]
             return z_denoised
 
 
@@ -639,10 +638,10 @@ class god_dynamight(pl.LightningModule):
             raise NotImplementedError()
         self.log("diffusion_loss", elbo_loss)
         # # Optionally, every few epochs, produce a meta-visualization.
-        # if self.current_epoch % 10 == 0 and idx == 1:
+        if self.current_epoch % 10 == 0 and idx == 1:
         #     # Call the refactored visualization function.
-        #     Figure_3_plot_diffusion(self, x, z_start, features, device, vis_dir=self.save_dir,final_step=self.timesteps - 1, step_interval=5)            
-        #     animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
+            Figure_3_plot_diffusion(self, x, z_start, features, device, vis_dir=self.save_dir,final_step=self.timesteps - 1, step_interval=5)            
+            animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
             #ani_chosen = self.animate_noise_interpolation(x, t, features=features, sample_idx=0, num_steps=6, baseline_mode="chosen")
         return {"loss": elbo_loss, "elbo_loss": elbo_loss}
     

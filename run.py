@@ -162,7 +162,7 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
             trues.append(true)
             
             if i % 20 == 0:
-                sample_idx=5
+                sample_idx=0
                 inp = batch_y[:,:model.context_length,:].detach().cpu().numpy()
                 batch_y = batch_y.detach().cpu().numpy()
                 batch_y[:, -model.prediction_length:, 0:] = true#.to(model.device)
@@ -186,6 +186,7 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
     plot_performance(true_values, predicted_values, save_dir)
     preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
     trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+    print('preds.shape',preds.shape,trues.shape)
     mae, mse, rmse, mape, mspe = metric(preds, trues)
     print(f"Test MSE: {mse}, Test MAE: {mae}")
     folder_result = os.path.join(save_dir, './results/')

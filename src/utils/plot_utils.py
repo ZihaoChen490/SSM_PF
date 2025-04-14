@@ -992,12 +992,16 @@ def plot_masked_reconstructions(model, x, z_start, features, device, mask_config
     # Get the original reconstruction (without masking) for comparison.
     z_orig = z_start[sample_idx].detach()  # shape: (total_length, latent_dim)
     z_orig_unsq = z_orig.unsqueeze(0)       # shape: (1, total_length, latent_dim)
-    recon_orig = model.decoder(z_orig_unsq, features[sample_idx].unsqueeze(0))
+    if features is not None:
+        curt_features = features[sample_idx].unsqueeze(0)  # shape: (1, feature_dim)
+    else:
+        curt_features = None
+    recon_orig = model.decoder(z_orig_unsq, curt_features)
     recon_orig_np = recon_orig[0, :, 0].detach().cpu().numpy()
     
     # Also extract the original input signal (assumed to be in x's first channel).
     x_orig = x[sample_idx, :, 0].detach().cpu().numpy()
-
+    t = torch.randint(0, model.timesteps, (x.shape[0],), device=device).long()
     n_configs = len(mask_configs)
     # Create a figure with 2 rows and n_configs columns.
     fig, axes = plt.subplots(2, n_configs, figsize=(5 * n_configs, 8))
@@ -1020,11 +1024,15 @@ def plot_masked_reconstructions(model, x, z_start, features, device, mask_config
         axes[0, i].set_ylim([-0.2, 1.2])
         axes[0, i].set_xlabel("Time Step")
         axes[0, i].set_ylabel("Mask Value")
-        
+        if curt_features is not None:
+            new_curt_features = curt_features * mask
+        else:
+            new_curt_features = None
         # Apply the mask to the latent for this sample.
-        masked_latent = z_start[sample_idx] * mask
+        #masked_latent = z_start[sample_idx] * mask
+        masked_latent = model.encoder(x* mask, t=t, features=new_curt_features)[0][sample_idx] 
         masked_latent_unsq = masked_latent.unsqueeze(0)
-        recon_masked = model.decoder(masked_latent_unsq, features[sample_idx].unsqueeze(0)* mask)
+        recon_masked = model.decoder(masked_latent_unsq, new_curt_features)
         recon_masked_np = recon_masked[0, :, 0].detach().cpu().numpy()
         
         # Plot the reconstructions.
@@ -1070,17 +1078,27 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
     from scipy.stats import norm
     import wandb
     from pathlib import Path
-    # latent_length = z_start.shape[1]  # total length of the latent
+    latent_length = z_start.shape[1]  # total length of the latent
+    mask_configs = [
+        {"name": "No Mask", "mask_range": None},
+        {"name": "Mask First 10%", "mask_range": (0, int(latent_length * 0.1))},
+        {"name": "Mask First 30%", "mask_range": (0, int(latent_length * 0.3))},
+        {"name": "Mask First 50%", "mask_range": (0, int(latent_length * 0.5))},
+        {"name": "Mask First 70%", "mask_range": (0, int(latent_length * 0.7))},
+        {"name": "Mask First 90%", "mask_range": (0, int(latent_length * 0.9))},
+        {"name": "Mask First 100%", "mask_range": (0, int(latent_length * 1.0))},
+    ]
     # mask_configs = [
     #     {"name": "No Mask", "mask_range": None},
-    #     {"name": "Mask First 10%", "mask_range": (0, int(latent_length * 0.1))},
-    #     {"name": "Mask First 30%", "mask_range": (0, int(latent_length * 0.3))},
-    #     {"name": "Mask First 50%", "mask_range": (0, int(latent_length * 0.5))},
-    #     {"name": "Mask First 70%", "mask_range": (0, int(latent_length * 0.7))},
-    #     {"name": "Mask First 90%", "mask_range": (0, int(latent_length * 0.9))},
-    #     {"name": "Mask First 100%", "mask_range": (0, int(latent_length * 1.0))},
+    #     {"name": "Mask last 10%", "mask_range": (-int(latent_length * 0.1),int(latent_length))},
+    #     {"name": "Mask last 30%", "mask_range": (-int(latent_length * 0.3),int(latent_length))},
+    #     {"name": "Mask last 50%", "mask_range": (-int(latent_length * 0.5),int(latent_length))},
+    #     {"name": "Mask last 70%", "mask_range": (-int(latent_length * 0.7),int(latent_length))},
+    #     {"name": "Mask last 90%", "mask_range": (-int(latent_length * 0.9),int(latent_length))},
+    #     {"name": "Mask last 100%","mask_range": (-int(latent_length * 1.0),int(latent_length))},
     # ]
-    # fig = plot_masked_reconstructions(model, x, z_start, features, device, mask_configs, sample_idx=0, save_dir=vis_dir)
+
+    fig = plot_masked_reconstructions(model, x, z_start, features, device, mask_configs, sample_idx=0, save_dir=vis_dir)
 
     
     sample_idx = 2  # selected sample index
@@ -1122,7 +1140,7 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
             noisy_latents[cur_t] = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
             denoised_latents[cur_t] = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
 
-    else:
+    elif model.diffusion_mode == "autoregressive":
         L_float = (total_length) / (T - 1)
         L = int(round(L_float))
         for cur_t in range(model.timesteps):
@@ -1163,7 +1181,8 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
             reconstructed_signals[cur_t] = x_recon_current[0, :, 0].detach().cpu().numpy()
             noisy_latents[cur_t] = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
             denoised_latents[cur_t] = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
-
+    else:
+        raise ValueError(f"Unknown diffusion mode: {model.diffusion_mode}")
     snapshots = list(range(0, final_step + 1, step_interval))
     if snapshots[-1] != final_step:
         snapshots.append(final_step)
@@ -1500,22 +1519,14 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None
     if model.diffusion_mode=="autoregressive":
         for cur_t in range(model.timesteps):
             current_mask = torch.zeros_like(z_start, device=device)
-            current_future_mask = torch.zeros_like(z_start, device=device)
             # New mask indices: incorporate the context window.
-            mask_start = cur_t * (L)
-            mask_end = model.context_length + mask_start
-            current_mask[:, mask_start:mask_end, :] = 1.0
-
-            # New future mask: similarly include the context.
-            future_mask_start = (cur_t + 1) * (L)
-            future_mask_end = model.context_length + future_mask_start
-            if future_mask_end > total_length:
-                future_mask_end = total_length
-                future_mask_start = max(0, total_length - model.context_length)
-            current_future_mask[:, future_mask_start:future_mask_end, :] = 1.0
+            mask_end = cur_t * (L)
+            if mask_end > total_length:
+                mask_end = total_length
+            current_mask[:, :mask_end, :] = 1.0
             t_cur = torch.full((B,), cur_t, device=device, dtype=torch.long)
-            #z_noisy = model.q_sample(z_start=z_start, t=t_cur)
-            z_noisy = model.q_sample_dirchelet(z_start, t_cur, pi, mu, log_var)
+            z_noisy = model.q_sample_autoregressive(z_start=z_start, t=t_cur)
+            #z_noisy = model.q_sample_dirchelet(z_start, t_cur, pi, mu, log_var)
             # Denoise.
             if features is not None:
                 current_features = features #* current_mask
@@ -1523,7 +1534,7 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None
             else:
                 current_features = features
                 cur_feat = None
-            predicted_noise = model.denoiser(z_noisy * current_mask, t=t_cur, features=current_features)
+            predicted_noise = model.denoiser(z_noisy, t=t_cur, features=current_features)
             sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_cur, z_start.shape)
             betas_t = extract(model.betas, t_cur, z_start.shape)
             sqrt_one_minus_alphas_cumprod_t = extract(model.sqrt_one_minus_alphas_cumprod, t_cur, z_start.shape)

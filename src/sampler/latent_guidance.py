@@ -270,7 +270,7 @@ class latentGuidance(torch.nn.Module):
         #print('pred 1 after guide:', pred.shape)
         pred = pred[:, :, :].reshape(batch_size,self.num_samples, length, ch)
         pred = pred.mean(dim=1)
-        pred = self.model.decoder(pred, orig_features)*scale_params
+        pred = self.model.decoder(pred, orig_features)#*scale_params
         #print('pred 2 after reshape:', pred.shape)
         #print('pred 3 decoder:', pred.shape)
         return pred[:,-self.prediction_length:,:]
