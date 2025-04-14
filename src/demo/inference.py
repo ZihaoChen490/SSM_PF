@@ -202,6 +202,7 @@ def run_demo_sample_with_noise_strategy(model, batch, diffusion_steps, noise_str
     x,_,features = model._extract_features(batch)    
     # Create a dummy time tensor (t=0) for the encoder.
     t_dummy = torch.zeros(x.shape[0], device=device, dtype=torch.long)
+    #t = torch.randint(0, self.timesteps, (x.shape[0],), device=device).long()
 
     with torch.no_grad():
         # Compute the initial latent representation using the encoder (z_0).
@@ -232,12 +233,14 @@ def run_demo_sample_with_noise_strategy(model, batch, diffusion_steps, noise_str
         else:
             noise = torch.randn_like(z_start)
         
-        # Retrieve scaling factors using your helper function (assumed defined elsewhere).
-        sqrt_alphas_cumprod = extract(model.sqrt_alphas_cumprod, t_idx, z_start.shape)
-        sqrt_one_minus_alphas_cumprod = extract(model.sqrt_one_minus_alphas_cumprod, t_idx, z_start.shape)
-        
+
         # Forward diffusion: compute z_t from z_0.
-        z_t = sqrt_alphas_cumprod * z_start + sqrt_one_minus_alphas_cumprod * noise
+        if model.diffusion_mode == "traditional":
+            z_t = model.p_sample(z_start,t_idx,t, features)
+        elif model.diffusion_mode == "autoregressive":
+            z_t = model.p_sample_autoregressive(z_start, t_idx, t, features)
+        else:
+            raise ValueError("Unknown diffusion mode.")
         forward_latents.append(z_t)
     
     # --------------------

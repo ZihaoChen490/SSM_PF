@@ -606,8 +606,52 @@ def get_gts_dataset(dataset_name, prediction_length):
     
     # Add global start index to metadata
     ds = inject_custom_metadata(ds, key="global_start_idx", value_fn=timestamp_to_index)
+    print_dataset_properties(ds)
+
     return ds
 
+def print_dataset_properties(ds):
+    print("===== Dataset Properties =====")
+    # Print the metadata information
+    if hasattr(ds, "metadata"):
+        print("Metadata:")
+        try:
+            # If ds.metadata is an object with __dict__
+            for key, value in vars(ds.metadata).items():
+                print(f"  {key}: {value}")
+        except Exception:
+            print(ds.metadata)
+    else:
+        print("No metadata attribute found.")
+
+    # List training samples and their keys
+    if hasattr(ds, "train"):
+        train_samples = list(ds.train)
+        print(f"Train samples: {len(train_samples)}")
+        if len(train_samples) > 0:
+            print("Keys of the first train sample:")
+            for key in train_samples[0].keys():
+                try:
+                    print(f"  {key}",len(train_samples[0][key]),train_samples[0][key])
+                except Exception as e:
+                    print(f"  {key}: Error - {e}",train_samples[0][key])
+    else:
+        print("No train attribute found.")
+
+    # List testing samples and their keys
+    if hasattr(ds, "test"):
+        test_samples = list(ds.test)
+        print(f"Test samples: {len(test_samples)}")
+        if len(test_samples) > 0:
+            print("Keys of the first test sample:")
+            for key in test_samples[0].keys():
+                try:
+                    print(f"  {key}",len(test_samples[0][key]),test_samples[0][key])
+                except Exception as e:
+                    print(f"  {key}: Error - {e}",test_samples[0][key])
+    else:
+        print("No test attribute found.")
+    print("================================")
 
 def get_ETT_datasets(
     dataset_name: str,

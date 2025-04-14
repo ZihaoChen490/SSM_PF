@@ -78,11 +78,16 @@ def prepare_dataset_and_transforms(cfg):
     assert dataset.metadata.prediction_length == prediction_length
     # 3. 构建完整序列字典（假设完整序列存储在 "target" 字段中）
     full_series_dict = {}
+    full_series_dict_test = {}
     for sample in list(dataset.train):
         item_id = sample["item_id"]
         full_series_dict[item_id] = np.asarray(sample["target"]).squeeze()
+    for sample in list(dataset.test):
+        item_id = sample["item_id"]
+        full_series_dict_test[item_id] = np.asarray(sample["target"]).squeeze()
     model = create_dynamight_model(cfg)
     model.full_series_dict = full_series_dict
+    model.full_series_dict_test = full_series_dict_test
 
     # 5. 根据配置拆分数据
     if cfg["setup"] == "forecasting":

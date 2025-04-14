@@ -1330,6 +1330,56 @@ def plot_autoregressive_latents(z_start, seq, final_latent, sample_idx=0, save_d
     return fig
 
 
+def plot_batch_and_reconstruction(batch_y, x_recon, idx,sample_idx=0, channel=-1, save_dir=None):
+    """
+    Plot a time series from the input (batch_y) along with its reconstruction (x_recon).
+    
+    Args:
+        batch_y (np.ndarray): The original input array of shape [B, T, C].
+        x_recon (np.ndarray): The reconstructed array of shape [B, T, C].
+        sample_idx (int): Which sample in the batch to plot.
+        channel (int): Which channel to plot.
+        save_path (str, optional): If provided, the figure is saved to this path.
+        
+    Returns:
+        The generated matplotlib figure.
+    """
+    # Extract the time axis using the number of time steps from the array.
+    T = batch_y.shape[1]
+    t = np.arange(T)
+    
+    if torch.is_tensor(batch_y):
+        original_series = batch_y[sample_idx, :, channel].detach().cpu().numpy()
+    else:
+        original_series = batch_y[sample_idx, :, channel]
+
+    if torch.is_tensor(x_recon):
+        recon_series = x_recon[sample_idx, :, channel].detach().cpu().numpy()
+    else:
+        recon_series = x_recon[sample_idx, :, channel]
+    
+    
+    # Create the plot.
+    fig, ax = plt.subplots(figsize=(10, 4))
+    ax.plot(t, original_series, label="Original", color="blue", linewidth=2)
+    ax.plot(t, recon_series, label="Reconstruction", color="red", linestyle="--", linewidth=2)
+    ax.set_xlabel("Time Step")
+    ax.set_ylabel("Signal Value")
+    ax.set_title(f"Sample {sample_idx} (Channel {channel})")
+    ax.legend()
+    plt.tight_layout()
+    
+    # Save the figure if a path is provided.
+        # Save the figure to disk.
+    save_dir = Path(save_dir) 
+    save_dir.mkdir(parents=True, exist_ok=True)
+    fig_path = save_dir / f"check_test_loader_{idx}_sample_{sample_idx}_channel_{channel}.png"
+    fig.savefig(str(fig_path))
+    plt.close(fig)
+    
+    return fig
+
+
 def plot_diffusion_outputs(preds, trues, epoch, save_dir, sample_idx=0):
     """
     Plots the diffusion forecast outputs against the ground truth and logs the figure to WandB.

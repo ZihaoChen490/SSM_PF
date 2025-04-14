@@ -18,7 +18,7 @@ from pathlib import Path
 from src.sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance, latentDDPMAutoReGuidance
 import copy
 from tqdm import tqdm
-
+from src.utils.plot_utils import plot_batch_and_reconstruction
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name=None)
 def main(cfg: DictConfig):
@@ -68,7 +68,7 @@ def prepare_test_dataloader(config, is_train=False):
     test_splitter = create_splitter(
         past_length=config["context_length"] + max(model.lags_seq),
         future_length=config["prediction_length"],
-        mode="test",
+        mode="val",
     )
     missing_data_kwargs_list = [
             {
@@ -134,42 +134,51 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
     with torch.no_grad():
         for i, batch in enumerate(test_loader):
             past_target = batch["past_target"]
-            batch["future_target"] = torch.zeros(past_target.shape[0], model.prediction_length, device=device)
+            future_target = batch["future_target"].unsqueeze(-1).clone()
+           
+            # print('future_target.shape', future_target.shape)
+            # print('batch["future_target"]', batch["future_target"].shape)
+            # print('batch["past_target"]', batch["past_target"].shape)
+            # print('batch["past_observed_values"]', batch["past_observed_values"].shape)
+            # print('batch["future_observed_values"]', batch["future_observed_values"].shape)
+            #batch["future_target"] = torch.zeros(past_target.shape[0], model.prediction_length, device=device)
             #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
             batch = to_device(batch, device)
-            # for key, value in batch.items():
-            #     print(f"Key: {key}, value: {value.shape}")
-            # raise ValueError
-            # print('batch["future_time_feat"]', batch["future_time_feat"].shape)
-            # print('batch["past_observed_values"]', batch["past_observed_values"].shape)
-            # print('batch["past_time_feat"]', batch["past_time_feat"].shape)
-            # print('batch["past_target"]', batch["past_target"].shape)
-            # print('batch["future_target"]', batch["future_target"].shape)
-             #batch["future_time_feat"] = None
-            batch_y, _, features = model._extract_features(batch)
+
+            print('batch["future_target"]', batch["future_target"].shape)
+            #batch["future_time_feat"] = None
+            batch_y, scale_params, features = model._extract_features(batch)
+            print('batch_y.shape',batch_y.shape)
+            #print(features["past_observed_values"].shape)
             batch_y = batch_y.to(device)
+            true = batch_y[:, -model.prediction_length:, :].detach().cpu().numpy()
+            batch_y[:, -model.prediction_length:, :] = 0
             t = torch.randint(0, model.timesteps, (batch_y.shape[0],), device=device).long()
             z_start, pi, mu, log_var, comp_idx = model.encoder(batch_y, t=t, features=features)            
             x_recon = model.decoder(z_start, features)
-            outputs = x_recon[:, -model.prediction_length:, 0:]
-            batch_y_slice = batch_y[:, -model.prediction_length:, 0:].to(model.device)
+            outputs = x_recon[:, -model.prediction_length:, :]
             outputs = outputs.detach().cpu().numpy()
-            x_recon = x_recon.detach().cpu().numpy()
-            batch_y_slice = batch_y_slice.detach().cpu().numpy()
-            # print('outputs.shape',outputs.shape)
-            # print('batch_y_slice.shape',batch_y_slice.shape)
             preds.append(outputs)
-            trues.append(batch_y_slice)
+            trues.append(true)
+            
             if i % 20 == 0:
-                inp = batch_y.detach().cpu().numpy()
-                gt = np.concatenate((inp[0, :, -1], batch_y_slice[0, :, -1]), axis=0)
-                pd_series = np.concatenate((inp[0, :, -1], outputs[0, :, -1]), axis=0)
+                sample_idx=5
+                inp = batch_y[:,:model.context_length,:].detach().cpu().numpy()
+                batch_y = batch_y.detach().cpu().numpy()
+                batch_y[:, -model.prediction_length:, 0:] = true#.to(model.device)
+
+                x_recon = x_recon.detach().cpu().numpy()
+                gt = np.concatenate((inp[sample_idx, :, -1], true[sample_idx, :, -1]), axis=0)
+                pd_series = np.concatenate((inp[sample_idx, :, -1], outputs[sample_idx, :, -1]), axis=0)
+                print('gt.shape',gt.shape)
+                print('pd_series.shape',pd_series.shape)
+                plot_batch_and_reconstruction(batch_y, x_recon, i,sample_idx=sample_idx, channel=0, save_dir=folder_path)
                 #pd_series = x_recon[0, :, -1]
                 visual(gt, pd_series, os.path.join(folder_path, f"{i}.pdf"))
     preds = np.concatenate(preds, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
     trues = np.concatenate(trues, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
-    # print('preds.shape',preds.shape)
-    # print('trues.shape',trues.shape)
+    print('preds.shape',preds.shape)
+    print('trues.shape',trues.shape)
     # Ensure correct shape
     assert preds.shape == trues.shape, f"Shape mismatch! preds: {preds.shape}, trues: {trues.shape}"
     true_values = trues[0, :, -1]
@@ -192,7 +201,66 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
 
 
 
+            # for key, value in batch.items():
+            #     print(f"Key: {key}, value: {value}")
+            # batch_sample = {}
+            # for key, value in batch.items():
+            #     if torch.is_tensor(value):
+            #         # Convert the entire tensor to a NumPy array.
+            #         batch_sample[key] = value.detach().cpu().numpy()
+            #     else:
+            #         batch_sample[key] = value
 
+
+
+            # full_series_list = []
+            # # Now, for example, item_id may be an array or list of IDs.
+            # item_ids = batch_sample.get("item_id", None)
+            # if item_ids is None:
+            #     # If there's no item_id field, use a default for each sample.
+            #     num_samples = batch_sample["past_target"].shape[0]
+            #     item_ids = [f"item_{i}" for i in range(num_samples)]
+            # for item_idx in item_ids:
+            #     past_idx_dict = batch_sample.get("past_indices")
+            #     future_idx_dict = batch_sample.get("future_indices")
+            #     if past_idx_dict is None or future_idx_dict is None:
+            #         print("Index fields are missing!")
+            #         return
+            #     full_series = model.full_series_dict_test.get(item_idx)
+            #     full_series_list.append(full_series)
+            # # To be safe, we assume they're lists of dictionaries.
+            # past_indices_list = batch["past_indices"]  # e.g., [{'start': ..., 'end': ...}, ...]
+            # future_indices_list = batch["future_indices"]
+            # print('past_indices_list',past_indices_list)
+            # print('future_indices_list',future_indices_list)
+            # print('full_series_list',len(full_series_list), full_series_list[0].shape)
+            # # Build a list of true future sequences for the batch:
+            # true_futures = []
+            # for j in range(len(item_ids)):
+            #     if full_series_list[j] is None:
+            #         true_futures.append(None)
+            #     else:
+            #         ps = past_indices_list[j]
+            #         fs = future_indices_list[j]
+            #         # Here, we assume that the future indices refer to positions in the full series.
+            #         start_idx = ps["end"] + 1  # For example, if past_indices end at the last observed index.
+            #         end_idx = fs["end"]        # Depending on how you define slicing, adjust accordingly.
+            #         true_future = np.expand_dims(full_series_list[j][start_idx : end_idx + 1], axis=-1)
+            #         true_futures.append(true_future)
+            
+            # # Print out the shape or a summary of each true future sequence:
+            # for j, seq in enumerate(true_futures):
+            #     if seq is not None:
+            #         print(f"Sample {j}: True future sequence length: {len(seq)}")
+            #     else:
+            #         print(f"Sample {j}: True future sequence not found.")
+            #true_futures = np.stack(true_futures, axis=0)
+            # raise ValueError
+            # print('batch["future_time_feat"]', batch["future_time_feat"].shape)
+            # print('batch["past_observed_values"]', batch["past_observed_values"].shape)
+            # print('batch["past_time_feat"]', batch["past_time_feat"].shape)
+            # print('batch["past_target"]', batch["past_target"].shape)
+            
 
 # def test_diffusion_model(config, model, test_loader, device, save_dir, test=True):
 #     folder_path = os.path.join(save_dir,'./test_results/')
@@ -368,7 +436,7 @@ def plot_performance(true_values, predicted_values, save_dir):
 
     # Display the plot
     plt.tight_layout()
-    plt.savefig(os.path.join(save_dir, 'performance.png'))
+    plt.savefig(os.path.join(save_dir, './test_results/performance.png'))
     plt.close()
 
 

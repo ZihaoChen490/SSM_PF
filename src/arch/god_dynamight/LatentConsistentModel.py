@@ -172,6 +172,7 @@ class god_dynamight(pl.LightningModule):
         self.ema_state_dicts = [copy.deepcopy(self.denoiser.state_dict())
             for _ in range(len(self.ema_rate))]
         self.full_series_dict = {}
+        self.full_series_dict_test = {}
         self.save_dir=None
         self.wandb_logger= None
         self.visualization_frames = {}  # Initialize the dictionary for accumulating frames
@@ -182,40 +183,37 @@ class god_dynamight(pl.LightningModule):
 
     @torch.no_grad()
     def p_sample_autoregressive(self, z, t, t_index, features=None):
-        T = self.timesteps
-        total_length =  self.prediction_length
-        B = z.shape[0]
-        # Compute L (state slice length) and overlap.
-        L_float = (total_length) / (T-1)  # state slice length as float
-        L = int(round(L_float))
-        device = next(self.denoiser.parameters()).device
-
-        mask = torch.zeros_like(z, device=device)
-        future_mask = torch.zeros_like(z, device=device)
-        for i in range(B):
-            current_t = t[i].item() if isinstance(t, torch.Tensor) else t
-            mask_start = current_t * (L)
-            mask_end = self.context_length + mask_start
-            mask[i, mask_start:mask_end, :] = 1.0
-            future_mask_start = (current_t + 1) * (L)
-            future_mask_end = self.context_length + future_mask_start
-            if future_mask_end > total_length:
-                future_mask_end = total_length
-                future_mask_start = max(0, total_length - self.context_length)
-            future_mask[i, future_mask_start:future_mask_end, :] = 1.0
+        mask, future_mask = self.mask_by_t(z, t)
         betas_t = extract(self.betas, t, z.shape)
         sqrt_one_minus_alphas_cumprod_t = extract( self.sqrt_one_minus_alphas_cumprod, t, z.shape    )
         sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z.shape)
         predicted_noise = self.denoiser(z, t, features)
-        z_denoised = sqrt_recip_alphas_t * (z - betas_t * predicted_noise / sqrt_one_minus_alphas_cumprod_t)
+        z_denoised = sqrt_recip_alphas_t * (z*mask - betas_t * predicted_noise / sqrt_one_minus_alphas_cumprod_t)
         if t_index == 0:
             return z_denoised #self.decoder(model_mean, features)
         else:
             posterior_variance_t = extract(self.posterior_variance, t, z.shape)
             noise = torch.randn_like(z)
-            return z_denoised+torch.sqrt(posterior_variance_t) * noise #self.decoder(model_mean + torch.sqrt(posterior_variance_t) * noise, features)
+            return (z_denoised+torch.sqrt(posterior_variance_t) * noise)*mask #self.decoder(model_mean + torch.sqrt(posterior_variance_t) * noise, features)
 
-
+    def mask_by_t(self,z,t):
+        device = next(self.denoiser.parameters()).device
+        mask = torch.zeros_like(z, device=device)
+        future_mask = torch.zeros_like(z, device=device)
+        B= mask.shape[0]
+        total_length= self.prediction_length+ self.context_length
+        T = self.timesteps
+        L_float = (total_length) // (T+1)  # state slice length as float
+        L = int(round(L_float))
+        for i in range(B):
+            current_t = t[i].item() if isinstance(t, torch.Tensor) else t
+            mask_end = L*current_t+ L
+            future_mask[i,:mask_end+L,:] = 1.0
+            mask[i,:mask_end,:] = 1.0
+            if mask_end > self.prediction_length + self.context_length:
+                mask_end = max(0, total_length)
+        return mask, future_mask
+    
 
     def configure_optimizers(self):
         if self.pretrain_mode:
@@ -261,9 +259,10 @@ class god_dynamight(pl.LightningModule):
         device = next(self.encoder.parameters()).device
         if noise is None:
             noise = torch.randn_like(z_start, device=device)
+        mask, future_mask = self.mask_by_t(z_start, t)
         sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, z_start.shape )
         sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape )
-        return (sqrt_alphas_cumprod_t * z_start + sqrt_one_minus_alphas_cumprod_t * noise )
+        return (sqrt_alphas_cumprod_t * z_start*mask + sqrt_one_minus_alphas_cumprod_t * noise )
 
     def q_sample_dirchelet(self, z_start, t, pi, mu, log_var, noise=None):
         device = z_start.device
@@ -382,35 +381,16 @@ class god_dynamight(pl.LightningModule):
     def p_losses_forecast(self, z_start, t, features, noise=None, loss_type="l2", reduction="mean", x=None):
         import torch.nn.functional as F
         device = next(self.denoiser.parameters()).device
-        B = z_start.shape[0]
-        
-        total_length= self.prediction_length+ self.context_length
-        
-        T = self.timesteps
-        # Compute L (state slice length) based on the prediction length.
-        L_float = (total_length) // (T+1)  # state slice length as float
-        L = int(round(L_float))
-        mask_end = L
-        mask = torch.zeros_like(z_start, device=device)
+
+        mask, future_mask = self.mask_by_t(z_start, t)
         if features is not None:
-            feature_mask = torch.zeros_like(features, device=device)
-        # For each sample in the batch, set up the masks.
-        future_mask = torch.zeros_like(z_start, device=device)
-        for i in range(B):           
-            current_t = t[i].item() if isinstance(t, torch.Tensor) else t
-            mask_end = L*current_t+ L
-            future_mask[i,:mask_end+L] = 1.0
-            mask[i,:mask_end,:] = 1
-            if mask_end > self.prediction_length + self.context_length:
-                mask_end = max(0, total_length)
-            if features is not None:
-                feature_mask[i, :mask_end,:] = 1.0
+            feature_mask,_ = self.mask_by_t(z_start, t)
 
         if noise is None:
             noise = torch.randn_like(z_start, device=device)
 
         # Sample noisy latent.
-        z_noisy = self.q_sample(z_start=z_start, t=t, noise=noise)
+        z_noisy = self.q_sample_autoregressive(z_start=z_start, t=t, noise=noise)
         #print("NaN count in z_noisy:", torch.isnan(z_noisy).sum().item())
         # Predict noise.
         predicted_noise = self.denoiser(z_noisy*mask, t, features*feature_mask)
@@ -678,9 +658,12 @@ class god_dynamight(pl.LightningModule):
         # for key, value in batch.items():
         #     print(f"Key: {key}, Shape: {value.shape}")
         x, _, features = self._extract_features(batch)
+        x_unmasked = x.clone()
         safe_check(x, "input_x")
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
         # Encode, decode, etc.
+        if torch.rand(1, device=device).item() < 0.6:
+            x[:, -self.prediction_length:, :] = 0.0
         if self.mode== 'Gaussian':
             z, mu, log_var = self.encoder(x, t=t, features=features)
         else:
@@ -690,14 +673,14 @@ class god_dynamight(pl.LightningModule):
         safe_check(log_var, "log_var")
         x_recon = self.decoder(z, features)
         safe_check(x_recon, "x_recon")
-        recon_loss = torch.nn.functional.mse_loss(x_recon, x, reduction='mean')
+        recon_loss = torch.nn.functional.mse_loss(x_recon, x_unmasked, reduction='mean')
         #recon_loss = mse_loss_sample.mean()
         # weight_mask = compute_sample_weights(x, window=x.shape[1] // 2, power=1.5)
         # self.weighted_loss = (mse_loss_sample * weight_mask).mean()
         # recon_loss = self.weighted_loss
 
         eps = 1e-22
-        real_logits, D_real = self.discriminator(x, t)
+        real_logits, D_real = self.discriminator(x_unmasked, t)
         fake_logits, D_fake = self.discriminator(x_recon.detach(), t)
         adv_loss = -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
         safe_check(adv_loss, "adv_loss")
@@ -715,8 +698,8 @@ class god_dynamight(pl.LightningModule):
 
         if self.current_epoch % 50  == 1 and batch_idx==0:
             t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long)
-            meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
-            Figure_2_plot_pretrain(self, x, x_recon, batch, batch_idx, t, features=features)
+            meta_pretrain(self, x_unmasked, x_recon,recon_loss , batch, batch_idx, t, features=features)
+            Figure_2_plot_pretrain(self, x_unmasked, x_recon, batch, batch_idx, t, features=features)
         safe_check(total_loss, "total_loss")
         self.log("autoencoder_recon_loss", recon_loss)
         self.log("autoencoder_adv_loss", adv_loss)
@@ -771,7 +754,7 @@ class god_dynamight(pl.LightningModule):
         x = torch.cat([scaled_context, scaled_future], dim=1)
         # print('scaled_context', scaled_context.shape)
         # print('scaled_future', scaled_future.shape)
-        #print('x', x.shape)
+        # print('x', x.shape)
         if data["feat_static_cat"] is not None:
             features.append(self.embedder(data["feat_static_cat"]))
         if data["feat_static_real"] is not None:
