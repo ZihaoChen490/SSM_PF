@@ -16,6 +16,10 @@ def MAE(pred, true):
 
 
 def MSE(pred, true):
+    s1= (pred - true) ** 2
+    print('s1:',s1.shape)
+    print('s1:',s1.max())
+    print('mean:',np.mean(s1))
     return np.mean((pred - true) ** 2)
 
 

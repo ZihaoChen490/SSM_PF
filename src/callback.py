@@ -549,7 +549,7 @@ class EvalAutoregressiveDiffusionCallback(Callback):
             with torch.no_grad():
                 for i, batch in enumerate(tqdm(self.test_loader)):
                     past_target = batch["past_target"]
-                    batch["future_target"] = torch.zeros(past_target.shape[0], self.prediction_length, device=device)
+
                     #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
                     batch = to_device(batch, device)
                     # for key, value in batch.items():
@@ -562,19 +562,16 @@ class EvalAutoregressiveDiffusionCallback(Callback):
                     # print('batch["future_target"]', batch["future_target"].shape)
                     #batch["future_time_feat"] = None
                     batch_y, _, features = pl_module._extract_features(batch)
+                    true = batch_y[:, -self.prediction_length:, 0:].to(pl_module.device)
+                    batch_y[:, -self.prediction_length:, 0:] = 0
                     #print(features["past_observed_values"].shape)
 
                     t = torch.zeros(batch_y.shape[0], device=device, dtype=torch.long)  # t=0
                     z_start, pi, mu, log_var, comp_idx  = self.model.encoder(batch_y,t, features) 
-                    if self.sampler == "auto_ddpm":
-                        reconstruction, final_latent = autoregressive_stitching_reconstruction(pl_module, batch_y, z_start, features, device)
-                        outputs = reconstruction[:, -self.prediction_length:, :]
+                    reconstruction, final_latent = autoregressive_stitching_reconstruction(pl_module, batch_y, z_start, features, device)
+                    outputs = reconstruction[:, -self.prediction_length:, :]
 
-                    else:
-                        outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
-                                     feat_static_real= batch["feat_static_real"], 
-                                     past_time_feat = batch["past_time_feat"],
-                                     future_time_feat = batch["future_time_feat"])
+
                     # batch_y = batch_y.to(device)
                     # t = torch.randint(0, pl_module.timesteps, (batch_y.shape[0],), device=device).long()
                     # z_start, pi, mu, log_var, comp_idx = pl_module.encoder(batch_y, t=t, features=features)            
@@ -588,11 +585,11 @@ class EvalAutoregressiveDiffusionCallback(Callback):
                     # z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
                     # x_recon = pl_module.decoder(z_denoised, features)
                     #outputs = x_recon[:, -pl_module.prediction_length:, 0:]
-                    batch_y_slice = batch_y[:, -self.prediction_length:, :].to(pl_module.device)
+ 
                     outputs = outputs.detach().cpu().numpy()
-                    batch_y_slice = batch_y_slice.detach().cpu().numpy()
+                    true = true.detach().cpu().numpy()
                     preds.append(outputs)
-                    trues.append(batch_y_slice)
+                    trues.append(true)
             preds = np.concatenate(preds, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
             trues = np.concatenate(trues, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
             plot_diffusion_outputs(preds, trues, epoch=pl_module.current_epoch, save_dir=self.save_dir, sample_idx=0)
@@ -600,9 +597,6 @@ class EvalAutoregressiveDiffusionCallback(Callback):
             # print('trues.shape',trues.shape)
             # Ensure correct shape
             assert preds.shape == trues.shape, f"Shape mismatch! preds: {preds.shape}, trues: {trues.shape}"
-            true_values = trues[0, :, -1]
-            predicted_values = preds[0, :, -1]
-
 
             preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
             trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])

@@ -340,9 +340,9 @@ class latentDDPMAutoReGuidance(latentGuidance):
         T = self.model.timesteps
         context_length = self.model.context_length
         prediction_length = self.model.prediction_length
-        
+        total_length = context_length + prediction_length
         # Compute state slice length (L) based on the prediction length.
-        L_float = (prediction_length) / (T)  # Adjusted to make the prediction length autoregressive
+        L_float = (total_length) / (T-1)  # Adjusted to make the prediction length autoregressive
         L = int(round(L_float))
         
         
@@ -356,38 +356,20 @@ class latentDDPMAutoReGuidance(latentGuidance):
         # Initialize final latent container (this should have a size of context_length + prediction_length).
         final_latent = torch.zeros(z_start.shape[0], context_length + prediction_length, z_start.shape[2], device=device)
         seq = torch.randn_like(observation)
-        
+
         # Loop over each segment (for autoregressive prediction).
         seqs=[]
-        for seg in range(T):
+        for seg in reversed(range(0, self.model.timesteps)):
             # Compute indices for the current segment.
             t_cur = torch.full((batch_size,), seg, device=device, dtype=torch.long)
             if self.model.mode == 'Gaussian':
                 z_observed, _, _ = self.model.encoder(observation, t=t_cur, features=features)
             else:
                 z_observed, pi, mu, log_var, comp_idx = self.model.encoder(observation, t=t_cur, features=features)
-            self.decoder(z_observed, features)
-            mask_start = seg * (L)
-            mask_end = mask_start + context_length
-            if mask_end > context_length + prediction_length:
-                mask_end = context_length + prediction_length
-                mask_start = max(0, prediction_length)
-            # Ensure the mask does not exceed the bounds of the final latent.
-            current_mask = torch.zeros_like(z_start, device=device)
-            current_mask[:, mask_start:mask_end, :] = 1.0
-
-            # Determine the "future" region (the useful region) for this segment.
-            future_mask_start = (seg + 1) * (L)
-            future_mask_end = future_mask_start + L
-            if future_mask_end > context_length + prediction_length:
-                future_mask_end = context_length + prediction_length
-                future_mask_start = max(0,  prediction_length )
-            current_future_mask = torch.zeros_like(z_start, device=device)
-            current_future_mask[:, future_mask_start:future_mask_end, :] = 1.0
-            
+            mask, future_mask = self.model.mask_by_t(z_observed, seg)
             # Denoise using the model's p_sample (or a similar function).
             # This call provides the denoised segment for the current step.
-            seq = self.model.p_sample_forecast(seq, t_cur, seg, features)
+            seq = self.model.p_sample_autoregressive(seq, t_cur, seg, features)
             
             # Compute scale from the posterior variance.
             scale = self.scale_func(seq, t_cur, base_scale=base_scale)
@@ -401,13 +383,10 @@ class latentDDPMAutoReGuidance(latentGuidance):
                 features=features,
             )
             seqs.append(seq)
-
             # # Overwrite the corresponding region in final_latent.
-            final_latent[:, future_mask_start:future_mask_end, :] = \
-                seq[:, future_mask_start:future_mask_end, :]
-        fig = plot_autoregressive_latents(z_start, seqs, final_latent, sample_idx=0, save_dir=self.model.save_dir)
+        fig = plot_autoregressive_latents(z_start, seqs, seq, sample_idx=0, save_dir=self.model.save_dir)
 
-        return final_latent
+        return seq
 
     def guide(self, observation, observation_mask, features, base_scale):
         # Use the autoregressive reverse diffusion to produce the final latent.

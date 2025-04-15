@@ -203,15 +203,15 @@ class god_dynamight(pl.LightningModule):
         B= mask.shape[0]
         total_length= self.prediction_length+ self.context_length
         T = self.timesteps
-        L_float = (total_length) // (T+1)  # state slice length as float
+        L_float = (total_length) // (T-1)  # state slice length as float
         L = int(round(L_float))
         for i in range(B):
             current_t = t[i].item() if isinstance(t, torch.Tensor) else t
             mask_end = L*current_t+ L
+            if mask_end > total_length:
+                mask_end = min(mask_end, total_length)
             future_mask[i,:mask_end+L,:] = 1.0
             mask[i,:mask_end,:] = 1.0
-            if mask_end > self.prediction_length + self.context_length:
-                mask_end = max(0, total_length)
         return mask, future_mask
     
 
@@ -395,7 +395,7 @@ class god_dynamight(pl.LightningModule):
         z_noisy = self.q_sample_autoregressive(z_start=z_start, t=t, noise=noise)
         #print("NaN count in z_noisy:", torch.isnan(z_noisy).sum().item())
         # Predict noise.
-        predicted_noise = self.denoiser(z_noisy*mask, t, features)
+        predicted_noise = self.denoiser(z_noisy, t, features)
         #print("NaN count in predicted_noise:", torch.isnan(predicted_noise).sum().item())
         sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z_start.shape)
         betas_t = extract(self.betas, t, z_start.shape)
@@ -409,9 +409,9 @@ class god_dynamight(pl.LightningModule):
         # z_denoised = z_denoised * future_mask
         # Compute loss using the future mask.
         if loss_type == "l1":
-            loss = F.l1_loss(noise * future_mask, predicted_noise * future_mask, reduction=reduction)
+            loss = F.l1_loss(noise , predicted_noise, reduction=reduction)
         elif loss_type == "l2":
-            loss = F.mse_loss(noise*future_mask, predicted_noise, reduction=reduction) 
+            loss = F.mse_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction) 
         elif loss_type == "huber":
             loss = F.smooth_l1_loss(noise * future_mask, predicted_noise * future_mask, reduction=reduction)
         else:
@@ -543,7 +543,7 @@ class god_dynamight(pl.LightningModule):
             B, L, C = zt.shape
             # Compute state slice length (a fraction of prediction_length per diffusion step)
             # Here L_state is the amount of forecast “unlocked” per diffusion step.
-            L_float = self.prediction_length / (self.timesteps - 1)
+            L_float = (self.prediction_length+self.context_length) / (self.timesteps - 1)
             L_state = int(round(L_float))
             # Compute the autoregressive mask.
             # The idea: for each sample, from index mask_start to mask_end we allow updating.
@@ -553,12 +553,12 @@ class god_dynamight(pl.LightningModule):
             # This means that when t is low, only a small block of the future is updated,
             # and as t increases, a larger portion of the forecast is allowed to change.
             current_t = int(t[0])
-            mask_start = current_t * L_state
+            mask_end = current_t * L_state + L_state
             # Clamp mask_end so that it does not exceed the sequence length
             # Create the mask: 1 for positions that should be updated (forecast region), 0 elsewhere.
             # Here we assume that the context tokens (typically at the beginning) remain fixed.
             mask = torch.zeros_like(zt)
-            mask[:, mask_start:, :] = 1.0
+            mask[:, :mask_end, :] = 1.0
             # Multiply the latent with the mask before sending it to the denoiser.
             # This way, the denoiser focuses its prediction on the forecast part.
             zt_masked = zt * mask
@@ -640,7 +640,7 @@ class god_dynamight(pl.LightningModule):
         # # Optionally, every few epochs, produce a meta-visualization.
         if self.current_epoch % 10 == 0 and idx == 1:
         #     # Call the refactored visualization function.
-            Figure_3_plot_diffusion(self, x, z_start, features, device, vis_dir=self.save_dir,final_step=self.timesteps - 1, step_interval=5)            
+            Figure_3_plot_diffusion(self, x, z_start, features, device, vis_dir=self.save_dir,final_step=self.timesteps-1, step_interval=5)            
             animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
             #ani_chosen = self.animate_noise_interpolation(x, t, features=features, sample_idx=0, num_steps=6, baseline_mode="chosen")
         return {"loss": elbo_loss, "elbo_loss": elbo_loss}
@@ -672,7 +672,7 @@ class god_dynamight(pl.LightningModule):
         safe_check(log_var, "log_var")
         x_recon = self.decoder(z, features)
         safe_check(x_recon, "x_recon")
-        recon_loss = torch.nn.functional.mse_loss(x_recon, x_unmasked, reduction='mean')
+        recon_loss = torch.nn.functional.l1_loss(x_recon, x_unmasked, reduction='mean')
         #recon_loss = mse_loss_sample.mean()
         # weight_mask = compute_sample_weights(x, window=x.shape[1] // 2, power=1.5)
         # self.weighted_loss = (mse_loss_sample * weight_mask).mean()

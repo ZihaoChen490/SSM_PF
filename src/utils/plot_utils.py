@@ -916,30 +916,13 @@ def autoregressive_stitching_reconstruction(model, x, z_start, features, device)
     final_latent = torch.zeros(z_start.shape[0], total_length, z_start.shape[2], device=device)
     
     # Loop over each diffusion step.
-    for cur_t in range(T):
+    for cur_t in reversed(range(0, model.timesteps)):
         # Define the current slice indices.
-        mask_start = cur_t * (L)
-        mask_end = mask_start + model.context_length 
-        
-        # Create a mask for the current slice.
-        current_mask = torch.zeros_like(z_start, device=device)
-        current_mask[:, mask_start:mask_end, :] = 1.0
-
-        # Define the region for the "future" (useful) latent output.
-        future_mask_start = (cur_t + 1) * (L)
-        future_mask_end = future_mask_start + model.context_length 
-        if future_mask_end > total_length:
-            future_mask_end = total_length
-            future_mask_start = max(0, total_length - model.context_length )
-        current_future_mask = torch.zeros_like(z_start, device=device)
-        current_future_mask[:, future_mask_start:future_mask_end, :] = 1.0
-
-        # Prepare the masked latent input.
-        z_start_masked = z_start * current_mask
         t_cur = torch.full((x.shape[0],), cur_t, device=device, dtype=torch.long)
-        
+
+        mask, future_mask = model.mask_by_t(z_start, t_cur)
         # Forward diffusion step: get the noisy latent.
-        z_noisy = model.q_sample(z_start=z_start_masked, t=t_cur)
+        z_noisy = model.q_sample_autoregressive(z_start, t=t_cur)
         
         # Denoise using the denoiser network.
         predicted_noise = model.denoiser(z_noisy, t=t_cur, features=features)
@@ -949,14 +932,10 @@ def autoregressive_stitching_reconstruction(model, x, z_start, features, device)
         
         # Compute the denoised latent for this step.
         z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
-        z_denoised = z_denoised * current_future_mask  # Keep only the useful region.
-        
-        # Stitch: overwrite the final latent in the region corresponding to the current step.
-        final_latent[:, future_mask_start:future_mask_end, :] = z_denoised[:, future_mask_start:future_mask_end, :]
     
     # Once the final latent is fully constructed, decode it to obtain the reconstruction.
-    reconstruction = model.decoder(final_latent, features)
-    return reconstruction, final_latent
+    reconstruction = model.decoder(z_denoised, features)
+    return reconstruction, z_denoised
 
 
 def plot_masked_reconstructions(model, x, z_start, features, device, mask_configs, sample_idx=0, save_dir=None):
@@ -1079,24 +1058,24 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
     import wandb
     from pathlib import Path
     latent_length = z_start.shape[1]  # total length of the latent
-    mask_configs = [
-        {"name": "No Mask", "mask_range": None},
-        {"name": "Mask First 10%", "mask_range": (0, int(latent_length * 0.1))},
-        {"name": "Mask First 30%", "mask_range": (0, int(latent_length * 0.3))},
-        {"name": "Mask First 50%", "mask_range": (0, int(latent_length * 0.5))},
-        {"name": "Mask First 70%", "mask_range": (0, int(latent_length * 0.7))},
-        {"name": "Mask First 90%", "mask_range": (0, int(latent_length * 0.9))},
-        {"name": "Mask First 100%", "mask_range": (0, int(latent_length * 1.0))},
-    ]
     # mask_configs = [
     #     {"name": "No Mask", "mask_range": None},
-    #     {"name": "Mask last 10%", "mask_range": (-int(latent_length * 0.1),int(latent_length))},
-    #     {"name": "Mask last 30%", "mask_range": (-int(latent_length * 0.3),int(latent_length))},
-    #     {"name": "Mask last 50%", "mask_range": (-int(latent_length * 0.5),int(latent_length))},
-    #     {"name": "Mask last 70%", "mask_range": (-int(latent_length * 0.7),int(latent_length))},
-    #     {"name": "Mask last 90%", "mask_range": (-int(latent_length * 0.9),int(latent_length))},
-    #     {"name": "Mask last 100%","mask_range": (-int(latent_length * 1.0),int(latent_length))},
+    #     {"name": "Mask First 10%", "mask_range": (0, int(latent_length * 0.1))},
+    #     {"name": "Mask First 30%", "mask_range": (0, int(latent_length * 0.3))},
+    #     {"name": "Mask First 50%", "mask_range": (0, int(latent_length * 0.5))},
+    #     {"name": "Mask First 70%", "mask_range": (0, int(latent_length * 0.7))},
+    #     {"name": "Mask First 90%", "mask_range": (0, int(latent_length * 0.9))},
+    #     {"name": "Mask First 100%", "mask_range": (0, int(latent_length * 1.0))},
     # ]
+    mask_configs = [
+        {"name": "No Mask", "mask_range": None},
+        {"name": "Mask last 10%", "mask_range": (-int(latent_length * 0.1),int(latent_length))},
+        {"name": "Mask last 30%", "mask_range": (-int(latent_length * 0.3),int(latent_length))},
+        {"name": "Mask last 50%", "mask_range": (-int(latent_length * 0.5),int(latent_length))},
+        {"name": "Mask last 70%", "mask_range": (-int(latent_length * 0.7),int(latent_length))},
+        {"name": "Mask last 90%", "mask_range": (-int(latent_length * 0.9),int(latent_length))},
+        {"name": "Mask last 100%","mask_range": (-int(latent_length * 1.0),int(latent_length))},
+    ]
 
     fig = plot_masked_reconstructions(model, x, z_start, features, device, mask_configs, sample_idx=0, save_dir=vis_dir)
 
@@ -1183,7 +1162,7 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
             denoised_latents[cur_t] = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
     else:
         raise ValueError(f"Unknown diffusion mode: {model.diffusion_mode}")
-    snapshots = list(range(0, final_step + 1, step_interval))
+    snapshots = list(range(0, final_step, step_interval))
     if snapshots[-1] != final_step:
         snapshots.append(final_step)
     

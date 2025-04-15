@@ -355,22 +355,37 @@ def test_diffusion_model(config, model, test_loader, device, save_dir, test=True
             batch["future_target"] = torch.zeros(past_target.shape[0], prediction_length, device=device)
             #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
             batch = to_device(batch, device)
-
             batch_y, _, features = model._extract_features(batch)
-
-            #print(features["past_observed_values"].shape)
-            outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
+            true = batch_y[:, -model.prediction_length:, :].detach().cpu().numpy()
+            batch_y[:, -model.prediction_length:, :] = 0
+            t = torch.randint(0, model.timesteps, (batch_y.shape[0],), device=device).long()
+            z_start, pi, mu, log_var, comp_idx = model.encoder(batch_y, t=t, features=features)            
+            if model.diffusion_mode == "tradition":
+                outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
                             feat_static_real= batch["feat_static_real"], 
                             past_time_feat = batch["past_time_feat"],
                             future_time_feat = batch["future_time_feat"])
+                x_recon = model.decoder(z_start, features)
+                outputs = x_recon[:, -model.prediction_length:, :]
+                outputs = outputs.detach().cpu().numpy()
+                preds.append(outputs)
+                trues.append(batch_y_slice)
+            elif model.diffusion_mode == "autoregressive":
+                
+                
+                outputs = outputs.detach().cpu().numpy()
+            preds.append(outputs)
+            trues.append(true)
+            
+            #print(features["past_observed_values"].shape)
+            
             batch_y_slice = batch_y[:, -prediction_length:, :].to(model.device)
-            outputs = outputs.detach().cpu().numpy()
+            
             #x_recon = x_recon.detach().cpu().numpy()
             batch_y_slice = batch_y_slice.detach().cpu().numpy()
             # print('outputs.shape',outputs.shape)
             # print('batch_y_slice.shape',batch_y_slice.shape)
-            preds.append(outputs)
-            trues.append(batch_y_slice)
+
             if i % 20 == 0:
                 inp = batch_y.detach().cpu().numpy()
                 gt = np.concatenate((inp[0, :, -1], batch_y_slice[0, :, -1]), axis=0)
@@ -406,7 +421,10 @@ def plot_performance(true_values, predicted_values, save_dir):
     errors = predicted_values - true_values
     squared_errors = errors ** 2
     absolute_errors = np.abs(errors)
-    
+    print("Mean absolute error:", np.mean(np.abs(errors)))
+    print("Mean squared error:", np.mean(errors**2))
+    print("Max error:", np.max(np.abs(errors)))
+    print("Error quantiles:", np.percentile(np.abs(errors), [50, 75, 90, 95, 99]))
     # Calculate MSE and MAE
     mse = np.mean(squared_errors)
     mae = np.mean(absolute_errors)
