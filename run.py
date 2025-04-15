@@ -49,6 +49,123 @@ def to_device(batch, device):
     return batch
 
 
+import matplotlib.pyplot as plt
+import torch
+import numpy as np
+
+def visualize_extract_features(model, data_sample, sample_idx=0, save_dir=None):
+    """
+    Extracts features using model._extract_features and then plots:
+      - The main input x over time (which will include additional channels if lags are enabled).
+      - The auxiliary features (if use_features=True).
+    
+    Args:
+        model: The model object with _extract_features, and flags use_features and use_lags.
+        data_sample (dict): A data dictionary (one sample or a mini-batch).
+        sample_idx (int): Which sample in the batch to visualize.
+        save_dir (str or None): Directory to save the generated plots. If None, plots are shown interactively.
+    """
+    # Get features from the model.
+    x, scale, features = model._extract_features(data_sample)
+    
+    # Assume x has shape [B, T, C]. We'll extract sample sample_idx.
+    if torch.is_tensor(x):
+        x_np = x[sample_idx].detach().cpu().numpy()
+    else:
+        x_np = np.array(x)[sample_idx]
+    
+    T, C = x_np.shape
+    fig, ax = plt.subplots(figsize=(10, 4))
+    for c in range(C):
+        ax.plot(np.arange(T), x_np[:, c], label=f"channel {c}")
+    ax.set_title("Input x (including lag channels if enabled)")
+    ax.set_xlabel("Time step")
+    ax.set_ylabel("Value")
+    ax.legend()
+    plt.tight_layout()
+    
+    # Save or show the input x figure.
+    if save_dir is not None:
+        os.makedirs(save_dir, exist_ok=True)
+        save_path = os.path.join(save_dir, f"input_x_feat{model.use_features}_lags{model.use_lags}_sample_{sample_idx}.png")
+        plt.savefig(save_path)
+        print(f"Saved input x plot to: {save_path}")
+        plt.close(fig)
+    else:
+        plt.show()
+        plt.close(fig)
+
+    # If additional features are enabled, plot them.
+    if features is not None:
+        # Features shape is assumed to be [B, T, D]
+        if torch.is_tensor(features):
+            feat_np = features[sample_idx].detach().cpu().numpy()
+        else:
+            feat_np = np.array(features)[sample_idx]
+            
+        T_feat, D = feat_np.shape
+        fig2, ax2 = plt.subplots(figsize=(10, 4))
+        for d in range(D):
+            ax2.plot(np.arange(T_feat), feat_np[:, d], label=f"feature {d}")
+        ax2.set_title("Auxiliary features (e.g. static/time features)")
+        ax2.set_xlabel("Time step")
+        ax2.set_ylabel("Value")
+        ax2.legend()
+        plt.tight_layout()
+        
+        # Save or show auxiliary features figure.
+        if save_dir is not None:
+            save_path2 = os.path.join(save_dir, f"aux_features_feat{model.use_features}_lags{model.use_lags}_sample_{sample_idx}.png")
+            plt.savefig(save_path2)
+            print(f"Saved auxiliary features plot to: {save_path2}")
+            plt.close(fig2)
+        else:
+            plt.show()
+            plt.close(fig2)
+    else:
+        print("No auxiliary features used (use_features is False).")
+
+
+def create_dummy_data(B=1, T=288, C=1, context_length=96, prediction_length=192):
+    """
+    Create a dummy data sample with fields expected by _extract_features.
+    The dummy data mimics a single time series with past and future parts.
+    """
+    # In a forecasting setup, we'll assume that the full target is of length T.
+    # We let the first (T - prediction_length) be the observed past, and the remaining be the future.
+    past_target = torch.rand(B, T - prediction_length, C)
+    future_target = torch.rand(B, prediction_length, C)
+    past_observed_values = torch.ones(B, T - prediction_length)
+    future_observed_values = torch.ones(B, prediction_length)
+    # Dummy time features: here we assume past_time_feat is size [B, context_length, 5]
+    past_time_feat = torch.rand(B, context_length, 5)
+    future_time_feat = torch.rand(B, prediction_length, 5)
+    # Dummy statistics for scaling.
+    stats = torch.ones(B, 1)
+    # For static features (if any).
+    feat_static_cat = torch.zeros(B, 1, dtype=torch.int)
+    feat_static_real = torch.ones(B, 1)
+    
+    # For time: we'll use NumPy datetime objects.
+    start = [np.datetime64('2008-06-16T17:00') for _ in range(B)]
+    # Item ids, unique per series.
+    item_id = [f"item_{i}" for i in range(B)]
+    
+    # Construct the full data dictionary.
+    data = {
+        "past_target": torch.cat([past_target, future_target], dim=1),  # full target, shape [B, T, C]
+        "past_observed_values": torch.cat([past_observed_values, future_observed_values], dim=1),
+        "future_target": future_target,  # ground truth for future, shape [B, prediction_length, C]
+        "past_time_feat": past_time_feat,
+        "future_time_feat": future_time_feat,
+        "stats": stats,
+        "feat_static_cat": feat_static_cat,
+        "feat_static_real": feat_static_real,
+        "start": start,
+        "item_id": item_id,
+    }
+    return data
+
 
 
 
@@ -131,11 +248,13 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
     trues = []
     ############### test ##################
     model.eval()
+    # Assuming 'model' is already instantiated; you can test various settings
     with torch.no_grad():
         for i, batch in enumerate(test_loader):
             past_target = batch["past_target"]
             future_target = batch["future_target"].unsqueeze(-1).clone()
-           
+               # For instance, iterate through different settings:
+            batch = to_device(batch, device)
             # print('future_target.shape', future_target.shape)
             # print('batch["future_target"]', batch["future_target"].shape)
             # print('batch["past_target"]', batch["past_target"].shape)
@@ -143,12 +262,8 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
             # print('batch["future_observed_values"]', batch["future_observed_values"].shape)
             #batch["future_target"] = torch.zeros(past_target.shape[0], model.prediction_length, device=device)
             #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
-            batch = to_device(batch, device)
-
-            print('batch["future_target"]', batch["future_target"].shape)
             #batch["future_time_feat"] = None
             batch_y, scale_params, features = model._extract_features(batch)
-            print('batch_y.shape',batch_y.shape)
             #print(features["past_observed_values"].shape)
             batch_y = batch_y.to(device)
             true = batch_y[:, -model.prediction_length:, :].detach().cpu().numpy()
