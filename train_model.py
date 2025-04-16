@@ -170,7 +170,7 @@ def run_training(cfg: DictConfig):
                 test_loader = test_loader,
                 val_dataset=sampled_test_dataset,
                 save_dir = str(save_dir),
-                eval_every=100,
+                eval_every=20,
             )
         ]
     else:
@@ -215,7 +215,7 @@ def run_training(cfg: DictConfig):
         enable_progress_bar=True,
         gradient_clip_val=cfg.get("gradient_clip_val", None),
         log_every_n_steps=100,
-        precision=16,
+        precision=32,
     )
 
     
