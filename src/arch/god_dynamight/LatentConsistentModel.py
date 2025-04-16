@@ -661,7 +661,7 @@ class god_dynamight(pl.LightningModule):
         safe_check(x, "input_x")
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
         # Encode, decode, etc.
-        if torch.rand(1, device=device).item() < 0.9:#0.6
+        if torch.rand(1, device=device).item() < 0.3:#0.6
             x[:, -self.prediction_length:, :] = 0.0
         if self.mode== 'Gaussian':
             z, mu, log_var = self.encoder(x, t=t, features=features)
