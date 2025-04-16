@@ -743,8 +743,8 @@ class god_dynamight(pl.LightningModule):
         safe_check(x, "input_x")
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
         # Encode, decode, etc.
-        if torch.rand(1, device=device).item() < 0.3:#0.6
-            x[:, -self.prediction_length:, :] = 0.0
+        if torch.rand(1, device=device).item() < 0.94:#0.6
+            x[:, -self.prediction_length:, :] = torch.randn_like(x[:, -self.prediction_length:, :])
         if self.mode== 'Gaussian':
             z, mu, log_var = self.encoder(x, t=t, features=features)
         else:
@@ -778,7 +778,7 @@ class god_dynamight(pl.LightningModule):
         total_loss = recon_loss + self.adv_weight * adv_loss + 0.8 * kl_loss
 
         if self.current_epoch % 10  == 1 and batch_idx==0:
-            compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3, sample_idx=0, device=device)
+            compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long)
             meta_pretrain(self, x_unmasked, x_recon,recon_loss , batch, batch_idx, t, features=features)
             Figure_2_plot_pretrain(self, x_unmasked, x_recon, batch, batch_idx, t, features=features)
