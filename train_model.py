@@ -17,7 +17,7 @@ import random
 from src.test_encoder import evaluate_autoencoder, evaluate_guidance
 from src.utils.data_utils import  prepare_dataset_and_transforms
 from src.utils import create_splitter
-from src.callback import EvaluateCallback, EvalDiffusionCallback, EvalAutoregressiveDiffusionCallback
+from src.callback import EvaluateCallback, EvalDiffusionCallback, EvalAutoregressiveDiffusionCallback, EvalPretrainCallback
 from src.sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
 from run import test_pretrain_model, prepare_test_dataloader
 
@@ -86,6 +86,18 @@ def run_training(cfg: DictConfig):
             save_on_train_epoch_end=True
         ),
         RichProgressBar(),
+        EvalPretrainCallback(
+                context_length=cfg["context_length"],
+                prediction_length=cfg["prediction_length"],
+                sampler=cfg["sampler"],
+                sampler_kwargs=cfg["sampler_params"],
+                num_samples=cfg["num_samples"],
+                model=model,
+                transformation=transformation,
+                test_loader = test_loader,
+                val_dataset=dataset.test,
+                save_dir = str(save_dir),
+                eval_every=20,),
     ]
     pretrain_trainer = pl.Trainer(
         logger=wandb_logger,  # <--- important
@@ -110,6 +122,8 @@ def run_training(cfg: DictConfig):
                 pass
             else:
                 model.pretrain_mode = True
+                print('Hey, we load the pretrain model in epoch',load_pretrain_epochs, 'and we continue training')
+                model.train()
                 pretrain_trainer.fit(model, train_dataloaders=pretrain_loader)  # your DataLoader
                 # Save or use best checkpoint
                 best_pretrain_ckpt = pretrain_callbacks[0].best_model_path

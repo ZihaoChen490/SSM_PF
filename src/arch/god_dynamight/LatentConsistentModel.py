@@ -4,7 +4,7 @@ from torch.nn import functional as F
 import copy
 import torch
 from gluonts.torch.util import lagged_sequence_values
-from src.utils import get_lags_for_freq, extract, meta_pretrain, animate_diffusion_evolution,Figure_3_plot_diffusion, Figure_2_plot_pretrain
+from src.utils import get_lags_for_freq, extract, meta_pretrain, animate_diffusion_evolution,Figure_3_plot_diffusion, Figure_2_plot_pretrain, compare_encoder_modes
 import numpy as np
 
 from typing import Optional
@@ -777,7 +777,8 @@ class god_dynamight(pl.LightningModule):
             kl_loss = 0.0
         total_loss = recon_loss + self.adv_weight * adv_loss + 0.8 * kl_loss
 
-        if self.current_epoch % 50  == 1 and batch_idx==0:
+        if self.current_epoch % 10  == 1 and batch_idx==0:
+            compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3, sample_idx=0, device=device)
             t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long)
             meta_pretrain(self, x_unmasked, x_recon,recon_loss , batch, batch_idx, t, features=features)
             Figure_2_plot_pretrain(self, x_unmasked, x_recon, batch, batch_idx, t, features=features)

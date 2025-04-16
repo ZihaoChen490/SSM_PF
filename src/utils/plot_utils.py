@@ -1378,6 +1378,56 @@ def plot_batch_and_reconstruction(batch_y, x_recon, idx,sample_idx=0, channel=-1
     return fig
 
 
+def plot_worst_pretrain_sample(preds, trues, epoch, save_dir, mode,sample_idx=0):
+    """
+    Plots the diffusion forecast outputs against the ground truth and logs the figure to WandB.
+    
+    Args:
+        preds (np.ndarray): Predicted values with shape (num_samples, prediction_length, feature_dim).
+        trues (np.ndarray): Ground truth values with the same shape as preds.
+        epoch (int): The current training epoch (used for figure title and filename).
+        save_dir (str or Path): Directory where the figure will be saved.
+        sample_idx (int): Which sample to plot (default is 0).
+        
+    Returns:
+        fig (matplotlib.figure.Figure): The created figure.
+    """
+    import matplotlib.pyplot as plt
+    from pathlib import Path
+    import wandb
+    import numpy as np
+    errors = (preds[..., -1] - trues[..., -1]) ** 2            # shape (N, H)
+    mse_per_sample = errors.mean(axis=1)                       # shape (N,)
+    
+    # Pick the sample with the largest MSE
+    worst_idx = int(np.argmax(mse_per_sample))
+    print(f"Sample {worst_idx} has the highest MSE = {mse_per_sample[worst_idx]:.4f}")
+    sample_idx = worst_idx
+    # Select the sample and feature (e.g., the last feature channel) to plot.
+    true_vals = trues[sample_idx, :, -1]
+    pred_vals = preds[sample_idx, :, -1]
+    time_axis = np.arange(len(true_vals))
+
+    # Create the figure.
+    fig, ax = plt.subplots(figsize=(10, 5))
+    ax.plot(time_axis, true_vals, label="True", color="blue", linewidth=2)
+    ax.plot(time_axis, pred_vals, label="Predicted", color="red", linestyle="--", linewidth=2)
+    ax.set_title(f"Diffusion Forecast - Epoch {epoch}")
+    ax.set_xlabel("Time Step")
+    ax.set_ylabel("Value")
+    ax.legend()
+    fig.tight_layout()
+
+    # Save the figure to disk.
+    save_dir = Path(save_dir) / "results"
+    save_dir.mkdir(parents=True, exist_ok=True)
+    fig_path = save_dir / f"pretrain_forecast_epoch_{epoch}_sample_{sample_idx}.png"
+    fig.savefig(str(fig_path))
+    plt.close(fig)
+    # Log the saved image to WandB.
+    wandb.log({f"pretrain_forecast_epoch_{epoch}": wandb.Image(str(fig_path))})
+    return fig
+
 def plot_diffusion_outputs(preds, trues, epoch, save_dir, mode,sample_idx=0):
     """
     Plots the diffusion forecast outputs against the ground truth and logs the figure to WandB.
@@ -1423,6 +1473,123 @@ def plot_diffusion_outputs(preds, trues, epoch, save_dir, mode,sample_idx=0):
     wandb.log({f"diffusion_forecast_epoch_{epoch}": wandb.Image(str(fig_path))})
     return fig
 
+
+def compare_encoder_modes(
+    model,
+    batch,
+    save_dir,
+    mask_prob=0.3,
+    device='cuda'
+):
+    """
+    Encodes under full vs. masked inputs, selects the sample with the largest
+    MSE in z between the two modes, plots & saves histograms + scatter for that
+    worst sample, and logs them to wandb.
+    
+    Returns the `worst_idx` and the raw tensors for further analysis.
+    """
+    # Prepare save directory
+    save_dir = Path(save_dir)
+    save_dir.mkdir(parents=True, exist_ok=True)
+
+    # Move model & data to device
+    model = model.to(device)
+    x, _, features = model._extract_features(batch)
+    x = x.to(device)
+    features = features.to(device) if features is not None else None
+    B, L, C = x.shape
+
+    # common time index tensor
+    t0 = torch.zeros(B, dtype=torch.long, device=device)
+
+    # 1) Full encoding
+    with torch.no_grad():
+        out_full = model.encoder(x, t=t0, features=features)
+    if model.mode == 'Gaussian':
+        z_full, mu_full, logvar_full = out_full
+        pi_full, comp_idx_full = None, None
+    else:
+        z_full, pi_full, mu_full, logvar_full, comp_idx_full = out_full
+
+    # 2) Masked encoding
+    x_mask = x.clone()
+    mask_indices = torch.rand(B, device=device) < mask_prob
+    if mask_indices.any():
+        x_mask[mask_indices, -model.prediction_length:, :] = 0.0
+    with torch.no_grad():
+        out_mask = model.encoder(x_mask, t=t0, features=features)
+    if model.mode == 'Gaussian':
+        z_mask, mu_mask, logvar_mask = out_mask
+        pi_mask, comp_idx_mask = None, None
+    else:
+        z_mask, pi_mask, mu_mask, logvar_mask, comp_idx_mask = out_mask
+
+    # 3) Find worst sample by MSE on z
+    #  average over all latent dims and time positions
+    mse_per_sample = ((z_full - z_mask) ** 2).mean(dim=[1,2]).cpu()
+    worst_idx = int(mse_per_sample.argmax().item())
+
+    # select that worst sample
+    z0_f, z0_m = z_full[worst_idx], z_mask[worst_idx]
+    mu_f, mu_m = mu_full[worst_idx], mu_mask[worst_idx]
+    lv_f, lv_m = logvar_full[worst_idx], logvar_mask[worst_idx]
+    if pi_full is not None:
+        pi_f, pi_m = pi_full[worst_idx], pi_mask[worst_idx]
+        comp_f, comp_m = comp_idx_full[worst_idx], comp_idx_mask[worst_idx]
+
+    # plotting helper
+    def plot_hist(ax, v_full, v_mask, name, bins=50):
+        ax.hist(v_full.flatten().cpu().numpy(), bins=bins, alpha=0.6, label='full')
+        ax.hist(v_mask.flatten().cpu().numpy(), bins=bins, alpha=0.6, label='mask')
+        ax.set_title(name)
+        ax.legend()
+
+    # 4) Histograms
+    n_plots = 4 + (2 if pi_full is not None else 0)
+    fig, axes = plt.subplots(1, n_plots, figsize=(4*n_plots, 4))
+    plot_hist(axes[0], z0_f, z0_m, 'z')
+    idx = 1
+    if pi_full is not None:
+        plot_hist(axes[1], pi_f, pi_m, 'pi')
+        plot_hist(axes[2], comp_f.unsqueeze(-1).float(), comp_m.unsqueeze(-1).float(), 'comp_idx')
+        idx = 3
+    plot_hist(axes[idx], mu_f, mu_m, 'mu')
+    plot_hist(axes[idx+1], lv_f, lv_m, 'log_var')
+
+    plt.tight_layout()
+    hist_path = save_dir / f"encoder_hist_worst{worst_idx}.png"
+    fig.savefig(hist_path, bbox_inches='tight')
+    plt.close(fig)
+
+    # 5) Scatter of z dim‑0
+    fig2, ax2 = plt.subplots(figsize=(5,5))
+    ax2.scatter(z0_f[:,0].cpu(), z0_m[:,0].cpu(), alpha=0.5)
+    mn = min(z0_f[:,0].min(), z0_m[:,0].min()).cpu()
+    mx = max(z0_f[:,0].max(), z0_m[:,0].max()).cpu()
+    ax2.plot([mn, mx], [mn, mx], 'r--')
+    ax2.set_xlabel('z_full (dim 0)')
+    ax2.set_ylabel('z_mask (dim 0)')
+    ax2.set_title(f'Scatter Worst Sample {worst_idx}')
+    scatter_path = save_dir / f"encoder_scatter_worst{worst_idx}.png"
+    fig2.savefig(scatter_path, bbox_inches='tight')
+    plt.close(fig2)
+
+    # 6) Log to WandB
+    wandb.log({
+        "encoder_hist_worst": wandb.Image(str(hist_path)),
+        "encoder_scatter_worst": wandb.Image(str(scatter_path)),
+        "worst_sample_idx": worst_idx,
+        "worst_sample_mse": mse_per_sample[worst_idx].item()
+    })
+
+    return {
+        'worst_idx': worst_idx,
+        'z_full': z_full, 'z_mask': z_mask,
+        'pi_full': pi_full, 'pi_mask': pi_mask,
+        'mu_full': mu_full, 'mu_mask': mu_mask,
+        'logvar_full': logvar_full, 'logvar_mask': logvar_mask,
+        'comp_full': comp_idx_full, 'comp_mask': comp_idx_mask,
+    }
 
 def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None, sample_idx=0):
     """
