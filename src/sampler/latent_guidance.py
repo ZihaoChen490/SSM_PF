@@ -192,6 +192,7 @@ class latentGuidance(torch.nn.Module):
     def guide(self, observation, observation_mask, features, scale):
         raise NotImplementedError("Must be implemented by a subclass!")
 
+
     def forward(
         self,
         past_target: torch.Tensor,
@@ -231,9 +232,7 @@ class latentGuidance(torch.nn.Module):
         observation, scale_params, features = self.model._extract_features(data)
         observation = observation.to(device)
         
-        #print('observation 0',observation.shape)
         batch_size, length, ch = observation.shape
-        #print('batch_size is',batch_size)
         prior_mask = past_observed_values[:, : -self.model.context_length]
         context_mask = past_observed_values[:, -self.model.context_length :]
         future_mask = torch.zeros_like(future_target)
@@ -250,30 +249,74 @@ class latentGuidance(torch.nn.Module):
             )
         else:
             observation_mask = observation_mask[:, :, None]
-        #print('self.num_samples:', self.num_samples)
+        
+        # Repeat the observation and mask for multiple samples.
         observation = observation.repeat_interleave(self.num_samples, dim=0)
-        #print('observation 1',observation.shape)
-        observation_mask = observation_mask.repeat_interleave(
-            self.num_samples, dim=0
-        )
+        observation_mask = observation_mask.repeat_interleave(self.num_samples, dim=0)
         if features is not None:
             orig_features = features
             features = features.repeat_interleave(self.num_samples, dim=0)
         else:
             orig_features = None
-        #print('observation 1:', observation.shape)
-        # base_scale = self.scale / (
-        #     context_mask.sum() / torch.ones_like(context_mask).sum()
-        # )
+
         base_scale = self.scale
+
+        # ---- Stage 1: Guidance ----
+        # Call the guide function to compute the noisy latent
         pred = self.guide(observation, observation_mask, features, base_scale)
-        #print('pred 1 after guide:', pred.shape)
-        pred = pred[:, :, :].reshape(batch_size,self.num_samples, length, ch)
-        pred = pred.mean(dim=1)
-        pred = self.model.decoder(pred, orig_features)#*scale_params
-        #print('pred 2 after reshape:', pred.shape)
-        #print('pred 3 decoder:', pred.shape)
-        return pred[:,-self.prediction_length:,:]
+        # Save the output immediately after guidance (for diagnostic visualization)
+        # (Assuming pred shape is [B*num_samples, T, C])
+        pred_after_guide = pred.clone()
+
+        # ---- Stage 2: Reshape and Average ----
+        pred = pred.reshape(batch_size, self.num_samples, length, ch)
+        pred_avg = pred.mean(dim=1)  # shape: [B, T, C]
+
+        # ---- Stage 3: Decoding ----
+        pred_decoded = self.model.decoder(pred_avg, orig_features)  # decode the latent
+
+        # ---- Diagnostics: Save Plots ----
+        save_dir = Path(self.model.save_dir) / "test_results"
+        save_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Plot 1: Output after Guide (before reshape/average)
+        # We'll plot the first sample from the repeated batch. Assume first sample and channel 0.
+        guided_plot = pred_after_guide[0, :, 0].detach().cpu().numpy()
+        fig, ax = plt.subplots(figsize=(10, 4))
+        ax.plot(guided_plot, color='purple', linewidth=2)
+        ax.plot(pred_avg[0, :, 0].detach().cpu().numpy(), color='orange', linewidth=2)
+        ax.set_title("After Guide (Before Reshape/Average)", fontsize=18)
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+        guided_filename = save_dir / "pred_after_guide.png"
+        plt.savefig(str(guided_filename), bbox_inches="tight")
+        plt.close(fig)
+        
+        # Plot 2: Decoded Output (Full)
+        decoded_plot = pred_decoded[0, :, 0].detach().cpu().numpy()
+        fig, ax = plt.subplots(figsize=(10, 4))
+        ax.plot(decoded_plot, color='darkgreen', linewidth=2)
+        ax.set_title("Decoded Output (Full)", fontsize=18)
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+        decoded_filename = save_dir / "pred_after_decoder.png"
+        plt.savefig(str(decoded_filename), bbox_inches="tight")
+        plt.close(fig)
+        
+        # Plot 3: Final Prediction (Last prediction_length time steps)
+        final_pred = pred_decoded[:, -self.prediction_length:, :].detach().cpu().numpy()
+        fig, ax = plt.subplots(figsize=(10, 4))
+        # Plot the first sample and first channel
+        ax.plot(final_pred[0, :, 0], color='darkblue', linewidth=2)
+        ax.set_title("Final Prediction (Forecast Region)", fontsize=18)
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+        final_filename = save_dir / "final_prediction.png"
+        plt.savefig(str(final_filename), bbox_inches="tight")
+        plt.close(fig)
+        
+        # ---- Return Final Prediction ----
+        return pred_decoded[:, -self.prediction_length:, :]
 
     def get_predictor(self, input_transform, batch_size=40, device=None):
         return PyTorchPredictorWGrads(
@@ -397,7 +440,9 @@ class latentDDPMAutoReGuidance(latentGuidance):
         #guided_output = self.model.decoder(final_latent, features)
         return final_latent
 
-
+import matplotlib.pyplot as plt
+import numpy as np
+from pathlib import Path
 class latentDDPMGuidance(latentGuidance):
     def __init__(
         self,
@@ -433,6 +478,10 @@ class latentDDPMGuidance(latentGuidance):
         #print('batch_size 1:', batch_size)
         t = torch.full((batch_size,), 0, device=device, dtype=torch.long)
         z_observed, pi, mu, log_var, comp_idx  = self.model.encoder(observation,t, features) 
+
+
+        #self.model.save_dir.mkdir(parents=True, exist_ok=True)
+
         for i in reversed(range(0, self.model.timesteps)):
             t = torch.full((batch_size,), i, device=device, dtype=torch.long)
             #print('t:', t.shape)
@@ -448,6 +497,18 @@ class latentDDPMGuidance(latentGuidance):
                 observation_mask=observation_mask,
                 features=features,
             )
+            # Adjust indexing as needed if your tensor has more dimensions.
+            # seq_plot = seq[0, :, 0].detach().cpu().numpy()
+            # fig, ax = plt.subplots(figsize=(10, 4))
+            # time_axis = np.arange(seq_plot.shape[0])
+            # ax.plot(time_axis, seq_plot, color='royalblue', linewidth=2)
+            # ax.set_title(f"Guidance Step {i}", fontsize=16)
+            # Remove spines for a cleaner look.
+            # Save the figure to the save_dir.
+            #filename = self.model.save_dir / f"guidance_step_{i:04d}.png"
+            #lt.savefig(str(filename), bbox_inches="tight")
+            #plt.close(fig)
+
         return seq
 
     def guide(self, observation, observation_mask, features, base_scale):

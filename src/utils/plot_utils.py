@@ -1378,7 +1378,7 @@ def plot_batch_and_reconstruction(batch_y, x_recon, idx,sample_idx=0, channel=-1
     return fig
 
 
-def plot_diffusion_outputs(preds, trues, epoch, save_dir, sample_idx=0):
+def plot_diffusion_outputs(preds, trues, epoch, save_dir, mode,sample_idx=0):
     """
     Plots the diffusion forecast outputs against the ground truth and logs the figure to WandB.
     
@@ -1415,7 +1415,7 @@ def plot_diffusion_outputs(preds, trues, epoch, save_dir, sample_idx=0):
     # Save the figure to disk.
     save_dir = Path(save_dir) / "results"
     save_dir.mkdir(parents=True, exist_ok=True)
-    fig_path = save_dir / f"diffusion_forecast_epoch_{epoch}_sample_{sample_idx}.png"
+    fig_path = save_dir / f"diffusion_{mode}_forecast_epoch_{epoch}_sample_{sample_idx}.png"
     fig.savefig(str(fig_path))
     plt.close(fig)
 

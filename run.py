@@ -215,6 +215,9 @@ def prepare_test_dataloader(config, is_train=False):
     return test_loader, model, device, save_dir
 
 
+
+    
+    
 def test_pretrain(config, test=True):
     test_loader, model, device, save_dir=prepare_test_dataloader(config, test)
 
