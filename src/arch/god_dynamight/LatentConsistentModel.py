@@ -691,10 +691,10 @@ class god_dynamight(pl.LightningModule):
 
     def diffusion_training_step(self, data, idx):
         # (Optionally) freeze the encoder and decoder:
-        if self.current_epoch<50:
-            self.freeze_encoder_decoder()
-        else:
-            self.unfreeze_encoder_decoder()
+        # if self.current_epoch<20:
+        #     self.freeze_encoder_decoder()
+        # else:
+        #     self.unfreeze_encoder_decoder()
         # Extract features from the batch.
         x, _, features = self._extract_features(data)
 
@@ -704,20 +704,20 @@ class god_dynamight(pl.LightningModule):
         # Compute diffusion loss, latent (denoised) output, and noise
         #print('x', x.shape)
         #print('features', features.shape)
-
+        x_masked = x.clone()
+        last_val = x_masked[:, self.context_length-1:self.context_length, :]
+        x_masked[:, -self.prediction_length:, :] = torch.randn_like(x_masked[:, -self.prediction_length:, :]) + last_val
         if self.mode== 'Gaussian':
-            z_start, mu, log_var = self.encoder(x, t=t, features=features)
+            z_start, mu, log_var = self.encoder(x_masked, t=t, features=features)
         else:
-            z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)      
-        x[:, -self.prediction_length:, :] = 0.0
+            z_start, pi, mu, log_var, comp_idx = self.encoder(x_masked, t=t, features=features)      
+
         # print('z_start', z_start.shape)
         # print('features', features.shape)
         if self.diffusion_mode == "autoregressive":
             elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, x=x)
         elif self.diffusion_mode == "traditional":
-            x_masked = x.clone()
-            x_masked[:, -self.prediction_length:, :] = torch.randn_like(x_masked[:, -self.prediction_length:, :])
-            z_true, pi, mu, log_var, comp_idx = self.encoder(x_masked, t=t, features=features)
+            z_true, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
             elbo_loss, zt, noise = self.p_losses_traditional(z_start, t,z_true,  features, loss_type="l2")
         else:
             raise NotImplementedError()

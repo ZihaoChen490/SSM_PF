@@ -1729,7 +1729,7 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None
             denoised_latent = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
             noisy_latent_sequence.append(noisy_latent)
             denoised_latent_sequence.append(denoised_latent)
-
+    noisy_latent_sequence = noisy_latent_sequence[::-1]
     original_latent = z_start[sample_idx, :, 0].detach().cpu().numpy()
     x_sample = x[sample_idx, :, 0].detach().cpu().numpy()
     time_axis = np.arange(len(recon_sequence[0]))

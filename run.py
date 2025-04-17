@@ -269,14 +269,17 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
             batch_y, scale_params, features = model._extract_features(batch)
             batch_y_np = batch_y.detach().cpu().numpy()  # shape [B, context+future, C]
             #print(features["past_observed_values"].shape)
+            print('scale_prarams',scale_params,scale_params.shape)
+            #print('batch_y.shape',batch_y.shape)
             batch_y = batch_y.to(device)
-            true = batch_y[:, -model.prediction_length:, :].detach().cpu().numpy()
+            scale_params=scale_params.detach().cpu().numpy()
+            true = batch_y[:, -model.prediction_length:, :].detach().cpu().numpy()*scale_params
             batch_y[:, -model.prediction_length:, :] = torch.randn(batch_y[:, -model.prediction_length:, :].shape).to(device)
             t = torch.randint(0, model.timesteps, (batch_y.shape[0],), device=device).long()
             z_start, pi, mu, log_var, comp_idx = model.encoder(batch_y, t=t, features=features)            
             x_recon = model.decoder(z_start, features)
             outputs = x_recon[:, -model.prediction_length:, :]
-            outputs = outputs.detach().cpu().numpy()
+            outputs = outputs.detach().cpu().numpy()*scale_params
             preds.append(outputs)
             trues.append(true)
 
