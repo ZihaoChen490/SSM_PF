@@ -267,10 +267,11 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
             #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
             #batch["future_time_feat"] = None
             batch_y, scale_params, features = model._extract_features(batch)
+            batch_y_np = batch_y.detach().cpu().numpy()  # shape [B, context+future, C]
             #print(features["past_observed_values"].shape)
             batch_y = batch_y.to(device)
             true = batch_y[:, -model.prediction_length:, :].detach().cpu().numpy()
-            batch_y[:, -model.prediction_length:, :] = 0
+            batch_y[:, -model.prediction_length:, :] = torch.randn(batch_y[:, -model.prediction_length:, :].shape).to(device)
             t = torch.randint(0, model.timesteps, (batch_y.shape[0],), device=device).long()
             z_start, pi, mu, log_var, comp_idx = model.encoder(batch_y, t=t, features=features)            
             x_recon = model.decoder(z_start, features)
@@ -278,6 +279,7 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
             outputs = outputs.detach().cpu().numpy()
             preds.append(outputs)
             trues.append(true)
+
             
             if i % 20 == 0:
                 sample_idx=0
@@ -293,8 +295,32 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
                 plot_batch_and_reconstruction(batch_y, x_recon, i,sample_idx=sample_idx, channel=0, save_dir=folder_path)
                 #pd_series = x_recon[0, :, -1]
                 visual(gt, pd_series, os.path.join(folder_path, f"{i}.pdf"))
+            # 5) compute per‐sample MSE for this batch
+            mse_batch = np.mean((outputs - true) ** 2, axis=(1, 2))   # shape -> (B,)
+
+            # 6) visualize any “bad” samples
+            for j, mse_val in enumerate(mse_batch):
+                if mse_val > 100.0:
+                    inp_ctx = batch_y_np[j, :model.context_length, 0]
+                    gt      = np.concatenate([inp_ctx, true[j, :, 0]], axis=0)
+                    pd      = np.concatenate([inp_ctx, outputs[j, :, 0]], axis=0)
+
+                    print(f"[Batch {i}, Sample {j}] High MSE={mse_val:.2f}, plotting …")
+                    plot_batch_and_reconstruction(
+                        batch_y,
+                        x_recon,
+                        idx=i,
+                        sample_idx=j,
+                        channel=0,
+                        save_dir=folder_path,
+                    )
+                    visual(gt, pd, os.path.join(folder_path, f"bad_b{i}_s{j}.pdf"))
     preds = np.concatenate(preds, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
     trues = np.concatenate(trues, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
+    mse_batch = np.mean((outputs - true) ** 2, axis=(1, 2))
+    for sample_idx, this_mse in enumerate(mse_batch):
+        if this_mse > 100:
+            visual(gt, pd_series, os.path.join(folder_path, f"{i}.pdf"))
     print('preds.shape',preds.shape)
     print('trues.shape',trues.shape)
     # Ensure correct shape
@@ -304,6 +330,9 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
     plot_performance(true_values, predicted_values, save_dir)
     preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
     trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+    
+    
+    
     print('preds.shape',preds.shape,trues.shape)
     mae, mse, rmse, mape, mspe = metric(preds, trues)
     print(f"Test MSE: {mse}, Test MAE: {mae}")

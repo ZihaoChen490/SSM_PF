@@ -691,7 +691,10 @@ class god_dynamight(pl.LightningModule):
 
     def diffusion_training_step(self, data, idx):
         # (Optionally) freeze the encoder and decoder:
-        self.freeze_encoder_decoder()
+        if self.current_epoch<50:
+            self.freeze_encoder_decoder()
+        else:
+            self.unfreeze_encoder_decoder()
         # Extract features from the batch.
         x, _, features = self._extract_features(data)
 
@@ -917,6 +920,12 @@ class god_dynamight(pl.LightningModule):
             param.requires_grad = False
         for param in self.decoder.parameters():
             param.requires_grad = False
+
+    def unfreeze_encoder_decoder(self):
+        for param in self.encoder.parameters():
+            param.requires_grad = True
+        for param in self.decoder.parameters():
+            param.requires_grad = True
 
     def generate_noise(self, z_start, mu=None, log_var=None, mode='random', device=None, dp_mode_params=None):
         """
