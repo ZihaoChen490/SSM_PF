@@ -988,7 +988,8 @@ class god_dynamight(pl.LightningModule):
         # for key, value in batch.items():
         #     print(f"Key: {key}, Shape: {value.shape}")
         x, _, features = self._extract_features(batch)
-        x = x.squeeze(2)
+        if x.dim() > 3:
+            x = x.squeeze(2)
         #print('x', x.shape)
         x_unmasked = x.clone()
         safe_check(x, "input_x")
@@ -1045,7 +1046,7 @@ class god_dynamight(pl.LightningModule):
         # 1. extract and mask inputs
         x, _, features = self._extract_features(batch)
         # zero‑out the future window
-        x[:, -self.prediction_length:, :] = 0  
+        #x[:, -self.prediction_length:, :] = 0  
 
         # 2. encode
         t0 = torch.zeros(x.size(0), dtype=torch.long, device=x.device)
@@ -1073,7 +1074,8 @@ class god_dynamight(pl.LightningModule):
             data = self._unify_batch(data)
         device = next(self.denoiser.parameters()).device
         x, _, features = self._extract_features(data)
-        x = x.squeeze(2)
+        if x.dim() > 3:
+            x = x.squeeze(2)
 
         t = torch.randint(0, self.timesteps, (x.shape[0],), device=device).long()
         # print('t', t.shape)
