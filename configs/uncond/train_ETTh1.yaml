@@ -1,12 +1,3 @@
-hydra:
-  # 1) never change into a new directory
-  job:
-    chdir: false
-
-  # 2) force the "run dir" to be the current directory (.)
-  run:
-    dir: .
-joint_finetune_mode: false
 model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
@@ -107,3 +98,35 @@ hydra:
   run:
     dir: temp/${log_dir}/${wandb.project}/${wandb.name}
 joint_finetune_mode: false
+
+task_name: long_term_forecast
+is_training: 1
+model_id: ETTh2_96_192
+root_path: temp/dataset/ETT-small/
+data_path: ETTh2.csv
+features: M
+seq_len: 96
+label_len: 48
+pred_len: 192
+e_layers: 2
+d_layers: 1
+factor: 3
+enc_in: 7
+dec_in: 7
+c_out: 7
+des: Exp
+itr: 1
+use_gpu: true
+gpu: 0
+gpu_type: cuda
+use_multi_gpu: false
+embed: timeF
+target: S
+seasonal_patterns: hourly
+augmentation_ratio: 0
+patience: 3000
+use_amp: false
+lradj: type1
+inverse: false
+use_dtw: false
+loader: gluonts

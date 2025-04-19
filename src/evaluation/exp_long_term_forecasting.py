@@ -16,6 +16,12 @@ warnings.filterwarnings('ignore')
 from src.arch.god_dynamight import god_dynamight
 from src import diff_configs
 from pathlib import Path
+from pytorch_lightning.callbacks import ModelCheckpoint,RichProgressBar
+import pytorch_lightning as pl
+from pytorch_lightning.callbacks.early_stopping import EarlyStopping as PLEarlyStopping
+
+import lightning
+
 class Exp_Long_Term_Forecast(Exp_Basic):
     def __init__(self, args):
         super(Exp_Long_Term_Forecast, self).__init__(args)
@@ -46,6 +52,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             num_components=config["num_components"],
             diffusion_mode=config["diffusion_mode"]
         )
+            model = model.to(self.device).float()
+
         else:
             # fall back to the TimesNet code
             model = self.model_dict[self.args.model].Model(self.args)
@@ -114,156 +122,221 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         self.model.train()
         return total_loss
 
-    def data_2_batch(self,batch_x, batch_x_mark, dec_inp, batch_y_mark):
+    def data_2_batch(self, batch_x, batch_x_mark, dec_inp, batch_y_mark):
         batch = {}
-        # 1) targets
-        batch["past_target"]           = batch_x.squeeze(-1)       # (B, context_length)
-        batch["future_target"]         = dec_inp.squeeze(-1)       # (B, prediction_length)
-        # 2) observed‐values indicators
-        batch["past_observed_values"]  = torch.ones_like(batch["past_target"])
-        batch["future_observed_values"]= torch.zeros_like(batch["future_target"])
-        # 3) time‐features
-        batch["past_time_feat"]        = batch_x_mark               # (B, context_length, n_time_feats)
-        batch["future_time_feat"]      = batch_y_mark               # (B, prediction_length,  n_time_feats)
-        # 4) static features (if you have none just set to None)
-        batch["feat_static_cat"]       = None
-        batch["feat_static_real"]      = None
-        # 5) stats (only used if you’re z‑scoring in _extract_features)
-        #    we pack mean/scale per sample into a length‑2 feature vector
-        mean = batch["past_target"].mean(dim=1, keepdim=True)            # (B,1)
+        batch["past_target"] = batch_x.squeeze(-1).float()
+        batch["future_target"] = dec_inp.squeeze(-1).float()
+        batch["past_observed_values"]  = torch.ones_like(batch["past_target"], dtype=torch.float32)
+        batch["future_observed_values"] = torch.zeros_like(batch["future_target"], dtype=torch.float32)
+        batch["past_time_feat"]   = batch_x_mark.float()
+        batch["future_time_feat"] = batch_y_mark.float()
+        mean = batch["past_target"].mean(dim=1, keepdim=True)
         std  = batch["past_target"].std(dim=1, unbiased=False, keepdim=True).clamp(min=1e-5)
-        # stack into shape (B, 2) so scaler.log() → (B,1,2)
-        batch["stats"] = torch.cat([mean, std], dim=1)
+        batch["stats"] = torch.cat([mean, std], dim=1).float()
         return batch
 
     def train(self, setting):
-        train_data, self.train_loader = self._get_data(flag='train')
-        vali_data, self.vali_loader = self._get_data(flag='val')
-        test_data, self.test_loader = self._get_data(flag='test')
-
-        load_pretrain_epochs = self.args.get("load_pretrain_epochs", 1000)
+        # 1) prepare data
+        train_data, train_loader = self._get_data(flag='train')
+        vali_data,  vali_loader  = self._get_data(flag='val')
+        test_data,  test_loader  = self._get_data(flag='test')
+        self.train_loader, self.vali_loader, self.test_loader = train_loader, vali_loader, test_loader
+        # for loader_name, loader in [("train", train_loader),                            ("val",   vali_loader),                            ("test",  test_loader)]:
+        #     batch_x, batch_y, batch_x_mark, batch_y_mark = next(iter(loader))
+        #     dec_inp = torch.cat([
+        #         batch_y[:, : self.args.label_len, :],
+        #         torch.zeros_like(batch_y[:, -self.args.pred_len :, :])
+        #     ], dim=1)
+        #     print(f"--- {loader_name} batch shapes ---")
+        #     print(" batch_x:",        batch_x.shape)
+        #     print(" batch_x_mark:",   batch_x_mark.shape)
+        #     print(" batch_y:",        batch_y.shape)
+        #     print(" batch_y_mark:",   batch_y_mark.shape)
+        #     print(" dec_inp:",        dec_inp.shape)
+        # 2) set up callbacks
+        #ckpt_dir = os.path.join(self.save_dir, setting)
+        os.makedirs(self.save_dir, exist_ok=True)
+        self.model.save_dir = self.save_dir
+        checkpoint_cb = ModelCheckpoint(
+            dirpath=self.save_dir,
+            filename="pretrain_epoch={epoch:02d}", 
+            monitor="pretrain_loss",         # make sure your LightningModule logs 'val_loss'
+            mode="min",
+            save_top_k=1
+        )
+        # early_stop_cb = PLEarlyStopping(
+        #     monitor="val_loss",
+        #     patience=self.args.patience,
+        #     mode="min",
+        #     verbose=True,
+        # )
+        # 3) instantiate Trainer
         
-        path = os.path.join(self.save_dir, setting)
-        if not os.path.exists(path):
-            os.makedirs(path)
 
-        time_now = time.time()
+        wandb_logger = None
+        if self.args.wandb.enable and not self.args.fast_dev_run:
+            wandb_logger = lightning.pytorch.loggers.WandbLogger(
+                entity=self.args.wandb.entity,
+                name=self.args.wandb.name,
+                project=self.args.wandb.project,
+                log_model=False,
+                save_dir = str(self.save_dir)
+            )
+            print(f"Wandb ID: {wandb_logger.version}")
+        pretrain_trainer = pl.Trainer(
+            logger=wandb_logger,  # <--- important
+            default_root_dir=str(self.save_dir),
+            max_epochs=self.args.get("pretrain_epochs", 25),
+            callbacks=[checkpoint_cb, RichProgressBar()],
+            num_sanity_val_steps=self.args.num_sanity_val_steps,
+            fast_dev_run=self.args.fast_dev_run,        
+            accelerator="gpu" if torch.cuda.is_available() else None,
+            devices=[int(self.args["device"].split(":")[-1])],
+            enable_progress_bar=True,
+            gradient_clip_val=self.args.get("gradient_clip_val", None),
+            log_every_n_steps=20,
+            precision=16 if self.args.use_amp else 32,
+            gpus=1 if torch.cuda.is_available() else 0,
+        )
 
-        train_steps = len(self.train_loader)
-        early_stopping = EarlyStopping(patience=self.args.patience, verbose=True)
+        # 4) fit & test
+        pretrain_trainer.fit(self.model, train_dataloaders=train_loader, val_dataloaders=vali_loader)
+        pretrain_trainer.test(self.model, dataloaders=test_loader)
 
-        model_optim = self._select_optimizer()
-        criterion = self._select_criterion()
+        # 5) load best and return
+        best_ckpt = checkpoint_cb.best_model_path
+        print(f"Loading best checkpoint from {best_ckpt}")
+        self.model = self.model.load_from_checkpoint(best_ckpt)
+        return self.model, train_loader, test_loader, self.device, self.save_dir
 
-        if self.args.use_amp:
-            scaler = torch.cuda.amp.GradScaler()
+    # def train(self, setting):
+    #     train_data, self.train_loader = self._get_data(flag='train')
+    #     vali_data, self.vali_loader = self._get_data(flag='val')
+    #     test_data, self.test_loader = self._get_data(flag='test')
 
-        for epoch in range(self.args.pretrain_epochs):
-            iter_count = 0
-            train_loss = []
+    #     load_pretrain_epochs = self.args.get("load_pretrain_epochs", 1000)
+        
+    #     path = os.path.join(self.save_dir, setting)
+    #     if not os.path.exists(path):
+    #         os.makedirs(path)
 
-            self.model.train()
-            epoch_time = time.time()
-            for i, (batch_x, batch_y, batch_x_mark, batch_y_mark) in enumerate(self.train_loader):
-                iter_count += 1
-                model_optim.zero_grad()
-                batch_x = batch_x.float().to(self.device)
-                batch_y = batch_y.float().to(self.device)
-                batch_x_mark = batch_x_mark.float().to(self.device)
-                batch_y_mark = batch_y_mark.float().to(self.device)
+    #     time_now = time.time()
 
-                # decoder input
-                dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
-                dec_inp = torch.cat([batch_y[:, :self.args.label_len, :], dec_inp], dim=1).float().to(self.device)
+    #     train_steps = len(self.train_loader)
+    #     early_stopping = EarlyStopping(patience=self.args.patience, verbose=True)
 
-                # encoder - decoder
-                if self.args.use_amp:
-                    with torch.cuda.amp.autocast():
-                        #outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
-                        batch = torch.cat([batch_x, dec_inp], dim=1)
-                        #print('batch.shape', batch.shape)
-                        t = torch.randint(0, self.model.timesteps, (batch.size(0),), device=batch.device)
-                        z_start, pi, mu, log_var, comp_idx = self.model.encoder(batch, t=t, features=None)
-                        outputs = self.model.decoder(z_start)
-                        f_dim = -1 if self.args.features == 'MS' else 0
-                        outputs = outputs[:, -self.args.pred_len:, f_dim:]
-                        batch_y = batch_y[:, -self.args.pred_len:, f_dim:].to(self.device)
-                        loss = criterion(outputs, batch_y)
-                        train_loss.append(loss.item())
-                else:
-                    # outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
-                    # print('batch_x.shape', batch_x.shape)
-                    # print('batch_x_mark.shape', batch_x_mark.shape)
-                    # print('batch_y.shape', batch_y.shape)
-                    #batch = self.data_2_batch(batch_x, batch_x_mark, dec_inp, batch_y_mark)
-                    #batch_y, scale_params, features = self.model._extract_features(batch)
-                    batch = torch.cat([batch_x, dec_inp], dim=1)
-                    #print('batch.shape', batch.shape)
-                    t = torch.randint(0, self.model.timesteps, (batch.size(0),), device=batch.device)
-                    z_start, pi, mu, log_var, comp_idx = self.model.encoder(batch, t=t, features=None)
-                    outputs = self.model.decoder(z_start)
+    #     model_optim = self._select_optimizer()
+    #     criterion = self._select_criterion()
 
-                    f_dim = -1 if self.args.features == 'MS' else 0
-                    outputs = outputs[:, -self.args.pred_len:, f_dim:]
-                    batch_y = batch_y[:, -self.args.pred_len:, f_dim:].to(self.device)
-                    loss = criterion(outputs, batch_y)
-                    train_loss.append(loss.item())
+    #     if self.args.use_amp:
+    #         scaler = torch.cuda.amp.GradScaler()
 
-                if (i + 1) % 20 == 0:
-                    ckpt_file = Path(self.save_dir) / f"pretrain_epoch={epoch}.ckpt"
-                    torch.save(self.model.state_dict(), ckpt_file)
-                    print("\titers: {0}, epoch: {1} | loss: {2:.7f}".format(i + 1, epoch + 1, loss.item()))
-                    speed = (time.time() - time_now) / iter_count
-                    left_time = speed * ((self.args.pretrain_epochs - epoch) * train_steps - i)
-                    print('\tspeed: {:.4f}s/iter; left time: {:.4f}s'.format(speed, left_time))
-                    iter_count = 0
-                    time_now = time.time()
+    #     for epoch in range(self.args.pretrain_epochs):
+    #         iter_count = 0
+    #         train_loss = []
 
-                if self.args.use_amp:
-                    scaler.scale(loss).backward()
-                    scaler.step(model_optim)
-                    scaler.update()
-                else:
-                    loss.backward()
-                    model_optim.step()
+    #         self.model.train()
+    #         epoch_time = time.time()
+    #         for i, (batch_x, batch_y, batch_x_mark, batch_y_mark) in enumerate(self.train_loader):
+    #             iter_count += 1
+    #             model_optim.zero_grad()
+    #             batch_x = batch_x.float().to(self.device)
+    #             batch_y = batch_y.float().to(self.device)
+    #             batch_x_mark = batch_x_mark.float().to(self.device)
+    #             batch_y_mark = batch_y_mark.float().to(self.device)
 
-            print("Epoch: {} cost time: {}".format(epoch + 1, time.time() - epoch_time))
-            train_loss = np.average(train_loss)
-            vali_loss = self.vali(vali_data, self.vali_loader, criterion)
-            test_loss = self.vali(test_data, self.test_loader, criterion)
+    #             # decoder input
+    #             dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
+    #             dec_inp = torch.cat([batch_y[:, :self.args.label_len, :], dec_inp], dim=1).float().to(self.device)
 
-            print("Epoch: {0}, Steps: {1} | Train Loss: {2:.7f} Vali Loss: {3:.7f} Test Loss: {4:.7f}".format(
-                epoch + 1, train_steps, train_loss, vali_loss, test_loss))
-            early_stopping(vali_loss, self.model, path)
-            if early_stopping.early_stop:
-                print("Early stopping")
-                break
+    #             # encoder - decoder
+    #             if self.args.use_amp:
+    #                 with torch.cuda.amp.autocast():
+    #                     #outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+    #                     batch = torch.cat([batch_x, dec_inp], dim=1)
+    #                     #print('batch.shape', batch.shape)
+    #                     t = torch.randint(0, self.model.timesteps, (batch.size(0),), device=batch.device)
+    #                     z_start, pi, mu, log_var, comp_idx = self.model.encoder(batch, t=t, features=None)
+    #                     outputs = self.model.decoder(z_start)
+    #                     f_dim = -1 if self.args.features == 'MS' else 0
+    #                     outputs = outputs[:, -self.args.pred_len:, f_dim:]
+    #                     batch_y = batch_y[:, -self.args.pred_len:, f_dim:].to(self.device)
+    #                     loss = criterion(outputs, batch_y)
+    #                     train_loss.append(loss.item())
+    #             else:
+    #                 # outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+    #                 # print('batch_x.shape', batch_x.shape)
+    #                 # print('batch_x_mark.shape', batch_x_mark.shape)
+    #                 # print('batch_y.shape', batch_y.shape)
+    #                 #batch = self.data_2_batch(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+    #                 #batch_y, scale_params, features = self.model._extract_features(batch)
+    #                 batch = torch.cat([batch_x, dec_inp], dim=1)
+    #                 #print('batch.shape', batch.shape)
+    #                 t = torch.randint(0, self.model.timesteps, (batch.size(0),), device=batch.device)
+    #                 z_start, pi, mu, log_var, comp_idx = self.model.encoder(batch, t=t, features=None)
+    #                 outputs = self.model.decoder(z_start)
 
-            adjust_learning_rate(model_optim, epoch + 1, self.args)
-        setting = f"pretrain_epoch={int(load_pretrain_epochs)-1}.ckpt"
-        desired_epoch = int(load_pretrain_epochs) - 1
-        desired_path = Path(self.save_dir) / f"pretrain_epoch={desired_epoch}.ckpt"
+    #                 f_dim = -1 if self.args.features == 'MS' else 0
+    #                 outputs = outputs[:, -self.args.pred_len:, f_dim:]
+    #                 batch_y = batch_y[:, -self.args.pred_len:, f_dim:].to(self.device)
+    #                 loss = criterion(outputs, batch_y)
+    #                 train_loss.append(loss.item())
 
-        if desired_path.exists():
-            ckpt_to_load = desired_path
-        else:
-            # fallback: find all matching checkpoints and pick the one with the largest epoch
-            all_ckpts = list(Path(self.save_dir).glob("pretrain_epoch=*.ckpt"))
-            if not all_ckpts:
-                raise FileNotFoundError(f"No pretrain checkpoints found in {self.save_dir}")
-            # extract epoch numbers from filenames
-            def epoch_of(p: Path):
-                # filename like “pretrain_epoch=42.ckpt”
-                name = p.stem  # “pretrain_epoch=42”
-                return int(name.split("=")[1])
-            # pick the ckpt with max epoch
-            ckpt_to_load = max(all_ckpts, key=epoch_of)
+    #             if (i + 1) % 20 == 0:
+    #                 ckpt_file = Path(self.save_dir) / f"pretrain_epoch={epoch}.ckpt"
+    #                 torch.save(self.model.state_dict(), ckpt_file)
+    #                 print("\titers: {0}, epoch: {1} | loss: {2:.7f}".format(i + 1, epoch + 1, loss.item()))
+    #                 speed = (time.time() - time_now) / iter_count
+    #                 left_time = speed * ((self.args.pretrain_epochs - epoch) * train_steps - i)
+    #                 print('\tspeed: {:.4f}s/iter; left time: {:.4f}s'.format(speed, left_time))
+    #                 iter_count = 0
+    #                 time_now = time.time()
 
-        print(f"Loading pretrained checkpoint from {ckpt_to_load}")
-        state = torch.load(ckpt_to_load, map_location=self.device)
-        self.model.load_state_dict(state)
+    #             if self.args.use_amp:
+    #                 scaler.scale(loss).backward()
+    #                 scaler.step(model_optim)
+    #                 scaler.update()
+    #             else:
+    #                 loss.backward()
+    #                 model_optim.step()
 
-        return self.model
+    #         print("Epoch: {} cost time: {}".format(epoch + 1, time.time() - epoch_time))
+    #         train_loss = np.average(train_loss)
+    #         vali_loss = self.vali(vali_data, self.vali_loader, criterion)
+    #         test_loss = self.vali(test_data, self.test_loader, criterion)
+
+    #         print("Epoch: {0}, Steps: {1} | Train Loss: {2:.7f} Vali Loss: {3:.7f} Test Loss: {4:.7f}".format(
+    #             epoch + 1, train_steps, train_loss, vali_loss, test_loss))
+    #         early_stopping(vali_loss, self.model, path)
+    #         if early_stopping.early_stop:
+    #             print("Early stopping")
+    #             break
+
+    #         adjust_learning_rate(model_optim, epoch + 1, self.args)
+    #     setting = f"pretrain_epoch={int(load_pretrain_epochs)-1}.ckpt"
+    #     desired_epoch = int(load_pretrain_epochs) - 1
+    #     desired_path = Path(self.save_dir) / f"pretrain_epoch={desired_epoch}.ckpt"
+
+    #     if desired_path.exists():
+    #         ckpt_to_load = desired_path
+    #     else:
+    #         # fallback: find all matching checkpoints and pick the one with the largest epoch
+    #         all_ckpts = list(Path(self.save_dir).glob("pretrain_epoch=*.ckpt"))
+    #         if not all_ckpts:
+    #             raise FileNotFoundError(f"No pretrain checkpoints found in {self.save_dir}")
+    #         # extract epoch numbers from filenames
+    #         def epoch_of(p: Path):
+    #             # filename like “pretrain_epoch=42.ckpt”
+    #             name = p.stem  # “pretrain_epoch=42”
+    #             return int(name.split("=")[1])
+    #         # pick the ckpt with max epoch
+    #         ckpt_to_load = max(all_ckpts, key=epoch_of)
+
+    #     print(f"Loading pretrained checkpoint from {ckpt_to_load}")
+    #     state = torch.load(ckpt_to_load, map_location=self.device)
+    #     self.model.load_state_dict(state)
+
+    #     return self.model
 
     def test(self, setting, test=0):
         test_data, self.test_loader = self._get_data(flag='test')
@@ -297,8 +370,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
                 else:
                     #outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                    
                     batch = torch.cat([batch_x, dec_inp], dim=1)
-                    #print('batch.shape', batch.shape)
+                    print('batch.shape', batch.shape)
                     t = torch.randint(0, self.model.timesteps, (batch.size(0),), device=batch.device)
                     z_start, pi, mu, log_var, comp_idx = self.model.encoder(batch, t=t, features=None)
                     outputs = self.model.decoder(z_start)

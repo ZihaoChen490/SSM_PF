@@ -20,7 +20,11 @@ import copy
 from tqdm import tqdm
 from src.utils.plot_utils import plot_batch_and_reconstruction
 
-
+import importlib
+import pandas as pd
+from src.evaluation.exp_long_term_forecasting import Exp_Long_Term_Forecast
+from torch.utils.data import DataLoader
+torch.set_default_dtype(torch.float32)
 
 def visual(true, preds=None, name='./pic/test.pdf'):
     """
@@ -623,10 +627,7 @@ def plot_performance(true_values, predicted_values, save_dir):
 
 
 
-import importlib
-import pandas as pd
-from src.evaluation.exp_long_term_forecasting import Exp_Long_Term_Forecast
-from torch.utils.data import DataLoader
+
 
 def prepare_autots(cfg):
     """

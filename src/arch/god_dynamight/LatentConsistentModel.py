@@ -24,6 +24,7 @@ from .TimeSeriesTransformer import TimeSeriesTransformer
 from src.arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder, DynamightDenoiser, DynamightDecoder
 from .model_utils import update_ema, compute_sample_weights, select_interesting_sample, safe_check
 
+from typing import Any, Dict
 
 
 PREDICTION_INPUT_NAMES = [
@@ -772,20 +773,66 @@ class god_dynamight(pl.LightningModule):
     def forward(self, x, mask):
         raise NotImplementedError()
 
-    def training_step(self, data, idx):
+    def _unify_batch(self, batch):
+        """Turn an (x, y, x_mark, y_mark) tuple into the dict that _extract_features wants."""
+        batch_x, batch_y, batch_x_mark, batch_y_mark = batch
+        B = batch_x.size(0)
+        batch_x      = batch_x.float()
+        batch_x_mark = batch_x_mark.float()
+        past_target  = batch_x.squeeze(-1)
+        past_observed = torch.ones_like(past_target)
+        # we’ll mask the future at loss time, so put zeros here
+        future_target   = batch_y.squeeze(-1)
+        future_observed = torch.zeros_like(future_target)
+        return {
+            "past_target": past_target,
+            "future_target": future_target,
+            "past_observed_values": past_observed,
+            "future_observed_values": future_observed,
+            "past_time_feat": batch_x_mark,
+            "future_time_feat": batch_y_mark,
+            "feat_static_cat": None,
+            "feat_static_real": None,
+            "stats": torch.stack([
+                past_target.mean(dim=1),
+                past_target.std(dim=1, unbiased=False).clamp(min=1e-5)
+            ], dim=1),
+        }
+
+    def training_step(self, batch, batch_idx):
+        batch = self._cast_batch(batch)
+        if isinstance(batch, (list, tuple)):
+            # new auto_ts loader →
+            batch = self._unify_batch(batch)
         if self.pretrain_mode:
             assert self.training is True
-            pretrain_loss = self.autoencoder_training_step(data, idx)
+            pretrain_loss = self.autoencoder_training_step(batch, batch_idx)
             return {"loss": pretrain_loss, "pretrain_loss": pretrain_loss}
         if not self.joint_finetune_mode:
             assert self.training is True
-            out = self.diffusion_training_step(data, idx)
+            out = self.diffusion_training_step(batch, batch_idx)
             return {"loss": out["loss"], "diffusion_loss": out["elbo_loss"]}
         # Stage 3: joint fine-tuning
         # both VAE and diffusion losses are optimized together
         # reuse existing steps to compute each loss
-        return self.joint_training_step(data, idx)
+        return self.joint_training_step(batch, batch_idx)
 
+
+    def _cast_batch(self, data: Any) -> Dict[str,torch.Tensor]:
+        """
+        Turn whatever batch format you get (dict or tuple) into a dict
+        of float32 tensors on the right device.
+        """
+        # if your dataloader returns a tuple, first unify to your dict format
+        if isinstance(data, (tuple, list)):
+            data = self._unify_batch(data)    # your existing helper
+
+        # now cast every tensor to float32 on the right device
+        for k,v in data.items():
+            if torch.is_tensor(v):
+                data[k] = v.to(self.device).float()
+        return data
+    
     def joint_training_step(self, batch, batch_idx):
         # 1. VAE encode
         x, _, features = self._extract_features(batch)
@@ -866,7 +913,7 @@ class god_dynamight(pl.LightningModule):
         # Stage 1 logging
         if "pretrain_loss" in outputs[0] and self.pretrain_mode:
             pretrain = torch.stack([x["pretrain_loss"] for x in outputs]).mean()
-            self.log("autoencoder_recon_loss", pretrain)
+            self.log("pretrain_loss", pretrain)
 
         # Stage 2 logging (pure diffusion)
         elif not self.pretrain_mode and not self.joint_finetune_mode:
@@ -941,7 +988,8 @@ class god_dynamight(pl.LightningModule):
         # for key, value in batch.items():
         #     print(f"Key: {key}, Shape: {value.shape}")
         x, _, features = self._extract_features(batch)
-        print('x', x.shape)
+        x = x.squeeze(2)
+        #print('x', x.shape)
         x_unmasked = x.clone()
         safe_check(x, "input_x")
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
@@ -981,7 +1029,7 @@ class god_dynamight(pl.LightningModule):
         total_loss = recon_loss + self.adv_weight * adv_loss + 0.8 * kl_loss
 
         if self.current_epoch % 10  == 1 and batch_idx==0:
-            compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
+            #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long)
             meta_pretrain(self, x_unmasked, x_recon,recon_loss , batch, batch_idx, t, features=features)
             Figure_2_plot_pretrain(self, x_unmasked, x_recon, batch, batch_idx, t, features=features)
@@ -1020,15 +1068,26 @@ class god_dynamight(pl.LightningModule):
         return x_rec[:, -self.prediction_length:, :]
             
     def validation_step(self, data, idx):
+        data = self._cast_batch(data)
+        if isinstance(data, (tuple, list)):
+            data = self._unify_batch(data)
         device = next(self.denoiser.parameters()).device
         x, _, features = self._extract_features(data)
+        x = x.squeeze(2)
+
         t = torch.randint(0, self.timesteps, (x.shape[0],), device=device).long()
+        # print('t', t.shape)
+        # print('x', x.shape)
+        #print('features', features.shape)
+        x_masked = x.clone()
+        x_masked[:, -self.prediction_length:, :] = torch.randn_like(x_masked[:, -self.prediction_length:, :]) #+ last_val
         if self.mode== 'Gaussian':
             z_start, mu, log_var = self.encoder(x, t=t, features=features)
         else:
-            z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)      
+            z_start, pi, mu, log_var, comp_idx = self.encoder(x_masked, t=t, features=features)      
         if self.diffusion_mode == "traditional":
-            elbo_loss, zt, noise = self.p_losses_traditional_v2(z_start, t, features, loss_type="l2")
+            z_true, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
+            elbo_loss, zt, noise = self.p_losses_traditional_v2(z_start, t, z_true, features, loss_type="l2")
         else:
             elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, loss_type="l2")
 
@@ -1057,14 +1116,29 @@ class god_dynamight(pl.LightningModule):
             scaled_context, scale = self.scaler(context, context_observed, data["stats"])
         else:
             scaled_context, scale = self.scaler(context, context_observed)
+        # if past_target is univariate it will be [B, T], scaler will have made scale [B,1,1]
+        # if past_target is multivariate [B,T,C], scaler gave you [B,1,C] already
+        # either way, we want scale to end up [B,1,C] when target is [B,T,C],
+        # or [B,1,1] when target is [B,T].
+        if context.dim() == 3:
+            # multivariate case: want scale shape [B,1,C]
+            C = context.size(-1)
+            if scale.size(-1) != C:
+                scale = scale.expand(-1, -1, C)
+        else:
+            # univariate case: collapse to [B,1,1]
+            scale = scale.mean(dim=-1, keepdim=True)
         features = []
         scaled_prior = prior / scale
+        # print('scaled_prior', scaled_prior.shape)
+        # print('scale,', scale.shape)
+        # print('data["future_target"]', data["future_target"].shape)
         scaled_future = data["future_target"] / scale
         features.append(scale.log())
         x = torch.cat([scaled_context, scaled_future], dim=1)
         # print('scaled_context', scaled_context.shape)
         # print('scaled_future', scaled_future.shape)
-        print('x', x.shape)
+        #print('x', x.shape)
         if data["feat_static_cat"] is not None:
             features.append(self.embedder(data["feat_static_cat"]))
         if data["feat_static_real"] is not None:
