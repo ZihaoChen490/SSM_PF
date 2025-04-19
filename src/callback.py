@@ -1,0 +1,728 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+from copy import deepcopy
+import math
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from gluonts.dataset.field_names import FieldName
+from gluonts.evaluation import make_evaluation_predictions, Evaluator
+
+from gluonts.transform import TestSplitSampler, InstanceSplitter
+from pytorch_lightning import Callback
+
+from .sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance, latentDDPMAutoReGuidance
+from src.evaluation import linear_pred_score
+from .utils import ConcatDataset, metric
+import os
+from src.evaluation.evaluator import light_Evaluator
+import wandb
+from pytorch_lightning.loggers import WandbLogger
+import random
+from tqdm import tqdm
+
+from src.utils.plot_utils import plot_diffusion_outputs, autoregressive_stitching_reconstruction,plot_worst_pretrain_sample
+class GradNormCallback(Callback):
+    def __init__(self) -> None:
+        super().__init__()
+
+    def on_before_optimizer_step(
+        self,
+        trainer,
+        pl_module,
+        optimizer,
+        opt_idx: int,
+    ) -> None:
+        return pl_module.log(
+            "grad_norm", self.grad_norm(pl_module.parameters()), prog_bar=True
+        )
+
+    def grad_norm(self, parameters):
+        parameters = [p for p in parameters if p.grad is not None]
+        device = parameters[0].grad.device
+        total_norm = torch.norm(
+            torch.stack(
+                [torch.norm(p.grad.detach(), 2).to(device) for p in parameters]
+            ),
+            2,
+        )
+        return total_norm
+
+
+class PredictiveScoreCallback(Callback):
+    def __init__(
+        self,
+        context_length,
+        prediction_length,
+        model,
+        transformation,
+        train_dataloader,
+        train_batch_size,
+        test_dataset,
+        eval_every=10,
+    ):
+        super().__init__()
+        self.context_length = context_length
+        self.prediction_length = prediction_length
+        self.model = model
+        self.transformation = transformation
+        self.train_dataloader = train_dataloader
+        self.train_batch_size = train_batch_size
+        self.test_dataset = test_dataset
+        self.eval_every = eval_every
+        # Number of samples used to train the downstream predictor
+        self.n_pred_samples = 10000
+
+    def _generate_real_samples(
+        self,
+        data_loader,
+        num_samples: int,
+        n_timesteps: int,
+        batch_size: int,
+        cache_path: Path,
+    ):
+        if cache_path.exists():
+            real_samples = np.load(cache_path)
+            if len(real_samples) == num_samples:
+                return real_samples
+
+        real_samples = []
+        data_iter = iter(data_loader)
+        n_iters = math.ceil(num_samples / batch_size)
+        for i in range(n_iters):
+            try:
+                batch = next(data_iter)
+            except StopIteration:
+                data_iter = iter(data_loader)
+                batch = next(data_iter)
+            ts = np.concatenate(
+                [batch["past_target"], batch["future_target"]], axis=-1
+            )[:, -n_timesteps:]
+            real_samples.append(ts)
+
+        real_samples = np.concatenate(real_samples, axis=0)[:num_samples]
+        np.save(cache_path, real_samples)
+
+        return real_samples
+
+    def _generate_synth_samples(
+        self, model, num_samples: int, batch_size: int = 1000
+    ):
+        synth_samples = []
+
+        n_iters = math.ceil(num_samples / batch_size)
+        for _ in range(n_iters):
+            samples = model.sample_n(num_samples=batch_size)
+            synth_samples.append(samples)
+
+        synth_samples = np.concatenate(synth_samples, axis=0)[:num_samples]
+        return synth_samples
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        if (pl_module.current_epoch + 1) % self.eval_every == 0:
+            device = next(pl_module.denoiser.parameters()).device
+            pl_module.eval()
+            assert pl_module.training is False
+
+            real_samples = self._generate_real_samples(
+                self.train_dataloader,
+                self.n_pred_samples,
+                self.context_length + self.prediction_length,
+                self.train_batch_size,
+                cache_path=Path(trainer.default_root_dir) / "real_samples.npy",
+            )
+            synth_samples = self._generate_synth_samples(
+                self.model,
+                self.n_pred_samples,
+            )
+
+            # Train using synthetic samples, test on test set
+            synth_metrics, _, _ = linear_pred_score(
+                synth_samples,
+                self.context_length,
+                self.prediction_length,
+                self.test_dataset,
+                scaling_type="mean",
+            )
+
+            # Train using real samples, test on test set
+            scaled_real_samples, _ = self.model.scaler(
+                torch.from_numpy(real_samples).to(device),
+                torch.from_numpy(np.ones_like(real_samples)).to(device),
+            )
+            real_metrics, _, _ = linear_pred_score(
+                scaled_real_samples.cpu().numpy(),
+                self.context_length,
+                self.prediction_length,
+                self.test_dataset,
+                scaling_type="mean",
+            )
+
+            pl_module.log_dict(
+                {
+                    "synth_linear_ND": synth_metrics["ND"],
+                    "synth_linear_NRMSE": synth_metrics["NRMSE"],
+                    "real_linear_ND": real_metrics["ND"],
+                    "real_linear_NRMSE": real_metrics["NRMSE"],
+                }
+            )
+
+            pl_module.train()
+
+
+class EvaluateCallback(Callback):
+    def __init__(
+        self,
+        context_length,
+        prediction_length,
+        sampler,
+        sampler_kwargs,
+        num_samples,
+        model,
+        transformation,
+        test_dataset,
+        val_dataset,
+        eval_every=50,
+    ):
+        super().__init__()
+        self.context_length = context_length
+        self.prediction_length = prediction_length
+        self.sampler = sampler
+        self.num_samples = num_samples
+        self.sampler_kwargs = sampler_kwargs
+        self.model = model
+        self.transformation = transformation
+        self.test_dataset = test_dataset
+        self.val_data = val_dataset
+        self.original_state_dict = {}
+        self.eval_every = eval_every
+        self.log_metrics = {
+            "CRPS",
+            "ND",
+            "NRMSE",
+        }
+
+        if sampler == "ddpm":
+            self.Guidance = latentDDPMGuidance
+        elif sampler == "ddim":
+            self.Guidance = latentDDIMGuidance
+        elif sampler == "csm":
+            self.Guidance = ConsistencyGuidance
+        else:
+            raise ValueError(f"Unknown sampler type: {sampler}")
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        if (pl_module.current_epoch + 1) % self.eval_every == 0:
+
+            device = next(pl_module.denoiser.parameters()).device
+            self.original_state_dict = deepcopy(
+                pl_module.denoiser.state_dict()
+            )
+            pl_module.eval()
+            assert pl_module.training is False
+            for label, state_dict in zip(
+                [""] + [str(rate) for rate in pl_module.ema_rate],
+                [pl_module.denoiser.state_dict()] + pl_module.ema_state_dicts,
+            ):
+                pl_module.denoiser.load_state_dict(state_dict, strict=True)
+                pl_module.to(device)
+                prediction_splitter = InstanceSplitter(
+                    target_field=FieldName.TARGET,
+                    is_pad_field=FieldName.IS_PAD,
+                    start_field=FieldName.START,
+                    forecast_start_field=FieldName.FORECAST_START,
+                    instance_sampler=TestSplitSampler(),
+                    past_length=self.context_length + max(self.model.lags_seq),
+                    future_length=self.prediction_length,
+                    time_series_fields=[
+                        FieldName.FEAT_TIME,
+                        FieldName.OBSERVED_VALUES,
+                    ],
+                )
+                og = self.Guidance(
+                    self.model,
+                    self.prediction_length,
+                    num_samples=self.num_samples,
+                    **self.sampler_kwargs,
+                )
+                predictor_pytorch = og.get_predictor(
+                    prediction_splitter,
+                    batch_size=20 // self.num_samples,
+                    device=device,
+                )
+                evaluator = light_Evaluator()
+                subset_fraction = 0.5
+                sampled_val_data = random.sample(list(self.val_data), int(len(self.val_data) * subset_fraction))
+                transformed_valdata = self.transformation.apply(ConcatDataset(sampled_val_data), is_train=False)
+                # transformed_valdata = self.transformation.apply(
+                #     ConcatDataset(self.val_data), is_train=False 
+                # )
+
+                forecast_it, ts_it = make_evaluation_predictions(
+                    dataset=transformed_valdata,
+                    predictor=predictor_pytorch,
+                    num_samples=self.num_samples,
+                )
+
+                # forecasts_pytorch = list(forecast_it)
+                # tss_pytorch = list(ts_it)
+                # Wrap the iterators with tqdm:
+                forecasts_pytorch = []
+                tss_pytorch = []
+                total = len(transformed_valdata)  # assuming your generator has a known length
+                for forecast, ts in tqdm(zip(forecast_it, ts_it), total=total, desc="Evaluating"):
+                    forecasts_pytorch.append(forecast)
+                    tss_pytorch.append(ts)
+                metrics_pytorch, per_ts = evaluator(
+                    tss_pytorch, forecasts_pytorch
+                )
+                metrics_pytorch["CRPS"] = metrics_pytorch["mean_wQuantileLoss"]
+                ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_{pl_module.diffusion_mode}_epoch_{pl_module.current_epoch}.ckpt"
+                torch.save(
+                    pl_module.state_dict(),
+                    ckpt_path_2,
+                )
+                if metrics_pytorch["CRPS"] < pl_module.best_crps:
+                    pl_module.best_crps = metrics_pytorch["CRPS"]
+                    ckpt_path = (
+                        Path(trainer.default_root_dir) / "best_checkpoint.ckpt"
+                    )
+
+                    torch.save(
+                        pl_module.state_dict(),
+                        ckpt_path,
+                    )
+
+                pl_module.log_dict(
+                    {
+                        f"val_{metric}{label}": metrics_pytorch[metric]
+                        for metric in self.log_metrics
+                    }
+                )
+                if isinstance(trainer.logger, WandbLogger):
+                    for metric_name, metric_value in metrics_pytorch.items():
+                        trainer.logger.experiment.log({f"val_{metric_name}": metric_value})
+            pl_module.denoiser.load_state_dict(
+                self.original_state_dict, strict=True
+            )
+            pl_module.train()
+
+def to_device(batch, device):
+    if torch.is_tensor(batch):
+        return batch.to(device)
+    elif isinstance(batch, dict):
+        return {k: to_device(v, device) for k, v in batch.items()}
+    elif isinstance(batch, (list, tuple)):
+        return type(batch)(to_device(x, device) for x in batch)
+    return batch
+
+
+
+class EvalPretrainCallback(Callback):
+    def __init__(
+        self,
+        context_length,
+        prediction_length,
+        sampler,
+        sampler_kwargs,
+        num_samples,
+        model,
+        transformation,
+        test_loader,
+        val_dataset,
+        eval_every=100,
+        save_dir=None,
+    ):
+        super().__init__()
+        self.context_length = context_length
+        self.prediction_length = prediction_length
+        self.sampler = sampler
+        self.num_samples = num_samples
+        self.sampler_kwargs = sampler_kwargs
+        self.model = model
+        self.transformation = transformation
+        #self.test_dataset = test_dataset
+        self.test_loader = test_loader
+        self.val_data = val_dataset
+        self.original_state_dict = {}
+        self.eval_every = eval_every
+        self.log_metrics = {
+            "CRPS",
+            "ND",
+            "NRMSE",
+        }
+        self.save_dir = save_dir
+
+
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        if (pl_module.current_epoch + 1) % self.eval_every == 0:
+            device = next(pl_module.denoiser.parameters()).device
+            self.original_state_dict = deepcopy(pl_module.denoiser.state_dict())
+            #assert pl_module.training is False
+            for label, state_dict in zip(
+                [""] + [str(rate) for rate in pl_module.ema_rate],
+                [pl_module.denoiser.state_dict()] + pl_module.ema_state_dicts,
+            ):
+                pl_module.denoiser.load_state_dict(state_dict, strict=True)
+                pl_module.to(device)
+                ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_{pl_module.diffusion_mode}_epoch_{pl_module.current_epoch}.ckpt"
+                torch.save(
+                    pl_module.state_dict(),
+                    ckpt_path_2,
+                )
+            preds = []
+            trues = []
+            with torch.no_grad():
+                for i, batch in enumerate(tqdm(self.test_loader)):
+                    past_target = batch["past_target"]
+                    #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
+                    batch = to_device(batch, device)
+                    # for key, value in batch.items():
+                    #     print(f"Key: {key}, value: {value.shape}")
+                    # raise ValueError
+                    # print('batch["future_time_feat"]', batch["future_time_feat"].shape)
+                    # print('batch["past_observed_values"]', batch["past_observed_values"].shape)
+                    # print('batch["past_time_feat"]', batch["past_time_feat"].shape)
+                    # print('batch["past_target"]', batch["past_target"].shape)
+                    #print('batch["future_target"]', batch["future_target"])
+                    #batch["future_time_feat"] = None
+                    batch_y, _, features = pl_module._extract_features(batch)
+                    true = batch_y[:, -pl_module.prediction_length:, :].detach().cpu().numpy()
+                    batch_y[:, -self.prediction_length:, 0:] = 0
+                    #print(features["past_observed_values"].shape)
+                    t = torch.zeros(batch_y.shape[0], device=device, dtype=torch.long)  # t=0
+                    z_start, pi, mu, log_var, comp_idx  = pl_module.encoder(batch_y,t, features) 
+                    x_recon = pl_module.decoder(z_start, features)
+                    outputs = x_recon[:, -self.prediction_length:, :]
+
+                    outputs = outputs.detach().cpu().numpy()
+                    preds.append(outputs)
+                    trues.append(true)
+            preds = np.concatenate(preds, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
+            trues = np.concatenate(trues, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
+            plot_worst_pretrain_sample(preds, trues, epoch=pl_module.current_epoch, save_dir=self.save_dir, mode=pl_module.diffusion_mode,sample_idx=0)
+            # print('preds.shape',preds.shape)
+            # print('trues.shape',trues.shape)
+            # Ensure correct shape
+            assert preds.shape == trues.shape, f"Shape mismatch! preds: {preds.shape}, trues: {trues.shape}"
+            print('preds.shape',preds.shape)
+            print('trues.shape',trues.shape)
+            preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
+            trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+            print('preds.shape',preds.shape)
+            print('trues.shape',trues.shape)
+            mae, mse, rmse, mape, mspe = metric(preds, trues)
+            print(f"Test MSE: {mse}, Test MAE: {mae}")
+            folder_result = os.path.join(self.save_dir, './results/')
+            if not os.path.exists(folder_result):
+                os.makedirs(folder_result)
+            with open(f"{self.save_dir}/results/pretrain_results.txt", "a") as f:
+                f.write(f"mse: {mse}, mae: {mae}\n\n")
+            np.save(os.path.join(folder_result, 'metrics.npy'), np.array([mae, mse, rmse, mape, mspe]))
+            np.save(os.path.join(folder_result, 'pred.npy'), preds)
+            np.save(os.path.join(folder_result, 'true.npy'), trues)
+            if isinstance(trainer.logger, WandbLogger):
+                trainer.logger.experiment.log({f"val_mse": mse})
+                trainer.logger.experiment.log({f"val_mae": mae})
+                
+            # pl_module.denoiser.load_state_dict(
+            #     self.original_state_dict, strict=True
+            # )
+            pl_module.train()
+            return mse, mae
+
+
+class EvalDiffusionCallback(Callback):
+    def __init__(
+        self,
+        context_length,
+        prediction_length,
+        sampler,
+        sampler_kwargs,
+        num_samples,
+        model,
+        transformation,
+        test_loader,
+        val_dataset,
+        eval_every=100,
+        save_dir=None,
+    ):
+        super().__init__()
+        self.context_length = context_length
+        self.prediction_length = prediction_length
+        self.sampler = sampler
+        self.num_samples = num_samples
+        self.sampler_kwargs = sampler_kwargs
+        self.model = model
+        self.transformation = transformation
+        #self.test_dataset = test_dataset
+        self.test_loader = test_loader
+        self.val_data = val_dataset
+        self.original_state_dict = {}
+        self.eval_every = eval_every
+        self.log_metrics = {
+            "CRPS",
+            "ND",
+            "NRMSE",
+        }
+        self.save_dir = save_dir
+
+        if sampler == "ddpm":
+            self.Guidance = latentDDPMGuidance
+        elif sampler == "ddim":
+            self.Guidance = latentDDIMGuidance
+        elif sampler == "csm":
+            self.Guidance = ConsistencyGuidance
+        elif sampler == "auto_ddpm":
+            self.Guidance = latentDDPMAutoReGuidance
+        else:
+            raise ValueError(f"Unknown sampler type: {sampler}")
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        if (pl_module.current_epoch + 1) % self.eval_every == 0:
+            device = next(pl_module.denoiser.parameters()).device
+            self.original_state_dict = deepcopy(pl_module.denoiser.state_dict())
+            # pl_module.eval()
+            assert pl_module.training is False
+            for label, state_dict in zip(
+                [""] + [str(rate) for rate in pl_module.ema_rate],
+                [pl_module.denoiser.state_dict()] + pl_module.ema_state_dicts,
+            ):
+                pl_module.denoiser.load_state_dict(state_dict, strict=True)
+                pl_module.to(device)
+                ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_{pl_module.diffusion_mode}_epoch_{pl_module.current_epoch}.ckpt"
+                torch.save(
+                    pl_module.state_dict(),
+                    ckpt_path_2,
+                )
+            preds = []
+            trues = []
+            og = self.Guidance(
+                    self.model,
+                    self.prediction_length,
+                    num_samples=self.num_samples,
+                    **self.sampler_kwargs,
+                )
+            ############### test ##################
+            total_batches = len(self.test_loader)
+            T= pl_module.timesteps
+            with torch.no_grad():
+                for i, batch in enumerate(tqdm(self.test_loader, total=total_batches, desc="Processing batches", leave=False)):
+                    past_target = batch["past_target"]
+                    batch["future_target"] = torch.zeros(past_target.shape[0], self.prediction_length, device=device)
+                    #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
+                    batch = to_device(batch, device)
+                    # for key, value in batch.items():
+                    #     print(f"Key: {key}, value: {value.shape}")
+                    # raise ValueError
+                    # print('batch["future_time_feat"]', batch["future_time_feat"].shape)
+                    # print('batch["past_observed_values"]', batch["past_observed_values"].shape)
+                    # print('batch["past_time_feat"]', batch["past_time_feat"].shape)
+                    # print('batch["past_target"]', batch["past_target"].shape)
+                    # print('batch["future_target"]', batch["future_target"].shape)
+                    #batch["future_time_feat"] = None
+                    batch_y, _, features = pl_module._extract_features(batch)
+                    #print(features["past_observed_values"].shape)
+                    outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
+                                 feat_static_real= batch["feat_static_real"], 
+                                 past_time_feat = batch["past_time_feat"],
+                                 future_time_feat = batch["future_time_feat"])
+
+                    # batch_y = batch_y.to(device)
+                    # t = torch.randint(0, pl_module.timesteps, (batch_y.shape[0],), device=device).long()
+                    # z_start, pi, mu, log_var, comp_idx = pl_module.encoder(batch_y, t=t, features=features)            
+                    # noise = torch.randn_like(z_start, device=device)
+                    # z_noisy = pl_module.q_sample(z_start=z_start, t=t, noise=noise)
+                    # predicted_noise = pl_module.denoiser(z_noisy, t, features)
+                    # sqrt_recip_alphas_t = extract(pl_module.sqrt_recip_alphas, t, z_start.shape)
+                    # betas_t =  extract(pl_module.betas, t, z_start.shape)
+                    # sqrt_one_minus_alphas_cumprod_t = extract(pl_module.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
+                    # #raise NotImplementedError()
+                    # z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+                    # x_recon = pl_module.decoder(z_denoised, features)
+                    #outputs = x_recon[:, -pl_module.prediction_length:, 0:]
+                    batch_y_slice = batch_y[:, -self.prediction_length:, 0:].to(pl_module.device)
+                    outputs = outputs.detach().cpu().numpy()
+                    #x_recon = x_recon.detach().cpu().numpy()
+                    batch_y_slice = batch_y_slice.detach().cpu().numpy()
+                    # print('outputs.shape',outputs.shape)
+                    # print('batch_y_slice.shape',batch_y_slice.shape)
+                    preds.append(outputs)
+                    trues.append(batch_y_slice)
+            preds = np.concatenate(preds, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
+            trues = np.concatenate(trues, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
+            # print('preds.shape',preds.shape)
+            # print('trues.shape',trues.shape)
+            # Ensure correct shape
+            assert preds.shape == trues.shape, f"Shape mismatch! preds: {preds.shape}, trues: {trues.shape}"
+            true_values = trues[0, :, -1]
+            predicted_values = preds[0, :, -1]
+            plot_diffusion_outputs(preds, trues, epoch=pl_module.current_epoch, save_dir=self.save_dir, sample_idx=0)
+            plot_diffusion_outputs(final_latent, z_start, epoch=pl_module.current_epoch, save_dir=self.save_dir, sample_idx=1)
+
+            preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
+            trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+            mae, mse, rmse, mape, mspe = metric(preds, trues)
+            print(f"Test MSE: {mse}, Test MAE: {mae}")
+            folder_result = os.path.join(self.save_dir, './results/')
+            if not os.path.exists(folder_result):
+                os.makedirs(folder_result)
+            with open(f"{self.save_dir}/results/diffusion_results.txt", "a") as f:
+                f.write(f"mse: {mse}, mae: {mae}\n\n")
+            np.save(os.path.join(folder_result, 'metrics.npy'), np.array([mae, mse, rmse, mape, mspe]))
+            np.save(os.path.join(folder_result, 'pred.npy'), preds)
+            np.save(os.path.join(folder_result, 'true.npy'), trues)
+            if isinstance(trainer.logger, WandbLogger):
+                trainer.logger.experiment.log({f"val_mse": mse})
+                trainer.logger.experiment.log({f"val_mae": mae})
+                
+            # pl_module.denoiser.load_state_dict(
+            #     self.original_state_dict, strict=True
+            # )
+            pl_module.train()
+
+            return mse, mae
+        
+
+
+
+
+class EvalAutoregressiveDiffusionCallback(Callback):
+    def __init__(
+        self,
+        context_length,
+        prediction_length,
+        sampler,
+        sampler_kwargs,
+        num_samples,
+        model,
+        transformation,
+        test_loader,
+        val_dataset,
+        eval_every=100,
+        save_dir=None,
+    ):
+        super().__init__()
+        self.context_length = context_length
+        self.prediction_length = prediction_length
+        self.sampler = sampler
+        self.num_samples = num_samples
+        self.sampler_kwargs = sampler_kwargs
+        self.model = model
+        self.transformation = transformation
+        #self.test_dataset = test_dataset
+        self.test_loader = test_loader
+        self.val_data = val_dataset
+        self.original_state_dict = {}
+        self.eval_every = eval_every
+        self.log_metrics = {
+            "CRPS",
+            "ND",
+            "NRMSE",
+        }
+        self.save_dir = save_dir
+
+        if sampler == "ddpm":
+            self.Guidance = latentDDPMGuidance
+        elif sampler == "ddim":
+            self.Guidance = latentDDIMGuidance
+        elif sampler == "csm":
+            self.Guidance = ConsistencyGuidance
+        elif sampler == "auto_ddpm":
+            self.Guidance = latentDDPMAutoReGuidance
+        else:
+            raise ValueError(f"Unknown sampler type: {sampler}")
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        if (pl_module.current_epoch + 1) % self.eval_every == 0:
+            device = next(pl_module.denoiser.parameters()).device
+            self.original_state_dict = deepcopy(pl_module.denoiser.state_dict())
+            #assert pl_module.training is False
+            for label, state_dict in zip(
+                [""] + [str(rate) for rate in pl_module.ema_rate],
+                [pl_module.denoiser.state_dict()] + pl_module.ema_state_dicts,
+            ):
+                pl_module.denoiser.load_state_dict(state_dict, strict=True)
+                pl_module.to(device)
+                ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_{pl_module.diffusion_mode}_epoch_{pl_module.current_epoch}.ckpt"
+                torch.save(
+                    pl_module.state_dict(),
+                    ckpt_path_2,
+                )
+            preds = []
+            trues = []
+            og = self.Guidance(
+                    self.model,
+                    self.prediction_length,
+                    num_samples=self.num_samples,
+                    **self.sampler_kwargs,
+                )
+            ############### test ##################
+            total_batches = len(self.test_loader)
+            with torch.no_grad():
+                for batch in tqdm(self.test_loader):
+                    batch = to_device(batch, device)
+                    x, _, features = pl_module._extract_features(batch)
+                    true = x[:, -pl_module.prediction_length:, :].cpu().numpy()
+                    # forecast() handles mask→encode→denoise→decode internally:
+                    forecasted = pl_module.forecast(batch)
+                    preds.append(forecasted.cpu().numpy())
+                    trues.append(true)
+                # for i, batch in enumerate(tqdm(self.test_loader)):
+                #     past_target = batch["past_target"]
+                #     batch = to_device(batch, device)
+                #     batch_y, _, features = pl_module._extract_features(batch)
+                #     true = batch_y[:, -pl_module.prediction_length:, :].detach().cpu().numpy()
+                #     batch_y[:, -self.prediction_length:, 0:] = 0
+                #     #print(features["past_observed_values"].shape)
+                #     t = torch.zeros(batch_y.shape[0], device=device, dtype=torch.long)  # t=0
+                #     if pl_module.diffusion_mode =="autoregressive":
+                #         z_start, pi, mu, log_var, comp_idx  = pl_module.encoder(batch_y,t, features) 
+                #         reconstruction, final_latent = autoregressive_stitching_reconstruction(pl_module, batch_y, z_start, features, device)
+                #         outputs = reconstruction[:, -self.prediction_length:, :]
+                #     elif pl_module.diffusion_mode == "traditional":
+                #         batch_y[:, -self.prediction_length:, 0:] =  torch.randn_like(batch_y[:, -self.prediction_length:, :])
+                #         z_start, pi, mu, log_var, comp_idx  = pl_module.encoder(batch_y,t, features) 
+                #         z_estimate = pl_module.fast_denoise(z_start, t, features)
+                #         x_recon = pl_module.decoder(z_estimate, features)
+                #         outputs = x_recon[:, -self.prediction_length:, :]
+                #     else:
+                #         raise ValueError(f"Unknown diffusion mode: {pl_module.diffusion_mode}")
+                #     outputs = outputs.detach().cpu().numpy()
+                #     preds.append(outputs)
+                #     trues.append(true)
+            preds = np.concatenate(preds, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
+            trues = np.concatenate(trues, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
+            plot_diffusion_outputs(preds, trues, epoch=pl_module.current_epoch, save_dir=self.save_dir, mode=pl_module.diffusion_mode,sample_idx=0)
+            # print('preds.shape',preds.shape)
+            # print('trues.shape',trues.shape)
+            # Ensure correct shape
+            assert preds.shape == trues.shape, f"Shape mismatch! preds: {preds.shape}, trues: {trues.shape}"
+            print('preds.shape',preds.shape)
+            print('trues.shape',trues.shape)
+            preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
+            trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+            print('preds.shape',preds.shape)
+            print('trues.shape',trues.shape)
+            mae, mse, rmse, mape, mspe = metric(preds, trues)
+            print(f"Test MSE: {mse}, Test MAE: {mae}")
+            folder_result = os.path.join(self.save_dir, './results/')
+            if not os.path.exists(folder_result):
+                os.makedirs(folder_result)
+            with open(f"{self.save_dir}/results/diffusion_results.txt", "a") as f:
+                f.write(f"mse: {mse}, mae: {mae}\n\n")
+            np.save(os.path.join(folder_result, 'metrics.npy'), np.array([mae, mse, rmse, mape, mspe]))
+            np.save(os.path.join(folder_result, 'pred.npy'), preds)
+            np.save(os.path.join(folder_result, 'true.npy'), trues)
+            if isinstance(trainer.logger, WandbLogger):
+                trainer.logger.experiment.log({f"val_mse": mse})
+                trainer.logger.experiment.log({f"val_mae": mae})
+                
+            # pl_module.denoiser.load_state_dict(
+            #     self.original_state_dict, strict=True
+            # )
+            pl_module.train()
+            return mse, mae

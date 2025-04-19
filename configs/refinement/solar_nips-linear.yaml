@@ -1,0 +1,46 @@
+base_model: linear
+ckpt: dummy/solar_nips.ckpt
+context_length: 336
+dataset: solar_nips
+device: cuda:0
+freq: h
+diffusion_config: diffusion_small_config
+init_skip: false
+iterations: 20
+num_samples: 100
+prediction_length: 24
+refiner_configs:
+- guidance: MSE
+  lr: 0.1
+  refiner_name: most_likely
+- guidance: quantile
+  lr: 0.1
+  refiner_name: most_likely
+- guidance: MSE
+  method: lmc
+  method_kwargs:
+    noise_scale: 0.1
+  refiner_name: mcmc
+  step_size: 0.1
+- guidance: quantile
+  method: lmc
+  method_kwargs:
+    noise_scale: 0.1
+  refiner_name: mcmc
+  step_size: 0.1
+use_features: false
+use_lags: true
+
+
+log_dir: "diffbyol"
+fast_dev_run: false
+seed: 49
+num_sanity_val_steps: 0
+wandb:
+  enable: true
+  name: "chen_experiment_3"
+  project: "diffbyol"
+  entity: "956646192"
+
+ckpt_path: null
+missing_data_configs: null

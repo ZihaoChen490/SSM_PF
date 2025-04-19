@@ -1,0 +1,55 @@
+
+model: unconditional
+diffusion_config: diffusion_small_config
+normalization: mean
+use_features: False
+use_lags: True
+dataset: exchange_rate_nips
+freq: B
+context_length: 360 # 360 for `D`
+prediction_length: 30 # 30 for `D`
+lr: 1.e-3
+init_skip: True
+gradient_clip_val: 0.5
+max_epochs: 1000
+num_batches_per_epoch: 128
+batch_size: 16
+# Used only in callback,
+# the final evaluation uses 100 samples
+num_samples: 100
+sampler: ddpm
+sampler_params:
+  guidance: quantile
+  scale: 8
+use_validation_set: True
+eval_every: 100
+device: cuda:0
+setup: forecasting
+#####################
+wandb:
+  enable: true
+  name: "chen_experiment_3"
+  project: "diffbyol"
+  entity: "956646192"
+do_pretrain: true
+pretrain_epochs: 200
+fast_dev_run: false
+num_sanity_val_steps: 0
+seed: 42
+missing_data_configs: null
+log_dir: "diffbyol"
+ckpt_path: null
+do_consistency: false
+load_pretrain_epochs: 200
+num_components: 5
+consistency_mode: false
+diffusion_mode: traditional
+hydra:
+  # never change into a new directory; stay in your cwd
+  job:
+    chdir: false
+
+  # put all of Hydra’s outputs under temp/<log_dir>/<project>/<run_name>
+  run:
+    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+joint_finetune_mode: false

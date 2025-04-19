@@ -1,0 +1,20 @@
+ckpt: dummy/kdd_cup_2018_without_missing.ckpt
+context_length: 312
+dataset: kdd_cup_2018_without_missing
+device: cuda:0
+diffusion_config: diffusion_small_config
+init_skip: true
+prediction_length: 48
+scaling_type: mean
+use_features: false
+use_lags: true
+
+
+freq: H
+missing_data_configs: null
+log_dir: "diffbyol"
+wandb:
+  enable: true
+  name: "chen_experiment_1"
+  project: "diffbyol"
+  entity: "956646192"
