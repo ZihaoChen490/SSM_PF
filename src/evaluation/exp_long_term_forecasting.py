@@ -275,7 +275,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
         preds = []
         trues = []
-        folder_path =  Path(self.save_dir) / "temp" / "test_results"  / setting
+        folder_path =  Path(self.save_dir) / "test_results"  / setting
         if not os.path.exists(folder_path):
             os.makedirs(folder_path)
 
@@ -339,7 +339,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         print('test shape:', preds.shape, trues.shape)
 
         # result save
-        folder_path =  Path(self.save_dir) / "temp" / "results"  / setting
+        folder_path =  Path(self.save_dir) / "results"  / setting
         if not os.path.exists(folder_path):
             os.makedirs(folder_path)
 
