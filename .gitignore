@@ -155,10 +155,6 @@ smux*
 */*/logs
 */*/outputs
 
-data/processed
-data/raw
-data/
-
 temp/
 diffbyol/
 outputs/
