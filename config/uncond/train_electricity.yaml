@@ -1,3 +1,12 @@
+hydra:
+  # 1) never change into a new directory
+  job:
+    chdir: false
+
+  # 2) force the "run dir" to be the current directory (.)
+  run:
+    dir: .
+joint_finetune_mode: false
 model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
@@ -92,4 +101,5 @@ lr_decay_rate: 0.1
 max_train_length: 3000
 load_pretrain_epochs: 100
 num_components: 5
-diffusion_mode: "tranditional"
+diffusion_mode: "traditional"
+joint_finetune_mode: false

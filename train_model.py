@@ -232,6 +232,8 @@ def run_training(cfg: DictConfig):
         precision=32,
     )
 
+    model.joint_finetune_mode = cfg.get("joint_finetune_mode", False)
+    
     
     config_epoch = str(int(cfg["max_epochs"])-1)
     

@@ -663,58 +663,37 @@ class EvalAutoregressiveDiffusionCallback(Callback):
             ############### test ##################
             total_batches = len(self.test_loader)
             with torch.no_grad():
-                for i, batch in enumerate(tqdm(self.test_loader)):
-                    past_target = batch["past_target"]
-                    #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
+                for batch in tqdm(self.test_loader):
                     batch = to_device(batch, device)
-                    # for key, value in batch.items():
-                    #     print(f"Key: {key}, value: {value.shape}")
-                    # raise ValueError
-                    # print('batch["future_time_feat"]', batch["future_time_feat"].shape)
-                    # print('batch["past_observed_values"]', batch["past_observed_values"].shape)
-                    # print('batch["past_time_feat"]', batch["past_time_feat"].shape)
-                    # print('batch["past_target"]', batch["past_target"].shape)
-                    #print('batch["future_target"]', batch["future_target"])
-                    #batch["future_time_feat"] = None
-                    batch_y, _, features = pl_module._extract_features(batch)
-                    true = batch_y[:, -pl_module.prediction_length:, :].detach().cpu().numpy()
-                    batch_y[:, -self.prediction_length:, 0:] = 0
-                    #print(features["past_observed_values"].shape)
-                    t = torch.zeros(batch_y.shape[0], device=device, dtype=torch.long)  # t=0
-                    if pl_module.diffusion_mode =="autoregressive":
-                        z_start, pi, mu, log_var, comp_idx  = pl_module.encoder(batch_y,t, features) 
-                        reconstruction, final_latent = autoregressive_stitching_reconstruction(pl_module, batch_y, z_start, features, device)
-                        outputs = reconstruction[:, -self.prediction_length:, :]
-                    elif pl_module.diffusion_mode == "traditional":
-                        batch_y[:, -self.prediction_length:, 0:] =  torch.randn_like(batch_y[:, -self.prediction_length:, :])
-                        # outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
-                        #          feat_static_real= batch["feat_static_real"], 
-                        #          past_time_feat = batch["past_time_feat"],
-                        #          future_time_feat = batch["future_time_feat"])
-                        z_start, pi, mu, log_var, comp_idx  = pl_module.encoder(batch_y,t, features) 
-                        z_estimate = pl_module.fast_denoise(z_start, t, features)
-                        x_recon = pl_module.decoder(z_estimate, features)
-                        outputs = x_recon[:, -self.prediction_length:, :]
-                    else:
-                        raise ValueError(f"Unknown diffusion mode: {pl_module.diffusion_mode}")
-
-                    # batch_y = batch_y.to(device)
-                    # t = torch.randint(0, pl_module.timesteps, (batch_y.shape[0],), device=device).long()
-                    # z_start, pi, mu, log_var, comp_idx = pl_module.encoder(batch_y, t=t, features=features)            
-                    # noise = torch.randn_like(z_start, device=device)
-                    # z_noisy = pl_module.q_sample(z_start=z_start, t=t, noise=noise)
-                    # predicted_noise = pl_module.denoiser(z_noisy, t, features)
-                    # sqrt_recip_alphas_t = extract(pl_module.sqrt_recip_alphas, t, z_start.shape)
-                    # betas_t =  extract(pl_module.betas, t, z_start.shape)
-                    # sqrt_one_minus_alphas_cumprod_t = extract(pl_module.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
-                    # #raise NotImplementedError()
-                    # z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
-                    # x_recon = pl_module.decoder(z_denoised, features)
-                    #outputs = x_recon[:, -pl_module.prediction_length:, 0:]
- 
-                    outputs = outputs.detach().cpu().numpy()
-                    preds.append(outputs)
+                    x, _, features = pl_module._extract_features(batch)
+                    true = x[:, -pl_module.prediction_length:, :].cpu().numpy()
+                    # forecast() handles mask→encode→denoise→decode internally:
+                    forecasted = pl_module.forecast(batch)
+                    preds.append(forecasted.cpu().numpy())
                     trues.append(true)
+                # for i, batch in enumerate(tqdm(self.test_loader)):
+                #     past_target = batch["past_target"]
+                #     batch = to_device(batch, device)
+                #     batch_y, _, features = pl_module._extract_features(batch)
+                #     true = batch_y[:, -pl_module.prediction_length:, :].detach().cpu().numpy()
+                #     batch_y[:, -self.prediction_length:, 0:] = 0
+                #     #print(features["past_observed_values"].shape)
+                #     t = torch.zeros(batch_y.shape[0], device=device, dtype=torch.long)  # t=0
+                #     if pl_module.diffusion_mode =="autoregressive":
+                #         z_start, pi, mu, log_var, comp_idx  = pl_module.encoder(batch_y,t, features) 
+                #         reconstruction, final_latent = autoregressive_stitching_reconstruction(pl_module, batch_y, z_start, features, device)
+                #         outputs = reconstruction[:, -self.prediction_length:, :]
+                #     elif pl_module.diffusion_mode == "traditional":
+                #         batch_y[:, -self.prediction_length:, 0:] =  torch.randn_like(batch_y[:, -self.prediction_length:, :])
+                #         z_start, pi, mu, log_var, comp_idx  = pl_module.encoder(batch_y,t, features) 
+                #         z_estimate = pl_module.fast_denoise(z_start, t, features)
+                #         x_recon = pl_module.decoder(z_estimate, features)
+                #         outputs = x_recon[:, -self.prediction_length:, :]
+                #     else:
+                #         raise ValueError(f"Unknown diffusion mode: {pl_module.diffusion_mode}")
+                #     outputs = outputs.detach().cpu().numpy()
+                #     preds.append(outputs)
+                #     trues.append(true)
             preds = np.concatenate(preds, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
             trues = np.concatenate(trues, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
             plot_diffusion_outputs(preds, trues, epoch=pl_module.current_epoch, save_dir=self.save_dir, mode=pl_module.diffusion_mode,sample_idx=0)

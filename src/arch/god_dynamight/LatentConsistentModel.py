@@ -73,13 +73,21 @@ class god_dynamight(pl.LightningModule):
         init_skip=True,
         pretrain_mode=True,
         diffusion_mode="traditional",
+        joint_finetune_mode=False,
         num_components =5
     ):
         super().__init__()
         self.pretrain_mode=pretrain_mode
         self.diffusion_mode=diffusion_mode
+        self.joint_finetune_mode=joint_finetune_mode
+        self.lr = 1e-3
+        self.weight_decay = 1e-5
+        self.betas = (0.9, 0.999)
+
         self.regularization = 'kl'
+        self.kl_weight = 0.8
         self.adv_weight =0.2
+        self.diff_weight = 0.2
         self.regularization_weight = 0.2
         self.save_hyperparameters()
         self.timesteps = min(timesteps, prediction_length)
@@ -181,24 +189,6 @@ class god_dynamight(pl.LightningModule):
         self.visualization_frames = {}  # Initialize the dictionary for accumulating frames
         self.mode= ''
 
-
-
-
-    @torch.no_grad()
-    def p_sample_autoregressive(self, z, t, t_index, features=None):
-        mask, future_mask = self.mask_by_t(z, t)
-        betas_t = extract(self.betas, t, z.shape)
-        sqrt_one_minus_alphas_cumprod_t = extract( self.sqrt_one_minus_alphas_cumprod, t, z.shape    )
-        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z.shape)
-        predicted_noise = self.denoiser(z, t, features)
-        z_denoised = sqrt_recip_alphas_t * (z*mask - betas_t * predicted_noise / sqrt_one_minus_alphas_cumprod_t)
-        if t_index == 0:
-            return z_denoised #self.decoder(model_mean, features)
-        else:
-            posterior_variance_t = extract(self.posterior_variance, t, z.shape)
-            noise = torch.randn_like(z)
-            return (z_denoised+torch.sqrt(posterior_variance_t) * noise)*mask #self.decoder(model_mean + torch.sqrt(posterior_variance_t) * noise, features)
-
     def mask_by_t(self,z,t):
         device = next(self.denoiser.parameters()).device
         mask = torch.zeros_like(z, device=device)
@@ -218,6 +208,24 @@ class god_dynamight(pl.LightningModule):
         return mask, future_mask
     
 
+
+    @torch.no_grad()
+    def p_sample_autoregressive(self, z, t, t_index, features=None):
+        mask, future_mask = self.mask_by_t(z, t)
+        betas_t = extract(self.betas, t, z.shape)
+        sqrt_one_minus_alphas_cumprod_t = extract( self.sqrt_one_minus_alphas_cumprod, t, z.shape    )
+        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z.shape)
+        predicted_noise = self.denoiser(z, t, features)
+        z_denoised = sqrt_recip_alphas_t * (z*mask - betas_t * predicted_noise / sqrt_one_minus_alphas_cumprod_t)
+        if t_index == 0:
+            return z_denoised #self.decoder(model_mean, features)
+        else:
+            posterior_variance_t = extract(self.posterior_variance, t, z.shape)
+            noise = torch.randn_like(z)
+            return (z_denoised+torch.sqrt(posterior_variance_t) * noise)*mask #self.decoder(model_mean + torch.sqrt(posterior_variance_t) * noise, features)
+
+
+
     def configure_optimizers(self):
         if self.pretrain_mode:
             monitor = "pretrain_loss"
@@ -227,13 +235,47 @@ class god_dynamight(pl.LightningModule):
             total_steps = int(128) * int(self.trainer.max_epochs) //2
             scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps)
             return [optimizer], {"scheduler": scheduler, "monitor": monitor}
+        if self.joint_finetune_mode:
+            monitor = "joint_total"
+            params = (
+                list(self.denoiser.parameters()) +
+                list(self.encoder.parameters()) +
+                list(self.decoder.parameters()) +
+                list(self.discriminator.parameters())
+            )
         else:
-            # Stage 2: Diffusion training where you optimize the denoiser only.
             monitor = "diffusion_loss"
-            stage2_params = list(self.denoiser.parameters())+ list(self.encoder.parameters()) + list(self.decoder.parameters())
-            optimizer = torch.optim.Adam(stage2_params, lr=self.lr)
-            scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=int(1e12))
-            return [optimizer], {"scheduler": scheduler, "monitor": monitor}
+            params = list(self.denoiser.parameters())
+
+        optimizer = torch.optim.AdamW(
+            params,
+            lr=self.lr,
+            weight_decay=self.weight_decay
+        )
+        # Cosine annealing with restarts
+        scheduler_cosine = {
+            'scheduler': torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
+                optimizer,
+                T_0=max(1, self.trainer.max_epochs // 4),
+                T_mult=2,
+            ),
+            'interval': 'epoch',
+            'monitor': monitor
+        }
+        # Reduce on plateau of the same metric
+        scheduler_plateau = {
+            'scheduler': torch.optim.lr_scheduler.ReduceLROnPlateau(
+                optimizer,
+                mode='min',
+                factor=0.5,
+                patience=5,
+                min_lr=1e-6,
+            ),
+            'interval': 'epoch',
+            'monitor': monitor
+        }
+        return [optimizer], [scheduler_cosine, scheduler_plateau]
+            #return [optimizer], {"scheduler": scheduler, "monitor": monitor}
 
 
     def log(self, name, value, **kwargs):
@@ -663,30 +705,114 @@ class god_dynamight(pl.LightningModule):
             assert self.training is True
             pretrain_loss = self.autoencoder_training_step(data, idx)
             return {"loss": pretrain_loss, "pretrain_loss": pretrain_loss}
-        else:
+        if not self.joint_finetune_mode:
             assert self.training is True
-            return self.diffusion_training_step(data, idx)
-        
+            out = self.diffusion_training_step(data, idx)
+            return {"loss": out["loss"], "diffusion_loss": out["elbo_loss"]}
+        # Stage 3: joint fine-tuning
+        # both VAE and diffusion losses are optimized together
+        # reuse existing steps to compute each loss
+        return self.joint_training_step(data, idx)
+
+    def joint_training_step(self, batch, batch_idx):
+        # 1. VAE encode
+        x, _, features = self._extract_features(batch)
+        x_unmasked = x.clone()
+        device = x.device
+        t_zero = torch.zeros(x.size(0), device=device, dtype=torch.long)
+
+        # Optionally mask future inputs as in pretrain
+        if torch.rand(1).item() < 0.94:
+            x[:, -self.prediction_length:, :] = torch.randn_like(x[:, -self.prediction_length:, :])
+
+        # Encode to latent z
+        if self.mode == 'Gaussian':
+            z_start, mu, log_var = self.encoder(x, t=t_zero, features=features)
+            comp_idx = None; pi = None
+        else:
+            z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t_zero, features=features)
+
+        # 2. Apply diffusion to masked latent
+        # sample random timestep for diffusion
+        t = torch.randint(0, self.timesteps, (x.size(0),), device=device)
+        # mask latent forecast region
+        z_masked = z_start.clone()
+        last_context = z_masked[:, self.context_length-1:self.context_length, :]
+        z_masked[:, -self.prediction_length:, :] = torch.randn_like(z_masked[:, -self.prediction_length:, :]) + last_context
+        # get noise prediction
+        noise_pred = self.denoiser(z_masked, t, features)
+        # denoise one step
+        sqrt_recip_alphas = extract(self.sqrt_recip_alphas, t, z_start.shape)
+        betas = extract(self.betas, t, z_start.shape)
+        sqrt_one_minus_acp = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
+        z_denoised = sqrt_recip_alphas * (z_masked - betas * noise_pred) / sqrt_one_minus_acp
+
+        # 3. Decode denoised latent back to sample space
+        x_recon = self.decoder(z_denoised, features)
+
+        # 4. Compute losses
+        # reconstruction on final decoded
+        recon_loss = torch.nn.functional.l1_loss(x_recon, x_unmasked, reduction='mean')
+        # adversarial
+        eps = 1e-8
+        real_logits, D_real = self.discriminator(x_unmasked, t)
+        fake_logits, D_fake = self.discriminator(x_recon.detach(), t)
+        adv_loss = -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
+        # KL
+        if self.regularization == 'kl':
+            if self.mode == 'Gaussian':
+                kl_loss = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp()) / x.size(0)
+            else:
+                chosen_mu = torch.gather(mu, 1, comp_idx)
+                chosen_lv = torch.gather(log_var, 1, comp_idx)
+                kl_loss = kl_divergence_mixture(chosen_mu, chosen_lv, pi)
+        else:
+            kl_loss = torch.tensor(0., device=device)
+        # diffusion consistency (optional)
+        diff_loss = torch.nn.functional.mse_loss(z_denoised, z_start, reduction='mean')
+
+        # weighted sum
+        total_loss = (
+            recon_loss
+            + self.adv_weight * adv_loss
+            + self.kl_weight * kl_loss
+            + self.diff_weight * diff_loss
+        )
+
+        # log metrics
+        self.log_dict({
+            'joint_recon': recon_loss,
+            'joint_adv': adv_loss,
+            'joint_kl': kl_loss,
+            'joint_diff': diff_loss,
+            'joint_total': total_loss
+        }, on_step=True, on_epoch=True)
+
+        return {"loss": total_loss}
 
     def training_epoch_end(self, outputs):
-        # Check which stage is being run based on the keys in outputs.
-        if "pretrain_loss" in outputs[0]:
-            # Stage 1: Pretraining stage
-            pretrain_loss = sum(x["pretrain_loss"] for x in outputs) / len(outputs)
-            self.log("pretrain_loss", pretrain_loss)
-            #self.log("stage", "pretrain")
-        elif "rl_loss" in outputs[0]:
-            # Stage 2: RL stage (for latent policy training)
-            rl_loss = sum(x["rl_loss"] for x in outputs) / len(outputs)
-            self.log("rl_loss", rl_loss)
-            #self.log("stage", "RL")
-        else:
-            # Stage 3: Diffusion training stage
-            epoch_loss = sum(x["loss"] for x in outputs) / len(outputs)
-            elbo_loss = sum(x["elbo_loss"] for x in outputs) / len(outputs)
-            self.log("diffusion_loss", epoch_loss)
-            self.log("train_elbo_loss", elbo_loss)
-            #self.log("stage", "diffusion")
+        # Stage 1 logging
+        if "pretrain_loss" in outputs[0] and self.pretrain_mode:
+            pretrain = torch.stack([x["pretrain_loss"] for x in outputs]).mean()
+            self.log("autoencoder_recon_loss", pretrain)
+
+        # Stage 2 logging (pure diffusion)
+        elif not self.pretrain_mode and not self.joint_finetune_mode:
+            diff = torch.stack([x.get("diffusion_loss", x["loss"]) for x in outputs]).mean()
+            self.log("diffusion_loss", diff)
+
+        # Stage 3 logging (joint)
+        elif self.joint_finetune_mode and 'joint_total' in outputs[0]:
+            total = torch.stack([x['loss'] for x in outputs])
+            recon = torch.stack([x['joint_recon'] for x in outputs])
+            adv = torch.stack([x['joint_adv'] for x in outputs])
+            kl = torch.stack([x['joint_kl'] for x in outputs])
+            diff = torch.stack([x['joint_diff'] for x in outputs])
+            self.log('joint_total_epoch', total.mean())
+            self.log('joint_recon_epoch', recon.mean())
+            self.log('joint_adv_epoch', adv.mean())
+            self.log('joint_kl_epoch', kl.mean())
+            self.log('joint_diff_epoch', diff.mean())
 
 
     def diffusion_training_step(self, data, idx):
@@ -714,6 +840,7 @@ class god_dynamight(pl.LightningModule):
 
         # print('z_start', z_start.shape)
         # print('features', features.shape)
+        #print('self.diffusion_mode', self.diffusion_mode)
         if self.diffusion_mode == "autoregressive":
             elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, x=x)
         elif self.diffusion_mode == "traditional":
@@ -792,7 +919,32 @@ class god_dynamight(pl.LightningModule):
         return total_loss
 
 
+    @torch.no_grad()
+    def forecast(self, batch):
+        # 1. extract and mask inputs
+        x, _, features = self._extract_features(batch)
+        # zero‑out the future window
+        x[:, -self.prediction_length:, :] = 0  
 
+        # 2. encode
+        t0 = torch.zeros(x.size(0), dtype=torch.long, device=x.device)
+        if self.mode == 'Gaussian':
+            z_start, mu, log_var = self.encoder(x, t=t0, features=features)
+        else:
+            z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t0, features=features)
+
+        # 3. denoise masked latent one step
+        #    (you can also roll your full reverse‑diffusion loop here)
+        noise_pred = self.denoiser(z_start, t0, features)
+        α_rec     = extract(self.sqrt_recip_alphas, t0, z_start.shape)
+        β_t       = extract(self.betas,              t0, z_start.shape)
+        one_m_acp = extract(self.sqrt_one_minus_alphas_cumprod, t0, z_start.shape)
+        z_denoised = α_rec * (z_start - β_t * noise_pred) / one_m_acp
+
+        # 4. decode
+        x_rec = self.decoder(z_denoised, features)
+        # return just the forecast window
+        return x_rec[:, -self.prediction_length:, :]
             
     def validation_step(self, data, idx):
         device = next(self.denoiser.parameters()).device
