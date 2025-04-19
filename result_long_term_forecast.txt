@@ -1,0 +1,9 @@
+ETTh2_96_192  
+mse:3.852699041366577, mae:1.6594128608703613, dtw:Not calculated
+
+ETTh2_96_192  
+mse:3.852699041366577, mae:1.6594128608703613, dtw:Not calculated
+
+ETTh2_96_192  
+mse:3.852699041366577, mae:1.6594128608703613, dtw:Not calculated
+

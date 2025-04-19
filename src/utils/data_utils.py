@@ -5,7 +5,7 @@ from gluonts.dataset.split import OffsetSplitter
 from src import diff_configs
 from src.arch.god_dynamight import god_dynamight,god_dynamight_cond, god_dynamight_cond_RL
 from src.utils.train_utils import create_transforms_multifeatures,create_transforms
-from src.datasets import get_gts_dataset, timestamp_to_index, get_gts_dataset_csv
+from src.data import get_gts_dataset, timestamp_to_index, get_gts_dataset_csv
 
 
 

@@ -5,7 +5,7 @@ from pathlib import Path
 import torch 
 import wandb
 import imageio
-from src import pad_frame_to_multiple
+from src.data import pad_frame_to_multiple
 from src.utils import get_lags_for_freq, extract
 import os
 import logging
@@ -1036,6 +1036,50 @@ def plot_masked_reconstructions(model, x, z_start, features, device, mask_config
     return fig
 
 
+def one_step_denoise_viz(model, z_start, features, sample_idx, device):
+    # 1) move everything to device
+    schedule = {
+        # these are 1‑D tensors of length timesteps
+        "sqrt_recip_alphas": model.sqrt_recip_alphas.to(device),
+        "betas":               model.betas.to(device),
+        "sqrt_one_minus_alphas_cumprod": model.sqrt_one_minus_alphas_cumprod.to(device),
+    }
+
+    # 2) slice out our single example
+    z0   = z_start[sample_idx: sample_idx+1].to(device)    # [1, T, C]
+    if features is not None:
+        feat = features[sample_idx:    sample_idx+1].to(device)  # [1, T, F]
+    else:
+        feat = None
+    # 3) pick t=1 (one‑step)
+    t = torch.ones(1, dtype=torch.long, device=device)
+
+    # 4) forward q_sample
+    z_noisy = model.q_sample(z_start=z0, t=t)
+
+    # 5) predict noise
+    ε_pred = model.denoiser(z_noisy, t, feat)
+
+    # 6) pull out the scalars for this t
+    α_t = schedule["sqrt_recip_alphas"][t]                       # [1]
+    β_t = schedule["betas"][t]
+    σ_t = schedule["sqrt_one_minus_alphas_cumprod"][t]
+
+    # reshape to broadcast
+    α_t = α_t.view(1,1,1)
+    β_t = β_t.view(1,1,1)
+    σ_t = σ_t.view(1,1,1)
+
+    # 7) one‐step reverse (denoise)
+    #    x̂0 = (z_t - σ_t ε_pred) / α_t
+    z_denoised = (z_noisy - σ_t * ε_pred) / α_t
+
+    # 8) decode to signal–space
+    with torch.no_grad():
+        x_noisy    = model.decoder(z_noisy,    feat)[0, :, 0].cpu().numpy()
+        x_denoised = model.decoder(z_denoised, feat)[0, :, 0].cpu().numpy()
+
+    return x_noisy, x_denoised
 
 
 def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_step, step_interval=5):
@@ -1113,8 +1157,9 @@ def Figure_3_plot_diffusion(model, x, z_start, features, device, vis_dir, final_
             if z_dec.dim() == 1:
                 z_dec = z_dec.unsqueeze(-1)
             z_dec = z_dec.unsqueeze(0)
-            x_recon_current = model.decoder(z_dec, cur_feat)
-            
+            # x_recon_current = model.decoder(z_dec, cur_feat)
+            x_noisy, x_recon = one_step_denoise_viz(model, z_start, features, sample_idx=42, device=device)
+            x_recon_current = x_recon
             reconstructed_signals[cur_t] = x_recon_current[0, :, 0].detach().cpu().numpy()
             noisy_latents[cur_t] = z_noisy[sample_idx, :, 0].detach().cpu().numpy()
             denoised_latents[cur_t] = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
@@ -1729,7 +1774,7 @@ def animate_diffusion_evolution(model, x, batch, t, features=None, save_dir=None
             denoised_latent = z_denoised[sample_idx, :, 0].detach().cpu().numpy()
             noisy_latent_sequence.append(noisy_latent)
             denoised_latent_sequence.append(denoised_latent)
-    noisy_latent_sequence = noisy_latent_sequence[::-1]
+    #noisy_latent_sequence = noisy_latent_sequence[::-1]
     original_latent = z_start[sample_idx, :, 0].detach().cpu().numpy()
     x_sample = x[sample_idx, :, 0].detach().cpu().numpy()
     time_axis = np.arange(len(recon_sequence[0]))

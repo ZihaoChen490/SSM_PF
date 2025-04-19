@@ -5,7 +5,7 @@ import torch
 import torch.nn.functional as F
 from gluonts.torch.util import lagged_sequence_values
 
-from src.predictor import PyTorchPredictorWGrads
+from src.evaluation.predictor import PyTorchPredictorWGrads
 from src.utils import extract
 from src.arch.god_dynamight.LatentConsistentModel import god_dynamight
 
