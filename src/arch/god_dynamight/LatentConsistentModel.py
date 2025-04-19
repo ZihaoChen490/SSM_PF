@@ -941,7 +941,7 @@ class god_dynamight(pl.LightningModule):
         # for key, value in batch.items():
         #     print(f"Key: {key}, Shape: {value.shape}")
         x, _, features = self._extract_features(batch)
-        print('x', x.shape)
+        #print('x', x.shape)
         x_unmasked = x.clone()
         safe_check(x, "input_x")
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
@@ -1064,7 +1064,7 @@ class god_dynamight(pl.LightningModule):
         x = torch.cat([scaled_context, scaled_future], dim=1)
         # print('scaled_context', scaled_context.shape)
         # print('scaled_future', scaled_future.shape)
-        print('x', x.shape)
+        #print('x', x.shape)
         if data["feat_static_cat"] is not None:
             features.append(self.embedder(data["feat_static_cat"]))
         if data["feat_static_real"] is not None:
