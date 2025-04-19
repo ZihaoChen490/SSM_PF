@@ -93,6 +93,7 @@ max_train_length: 3000
 load_pretrain_epochs: 100
 num_components: 5
 diffusion_mode: "traditional"
+
 hydra:
   # never change into a new directory; stay in your cwd
   job:
@@ -134,3 +135,4 @@ lradj: type1
 inverse: false
 use_dtw: false
 loader: gluonts
+
