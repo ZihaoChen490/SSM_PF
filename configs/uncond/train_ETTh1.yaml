@@ -11,8 +11,8 @@ model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
 use_features: False
-use_lags: True
-dataset: electricity_nips
+use_lags: False
+dataset: ETTh1
 freq: H
 context_length: 336 # 360 for `D`
 prediction_length: 24 # 30 for `D`
@@ -37,8 +37,6 @@ setup: forecasting
 do_pretrain: true
 missing_data_configs: None
 encoder:
-    context_length: 360            # Length of the past context
-    prediction_length: 30          # Length of the prediction horizon
     latent_dim: 64                 # Latent embedding dimension
     depth: 6                       # Depth of the Transformer (number of layers)
     heads: 4                       # Number of attention heads
@@ -49,7 +47,6 @@ encoder:
 
 
 denoiser:
-    context_length: 360
     depth: 6
     heads: 4
     mlp_dim: 320
@@ -59,7 +56,6 @@ denoiser:
     steps: 50
 
 decoder:
-    sequence_len: 512  # The same as the encoder's sequence_len
     patch_size: 16    # The same as the encoder's patch_size
     dim: 320          # The same dimensionality used in the encoder
     depth: 6          # The same number of layers as in the encoder
@@ -101,5 +97,13 @@ lr_decay_rate: 0.1
 max_train_length: 3000
 load_pretrain_epochs: 100
 num_components: 5
-diffusion_mode: "traditional"
+diffusion_mode: traditional
+hydra:
+  # never change into a new directory; stay in your cwd
+  job:
+    chdir: false
+
+  # put all of Hydra’s outputs under temp/<log_dir>/<project>/<run_name>
+  run:
+    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
 joint_finetune_mode: false

@@ -140,7 +140,7 @@ class god_dynamight(pl.LightningModule):
         else:
             self.lags_seq = [0]
         self.input_dim = backbone_parameters["input_dim"]
-
+        print('self.input_dim', self.input_dim)
         self.context_length = context_length
         self.prediction_length = prediction_length
         self.losses_running_mean = torch.ones(timesteps, requires_grad=False)
@@ -334,6 +334,78 @@ class god_dynamight(pl.LightningModule):
         sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
         
         return sqrt_alphas_cumprod_t * z_start + sqrt_one_minus_alphas_cumprod_t * noise
+
+
+    def p_losses_traditional_v2(
+        self,
+        z_start: torch.Tensor,      # [B, T, C], clean latent (context ∥ future)
+        t: torch.Tensor,            # [B], always 1 for one‑step
+        z_true: torch.Tensor,       # [B, T, C], “ground‑truth” latent from full sequence
+        features: torch.Tensor,     # [B, T, F]
+        loss_type: str = "l2",
+        reduction: str = "mean"
+    ):
+        """
+        Single‑step guided diffusion loss that only noises & denoises the *future* region.
+
+        Returns
+        -------
+        total_loss: torch.Tensor
+        combined DSM + reconstruction loss
+        z_denoised: torch.Tensor
+        the one‑step denoised latent
+        z_noisy: torch.Tensor
+        the corrupted latent
+        """
+        import torch.nn.functional as F
+
+        device = z_start.device
+        B, T, C = z_start.shape
+        L = self.context_length
+
+        # 1) Create mask: 1 on forecast frames, 0 on context
+        mask = torch.zeros_like(z_start, device=device)
+        mask[:, L:, :] = 1.0
+
+        # 2) Sample fresh noise
+        ε = torch.randn_like(z_start)
+
+        # 3) One‑step forward q(z1 | z0)
+        #    assume alphas & betas are length‑T schedules, but we only use t=1
+        z_noisy = self.q_sample(z_start=z_start, t=t, noise=ε)
+
+        # 4) Denoiser predicts noise
+        ε_pred = self.denoiser(z_noisy, t, features)
+
+        # helper: gather scalar schedules into shape [B,1,1]
+        def _gather(vals):
+            out = vals.gather(0, t.cpu())  # [B]
+            return out.view(B,1,1).to(device)
+
+        α_t   = _gather(self.alphas)               # α₁
+        αc_t  = _gather(self.alphas_cumprod)       # α₁ (same for one step)
+        β_t   = _gather(self.betas)                # β₁
+        σ_t   = torch.sqrt(1 - αc_t)               # √(1-α₁)
+
+        # 5) Posterior mean µₚₒₛₜ = (z_noisy - σ_t * ε_pred) / √α_t
+        z_denoised = (z_noisy - σ_t * ε_pred) / torch.sqrt(α_t)
+
+        # 6) DSM loss on predicted noise, only on forecast region
+        if loss_type == "l1":
+            dsm = F.l1_loss(ε_pred*mask, ε*mask, reduction=reduction)
+        elif loss_type == "l2":
+            dsm = F.mse_loss(ε_pred*mask, ε*mask, reduction=reduction)
+        else:
+            dsm = F.smooth_l1_loss(ε_pred*mask, ε*mask, reduction=reduction)
+
+        # 7) Reconstruction loss: encourage z_denoised to match z_true on forecast
+        rec = F.mse_loss(z_denoised*mask, z_true*mask, reduction=reduction)
+
+        λ = getattr(self, "guidance_scale", 1.0)
+        total_loss = dsm + λ * rec
+
+        return total_loss, z_denoised, z_noisy
+
 
     def p_losses_traditional(self, z_start, t, z_true, features, noise=None, loss_type="l2", reduction="mean"):
         """
@@ -676,7 +748,7 @@ class god_dynamight(pl.LightningModule):
             # Clamp mask_end so that it does not exceed the sequence length
             # Create the mask: 1 for positions that should be updated (forecast region), 0 elsewhere.
             # Here we assume that the context tokens (typically at the beginning) remain fixed.
-            mask = torch.zeros_like(zt)
+            mask = torch.randn_like(zt)
             mask[:, :mask_end, :] = 1.0
             # Multiply the latent with the mask before sending it to the denoiser.
             # This way, the denoiser focuses its prediction on the forecast part.
@@ -817,8 +889,8 @@ class god_dynamight(pl.LightningModule):
 
     def diffusion_training_step(self, data, idx):
         # (Optionally) freeze the encoder and decoder:
-        # if self.current_epoch<20:
-        #     self.freeze_encoder_decoder()
+        if self.current_epoch<20:
+            self.freeze_encoder_decoder()
         # else:
         #     self.unfreeze_encoder_decoder()
         # Extract features from the batch.
@@ -832,7 +904,7 @@ class god_dynamight(pl.LightningModule):
         #print('features', features.shape)
         x_masked = x.clone()
         last_val = x_masked[:, self.context_length-1:self.context_length, :]
-        x_masked[:, -self.prediction_length:, :] = torch.randn_like(x_masked[:, -self.prediction_length:, :]) + last_val
+        x_masked[:, -self.prediction_length:, :] = torch.randn_like(x_masked[:, -self.prediction_length:, :]) #+ last_val
         if self.mode== 'Gaussian':
             z_start, mu, log_var = self.encoder(x_masked, t=t, features=features)
         else:
@@ -845,15 +917,15 @@ class god_dynamight(pl.LightningModule):
             elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, x=x)
         elif self.diffusion_mode == "traditional":
             z_true, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
-            elbo_loss, zt, noise = self.p_losses_traditional(z_start, t,z_true,  features, loss_type="l2")
+            elbo_loss, zt, noise = self.p_losses_traditional_v2(z_start, t,z_true,  features, loss_type="l2")
         else:
             raise NotImplementedError()
         self.log("diffusion_loss", elbo_loss)
         # # Optionally, every few epochs, produce a meta-visualization.
-        if self.current_epoch % 10 == 0 and idx == 1:
+        #if self.current_epoch % 10 == 0 and idx == 1:
         #     # Call the refactored visualization function.
-            Figure_3_plot_diffusion(self, x, z_start, features, device, vis_dir=self.save_dir,final_step=self.timesteps-1, step_interval=5)            
-            animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
+            #Figure_3_plot_diffusion(self, x, z_start, features, device, vis_dir=self.save_dir,final_step=self.timesteps-1, step_interval=5)            
+            #animate_diffusion_evolution(self, x, data, t, features=features, save_dir = self.save_dir)
             #ani_chosen = self.animate_noise_interpolation(x, t, features=features, sample_idx=0, num_steps=6, baseline_mode="chosen")
         return {"loss": elbo_loss, "elbo_loss": elbo_loss}
     
@@ -869,6 +941,7 @@ class god_dynamight(pl.LightningModule):
         # for key, value in batch.items():
         #     print(f"Key: {key}, Shape: {value.shape}")
         x, _, features = self._extract_features(batch)
+        print('x', x.shape)
         x_unmasked = x.clone()
         safe_check(x, "input_x")
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
@@ -955,7 +1028,7 @@ class god_dynamight(pl.LightningModule):
         else:
             z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)      
         if self.diffusion_mode == "traditional":
-            elbo_loss, zt, noise = self.p_losses_traditional(z_start, t, features, loss_type="l2")
+            elbo_loss, zt, noise = self.p_losses_traditional_v2(z_start, t, features, loss_type="l2")
         else:
             elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, loss_type="l2")
 
@@ -991,7 +1064,7 @@ class god_dynamight(pl.LightningModule):
         x = torch.cat([scaled_context, scaled_future], dim=1)
         # print('scaled_context', scaled_context.shape)
         # print('scaled_future', scaled_future.shape)
-        # print('x', x.shape)
+        print('x', x.shape)
         if data["feat_static_cat"] is not None:
             features.append(self.embedder(data["feat_static_cat"]))
         if data["feat_static_real"] is not None:
@@ -999,7 +1072,10 @@ class god_dynamight(pl.LightningModule):
         # print('len(features)', len(features))
         static_feat = torch.cat(features, dim=1,)
         #print('static_feat', static_feat.shape)
-        expanded_static_feat = static_feat.unsqueeze(1).expand(-1, x.shape[1], -1)
+        if static_feat.dim()<=2:
+            expanded_static_feat = static_feat.unsqueeze(1).expand(-1, x.shape[1], -1)
+        else:
+            expanded_static_feat = static_feat.expand(-1, x.shape[1], -1)
         #print('expanded_static_feat', expanded_static_feat.shape)
         features = [expanded_static_feat]
         time_features = []
@@ -1024,10 +1100,10 @@ class god_dynamight(pl.LightningModule):
         #print('self.use_features', self.use_features)
         if not self.use_features:
             features = None
-        # print('x', x.shape)
-        # print('scale', scale.shape)
-        # if features is not None:
-        #     print('features', features.shape)
+        #print('x', x.shape)
+        #print('scale', scale.shape)
+        if features is not None:
+            print('features', features.shape)
         return x, scale[:, :, None], features
 
     @torch.no_grad()

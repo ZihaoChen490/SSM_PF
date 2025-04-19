@@ -2,30 +2,29 @@ model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
 use_features: False
-use_lags: False
-dataset: m4_hourly
+use_lags: True
+dataset: uber_tlc_hourly
 freq: H
 context_length: 336 # 360 for `D`
-prediction_length: 48 # 30 for `D`
+prediction_length: 24 # 30 for `D`
 lr: 1.e-3
 init_skip: False
 gradient_clip_val: 0.5
 max_epochs: 1000
+eval_every: 50
 num_batches_per_epoch: 128
-batch_size: 64
-do_pretrain: true
-pretrain_epochs: 100
-num_samples: 50
+batch_size: 32
+num_samples: 16
 sampler: ddpm
 sampler_params:
   guidance: quantile
   scale: 2
 use_validation_set: True
-eval_every: 40
 device: cuda:0
 setup: forecasting
-missing_data_configs: null
-
+pretrain_epochs: 100
+missing_data_configs: None
+do_pretrain: true
 encoder:
     input_size: 11                  # Number of input features per time step
     context_length: 360            # Length of the past context
@@ -77,13 +76,12 @@ num_workers: 4
 noise_ratio: 0.1
 
 
-epochs: 4000
 num_sanity_val_steps: 0
 log_dir: "diffbyol"
 
 wandb:
   enable: true
-  name: "chen_experiment_3"
+  name: "chen_experiment_1"
   project: "diffbyol"
   entity: "956646192"
 
@@ -92,6 +90,15 @@ lr_decay_epochs: 30
 lr_decay_rate: 0.1
 
 max_train_length: 3000
-load_pretrain_epochs: 100
 num_components: 5
+load_pretrain_epochs: 200
 diffusion_mode: traditional
+hydra:
+  # never change into a new directory; stay in your cwd
+  job:
+    chdir: false
+
+  # put all of Hydra’s outputs under temp/<log_dir>/<project>/<run_name>
+  run:
+    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+joint_finetune_mode: false

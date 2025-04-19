@@ -6,7 +6,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from gluonts.time_feature import get_seasonality
 
-from src.predictor import PyTorchPredictorWGrads
+from src.evaluation.predictor import PyTorchPredictorWGrads
 from src.sampler._base import (
     langevin_dynamics,
     hmc,

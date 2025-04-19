@@ -1,21 +1,12 @@
 # Basic Model Configuration
-hydra:
-  # 1) never change into a new directory
-  job:
-    chdir: false
-
-  # 2) force the "run dir" to be the current directory (.)
-  run:
-    dir: .
-joint_finetune_mode: false
 model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
 use_features: False
-use_lags: False
+use_lags: True
 
 # Dataset Configuration
-dataset: ETTh1
+dataset: ETTm1
 freq: H
 context_length: 336
 prediction_length: 24
@@ -61,40 +52,6 @@ max_train_length: 3000
 # 'autoregressive': Autoregressive diffusion mode
 diffusion_mode: traditional
 
-# Model Architecture Configuration
-encoder:
-    context_length: 360
-    prediction_length: 30
-    latent_dim: 64
-    depth: 6
-    heads: 4
-    mlp_dim: 320
-    dropout: 0.0
-    emb_dropout: 0.0
-    freq: H
-
-denoiser:
-    context_length: 360
-    depth: 6
-    heads: 4
-    mlp_dim: 320
-    dim_head: 64
-    dropout: 0.2
-    emb_dropout: 0.2
-    steps: 50
-
-decoder:
-    sequence_len: 512
-    patch_size: 16
-    dim: 320
-    depth: 6
-    heads: 4
-    mlp_dim: 320
-    latent_dim: 320
-    dim_head: 64
-    dropout: 0.0
-    emb_dropout: 0.0
-
 # Other Configuration
 num_components: 5
 missing_data_configs: None
@@ -112,3 +69,12 @@ wandb:
   project: "diffbyol"
   entity: "956646192"
 init_skip: False
+hydra:
+  # never change into a new directory; stay in your cwd
+  job:
+    chdir: false
+
+  # put all of Hydra’s outputs under temp/<log_dir>/<project>/<run_name>
+  run:
+    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+joint_finetune_mode: false

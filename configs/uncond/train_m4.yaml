@@ -1,42 +1,35 @@
-hydra:
-  # 1) never change into a new directory
-  job:
-    chdir: false
-
-  # 2) force the "run dir" to be the current directory (.)
-  run:
-    dir: .
-joint_finetune_mode: false
 model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
 use_features: False
 use_lags: False
-dataset: ETTh1
+dataset: m4_hourly
 freq: H
 context_length: 336 # 360 for `D`
-prediction_length: 24 # 30 for `D`
+prediction_length: 48 # 30 for `D`
 lr: 1.e-3
 init_skip: False
 gradient_clip_val: 0.5
 max_epochs: 1000
 num_batches_per_epoch: 128
-batch_size: 16
-# Used only in callback,
-# the final evaluation uses 100 samples
-num_samples: 50
+batch_size: 64
+do_pretrain: true
 pretrain_epochs: 100
+num_samples: 50
 sampler: ddpm
 sampler_params:
   guidance: quantile
   scale: 2
 use_validation_set: True
-eval_every: 50
+eval_every: 40
 device: cuda:0
 setup: forecasting
-do_pretrain: true
-missing_data_configs: None
+missing_data_configs: null
+
 encoder:
+    input_size: 11                  # Number of input features per time step
+    context_length: 360            # Length of the past context
+    prediction_length: 30          # Length of the prediction horizon
     latent_dim: 64                 # Latent embedding dimension
     depth: 6                       # Depth of the Transformer (number of layers)
     heads: 4                       # Number of attention heads
@@ -47,6 +40,8 @@ encoder:
 
 
 denoiser:
+    context_length: 360
+    input_size: 11 # Number of input features per time step
     depth: 6
     heads: 4
     mlp_dim: 320
@@ -56,6 +51,7 @@ denoiser:
     steps: 50
 
 decoder:
+    sequence_len: 512  # The same as the encoder's sequence_len
     patch_size: 16    # The same as the encoder's patch_size
     dim: 320          # The same dimensionality used in the encoder
     depth: 6          # The same number of layers as in the encoder
@@ -81,6 +77,7 @@ num_workers: 4
 noise_ratio: 0.1
 
 
+epochs: 4000
 num_sanity_val_steps: 0
 log_dir: "diffbyol"
 
@@ -98,3 +95,12 @@ max_train_length: 3000
 load_pretrain_epochs: 100
 num_components: 5
 diffusion_mode: traditional
+hydra:
+  # never change into a new directory; stay in your cwd
+  job:
+    chdir: false
+
+  # put all of Hydra’s outputs under temp/<log_dir>/<project>/<run_name>
+  run:
+    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+joint_finetune_mode: false

@@ -1,3 +1,4 @@
+
 model: unconditional
 diffusion_config: diffusion_small_config
 normalization: mean
@@ -43,3 +44,12 @@ load_pretrain_epochs: 200
 num_components: 5
 consistency_mode: false
 diffusion_mode: traditional
+hydra:
+  # never change into a new directory; stay in your cwd
+  job:
+    chdir: false
+
+  # put all of Hydra’s outputs under temp/<log_dir>/<project>/<run_name>
+  run:
+    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+joint_finetune_mode: false

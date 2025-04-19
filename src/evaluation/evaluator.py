@@ -17,13 +17,13 @@ from typing import (
     Mapping,
     cast,
 )
-from src.forecast import Forecast
 
 import numpy as np
 import pandas as pd
 
 from gluonts.gluonts_tqdm import tqdm
 from gluonts.model.forecast import Quantile
+from src.evaluation.forecast import Forecast
 
 
 from gluonts.evaluation.metrics import (

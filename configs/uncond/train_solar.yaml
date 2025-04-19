@@ -45,3 +45,12 @@ num_components: 5
 # 'traditional': 传统的完整序列扩散（默认）
 # 'autoregressive': 自回归扩散模式
 diffusion_mode: traditional
+hydra:
+  # never change into a new directory; stay in your cwd
+  job:
+    chdir: false
+
+  # put all of Hydra’s outputs under temp/<log_dir>/<project>/<run_name>
+  run:
+    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+joint_finetune_mode: false

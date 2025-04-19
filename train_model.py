@@ -14,7 +14,6 @@ from gluonts.torch.batchify import batchify
 
 import wandb
 import random
-from src.test_encoder import evaluate_autoencoder, evaluate_guidance
 from src.utils.data_utils import  prepare_dataset_and_transforms
 from src.utils import create_splitter
 from src.callback import EvaluateCallback, EvalDiffusionCallback, EvalAutoregressiveDiffusionCallback, EvalPretrainCallback
@@ -37,7 +36,8 @@ def run_training(cfg: DictConfig):
     training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(cfg)
     print('Hey, we load the datasets')
 
-    save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
+    save_dir = Path.cwd() / 'temp' / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
+
     save_dir.mkdir(parents=True, exist_ok=True)
     model.save_dir = save_dir
     device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")

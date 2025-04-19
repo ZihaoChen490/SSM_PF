@@ -20,12 +20,7 @@ import copy
 from tqdm import tqdm
 from src.utils.plot_utils import plot_batch_and_reconstruction
 
-@hydra.main(version_base="1.3", config_path="./configs", config_name=None)
-def main(cfg: DictConfig):
-    if cfg.do_pretrain:
-        mse, mae = test_pretrain(cfg)
-    else:
-        mse, mae = test_diffusion(cfg)
+
 
 def visual(true, preds=None, name='./pic/test.pdf'):
     """
@@ -126,6 +121,7 @@ def visualize_extract_features(model, data_sample, sample_idx=0, save_dir=None):
         print("No auxiliary features used (use_features is False).")
 
 
+
 def create_dummy_data(B=1, T=288, C=1, context_length=96, prediction_length=192):
     """
     Create a dummy data sample with fields expected by _extract_features.
@@ -175,7 +171,7 @@ def prepare_test_dataloader(config, is_train=False):
     device = torch.device(config["device"] if torch.cuda.is_available() else "cpu")
     model.to(device)
 
-    save_dir = Path.cwd() / config.log_dir / config.wandb.project / config.wandb.name
+    save_dir = Path.cwd() / 'temp' / config.log_dir / config.wandb.project / config.wandb.name
     save_dir.mkdir(parents=True, exist_ok=True)
     test_dataset = dataset.test
 
@@ -239,7 +235,24 @@ def test_diffusion(config, test=True):
     test_mse, test_mae = test_diffusion_model(config, model, test_loader, device, save_dir, test)
     return test_mse, test_mae
 
+def prepare_gluonts(cfg):
+    """
+    Build your GluonTS‐based model, data‐loaders, device and save_dir
+    from the Hydra cfg, using your existing load_model / load_datasets.
+    """
+    # 1) Instantiate the model and find the torch device
+    model, device = load_model(cfg)
 
+    # 2) Build the train and test DataLoaders
+    #    load_datasets returns (train_loader, test_loader, transformed_data, transformation, training_data, dataset)
+    train_loader, test_loader, *_ = load_datasets(cfg)
+
+    # 3) Make sure the model has a save_dir set, and actually create it
+    save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
+    save_dir.mkdir(parents=True, exist_ok=True)
+    model.save_dir = save_dir  # in case downstream code expects this
+
+    return train_loader, test_loader, model, device, save_dir
 
 
 def test_pretrain_model(config, model, test_loader, device, save_dir, test=True):
@@ -269,17 +282,17 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
             batch_y, scale_params, features = model._extract_features(batch)
             batch_y_np = batch_y.detach().cpu().numpy()  # shape [B, context+future, C]
             #print(features["past_observed_values"].shape)
-            print('scale_prarams',scale_params,scale_params.shape)
+            #print('scale_prarams',scale_params,scale_params.shape)
             #print('batch_y.shape',batch_y.shape)
             batch_y = batch_y.to(device)
             scale_params=scale_params.detach().cpu().numpy()
-            true = batch_y[:, -model.prediction_length:, :].detach().cpu().numpy()*scale_params
+            true = batch_y[:, -model.prediction_length:, :].detach().cpu().numpy()
             batch_y[:, -model.prediction_length:, :] = torch.randn(batch_y[:, -model.prediction_length:, :].shape).to(device)
             t = torch.randint(0, model.timesteps, (batch_y.shape[0],), device=device).long()
             z_start, pi, mu, log_var, comp_idx = model.encoder(batch_y, t=t, features=features)            
             x_recon = model.decoder(z_start, features)
             outputs = x_recon[:, -model.prediction_length:, :]
-            outputs = outputs.detach().cpu().numpy()*scale_params
+            outputs = outputs.detach().cpu().numpy()
             preds.append(outputs)
             trues.append(true)
 
@@ -293,8 +306,8 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
                 x_recon = x_recon.detach().cpu().numpy()
                 gt = np.concatenate((inp[sample_idx, :, -1], true[sample_idx, :, -1]), axis=0)
                 pd_series = np.concatenate((inp[sample_idx, :, -1], outputs[sample_idx, :, -1]), axis=0)
-                print('gt.shape',gt.shape)
-                print('pd_series.shape',pd_series.shape)
+                #print('gt.shape',gt.shape)
+                #print('pd_series.shape',pd_series.shape)
                 plot_batch_and_reconstruction(batch_y, x_recon, i,sample_idx=sample_idx, channel=0, save_dir=folder_path)
                 #pd_series = x_recon[0, :, -1]
                 visual(gt, pd_series, os.path.join(folder_path, f"{i}.pdf"))
@@ -610,6 +623,59 @@ def plot_performance(true_values, predicted_values, save_dir):
 
 
 
+import importlib
+import pandas as pd
+from src.evaluation.exp_long_term_forecasting import Exp_Long_Term_Forecast
+from torch.utils.data import DataLoader
+
+def prepare_autots(cfg):
+    """
+    Turn the old argparse loader into exactly the same tuple
+    (train_loader, test_loader, model, device, save_dir)
+    that your GluonTS branch returns.
+    """
+    # 1) spin up the old Exp class
+    Exp = Exp_Long_Term_Forecast  # or dispatch on auto_cfg.task_name
+    exp = Exp(cfg)           # this will read auto_cfg.root_path, data_path, etc.
+
+    # 2) it will create its own internal train/test loaders
+    setting = cfg.model_id
+    # training
+    if cfg.is_training:
+        exp.train(setting)
+    # testing
+    exp.test(setting)
+
+    # 3) now we need to grab the loaders back out of `exp`.  
+    #    You'll have to inspect Exp_Long_Term_Forecast to see where it kept them.
+    #    Let's assume it stored them as exp.train_loader and exp.test_loader:
+    train_loader = exp.train_loader
+    test_loader  = exp.test_loader
+
+    # 4) grab the model & device & a save_dir just like you're doing in the GluonTS branch
+    model   = exp.model
+    device  = exp.device
+    save_dir = Path(exp.save_dir)  # wherever that exp put its outputs
+
+    return train_loader, test_loader, model, device, save_dir
+
+
+@hydra.main(version_base="1.3", config_path="./configs", config_name=None)
+def main(cfg: DictConfig):
+    # first pick your loader
+    if cfg.loader == "gluonts":
+        train_loader, test_loader, model, device, save_dir = prepare_gluonts(cfg)
+    elif cfg.loader == "auto_ts_lib":
+        train_loader, test_loader, model, device, save_dir = prepare_autots(cfg)
+    else:
+        raise ValueError(f"Unknown loader: {cfg.loader}")
+
+    # if cfg.do_pretrain:
+    #     mse, mae = test_pretrain_model(cfg, model, test_loader, device, save_dir)
+    # else:
+    #     mse, mae = test_diffusion_model(cfg, model, test_loader, device, save_dir)
+
+    return
 
 if __name__ == '__main__':
     fix_seed = 2023
