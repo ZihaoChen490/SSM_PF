@@ -988,10 +988,7 @@ class god_dynamight(pl.LightningModule):
         # for key, value in batch.items():
         #     print(f"Key: {key}, Shape: {value.shape}")
         x, _, features = self._extract_features(batch)
-<<<<<<< HEAD
         x = x.squeeze(2)
-=======
->>>>>>> e780dd867dbcfa1229b2c110c16f9645ee55a00f
         #print('x', x.shape)
         x_unmasked = x.clone()
         safe_check(x, "input_x")
