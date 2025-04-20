@@ -189,6 +189,7 @@ class god_dynamight(pl.LightningModule):
         self.wandb_logger= None
         self.visualization_frames = {}  # Initialize the dictionary for accumulating frames
         self.mode= ''
+        self.freeze_epochs = 40
 
     def mask_by_t(self,z,t):
         device = next(self.denoiser.parameters()).device
@@ -336,7 +337,15 @@ class god_dynamight(pl.LightningModule):
         
         return sqrt_alphas_cumprod_t * z_start + sqrt_one_minus_alphas_cumprod_t * noise
 
-
+    def on_train_batch_start(self,data,idx):
+        # if we’re still in the “freeze” period, lock them
+        if self.current_epoch < self.freeze_epochs:
+            self.freeze_encoder_decoder()
+        # as soon as we hit freeze_epochs, unlock them once
+        elif self.current_epoch == self.freeze_epochs:
+            self.unfreeze_encoder_decoder()
+            
+            
     def p_losses_traditional_v2(
         self,
         z_start: torch.Tensor,      # [B, T, C], clean latent (context ∥ future)
@@ -400,7 +409,7 @@ class god_dynamight(pl.LightningModule):
             dsm = F.smooth_l1_loss(ε_pred*mask, ε*mask, reduction=reduction)
 
         # 7) Reconstruction loss: encourage z_denoised to match z_true on forecast
-        rec = F.mse_loss(z_denoised*mask, z_true*mask, reduction=reduction)
+        rec = F.mse_loss(z_denoised, z_true, reduction=reduction)
 
         λ = getattr(self, "guidance_scale", 1.0)
         total_loss = dsm + λ * rec
@@ -936,8 +945,7 @@ class god_dynamight(pl.LightningModule):
 
     def diffusion_training_step(self, data, idx):
         # (Optionally) freeze the encoder and decoder:
-        if self.current_epoch<20:
-            self.freeze_encoder_decoder()
+        self.on_train_batch_start(data, idx)
         # else:
         #     self.unfreeze_encoder_decoder()
         # Extract features from the batch.
@@ -1030,7 +1038,7 @@ class god_dynamight(pl.LightningModule):
         total_loss = recon_loss + self.adv_weight * adv_loss + 0.8 * kl_loss
 
         if self.current_epoch % 10  == 1 and batch_idx==0:
-            #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
+            compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long)
             meta_pretrain(self, x_unmasked, x_recon,recon_loss , batch, batch_idx, t, features=features)
             Figure_2_plot_pretrain(self, x_unmasked, x_recon, batch, batch_idx, t, features=features)

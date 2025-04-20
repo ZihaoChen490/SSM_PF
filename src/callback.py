@@ -391,7 +391,7 @@ class EvalPretrainCallback(Callback):
                     #batch["future_time_feat"] = None
                     batch_y, _, features = pl_module._extract_features(batch)
                     true = batch_y[:, -pl_module.prediction_length:, :].detach().cpu().numpy()
-                    batch_y[:, -self.prediction_length:, 0:] = 0
+                    batch_y[:, -self.prediction_length:, 0:] =  torch.randn_like(x[:, -self.prediction_length:, :])
                     #print(features["past_observed_values"].shape)
                     t = torch.zeros(batch_y.shape[0], device=device, dtype=torch.long)  # t=0
                     z_start, pi, mu, log_var, comp_idx  = pl_module.encoder(batch_y,t, features) 
