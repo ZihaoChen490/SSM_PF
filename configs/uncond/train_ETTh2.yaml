@@ -8,7 +8,7 @@ use_lags: False
 
 # Dataset Configuration
 dataset: ETTh1
-freq: H
+freq: h
 context_length: 336
 prediction_length: 24
 

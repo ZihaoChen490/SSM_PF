@@ -74,7 +74,7 @@ def prepare_dataset_and_transforms(cfg):
     dataset = get_gts_dataset(dataset_name, prediction_length=prediction_length)
     print('dataset.metadata.freq:',dataset.metadata.freq)
     print('freq',freq)
-    assert dataset.metadata.freq == freq
+    assert dataset.metadata.freq.lower() == freq.lower()
     assert dataset.metadata.prediction_length == prediction_length
     # 3. 构建完整序列字典（假设完整序列存储在 "target" 字段中）
     full_series_dict = {}

@@ -116,9 +116,9 @@ pred_len: 192
 e_layers: 2
 d_layers: 1
 factor: 3
-enc_in: 7
-dec_in: 7
-c_out: 7
+enc_in: 321
+dec_in: 321
+c_out: 321
 des: Exp
 itr: 1
 use_gpu: true
@@ -126,7 +126,7 @@ gpu: 0
 gpu_type: cuda
 use_multi_gpu: false
 embed: timeF
-target: S
+target: OT
 seasonal_patterns: hourly
 augmentation_ratio: 0
 patience: 3000
@@ -134,6 +134,5 @@ use_amp: false
 lradj: type1
 inverse: false
 use_dtw: false
-loader: gluonts
-input_dim: 321
-output_dim: 321
+loader: auto_ts_lib
+

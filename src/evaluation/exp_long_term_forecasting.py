@@ -36,8 +36,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             # 2) copy its backbone_parameters sub‐dict so we don’t clobber the global
             bp = diff_kwargs["backbone_parameters"].copy()
             # 3) override input_dim/output_dim to 7
-            bp["input_dim"] = config["input_dim"]
-            bp["output_dim"] = config["output_dim"]
+            bp["input_dim"] = config["enc_in"]
+            bp["output_dim"] = config["c_out"]
             diff_kwargs["backbone_parameters"] = bp
             model = god_dynamight(
             **diff_kwargs,
