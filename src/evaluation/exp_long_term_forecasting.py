@@ -36,8 +36,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             # 2) copy its backbone_parameters sub‐dict so we don’t clobber the global
             bp = diff_kwargs["backbone_parameters"].copy()
             # 3) override input_dim/output_dim to 7
-            bp["input_dim"] = 7
-            bp["output_dim"] = 7
+            bp["input_dim"] = config["input_dim"]
+            bp["output_dim"] = config["output_dim"]
             diff_kwargs["backbone_parameters"] = bp
             model = god_dynamight(
             **diff_kwargs,
@@ -86,6 +86,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
     def vali(self, vali_data, vali_loader, criterion):
         total_loss = []
+        self.deivce = self.model.device
         self.model.eval()
         with torch.no_grad():
             for i, (batch_x, batch_y, batch_x_mark, batch_y_mark) in enumerate(vali_loader):
@@ -101,15 +102,15 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # encoder - decoder
                 if self.args.use_amp:
                     with torch.cuda.amp.autocast():
-                        outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                        outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark).to(self.device)
                 else:
-                    batch = torch.cat([batch_x, dec_inp], dim=1)
+                    batch = torch.cat([batch_x, dec_inp], dim=1).to(self.device)
                     #print('batch.shape', batch.shape)
-                    t = torch.randint(0, self.model.timesteps, (batch.size(0),), device=batch.device)
+                    t = torch.randint(0, self.model.timesteps, (batch.size(0),), device=self.device)
                     z_start, pi, mu, log_var, comp_idx = self.model.encoder(batch, t=t, features=None)
                     outputs = self.model.decoder(z_start)
                 f_dim = -1 if self.args.features == 'MS' else 0
-                outputs = outputs[:, -self.args.pred_len:, f_dim:]
+                outputs = outputs[:, -self.args.pred_len:, f_dim:].to(self.device)
                 batch_y = batch_y[:, -self.args.pred_len:, f_dim:].to(self.device)
 
                 pred = outputs.detach().cpu()
@@ -164,12 +165,12 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             mode="min",
             save_top_k=1
         )
-        # early_stop_cb = PLEarlyStopping(
-        #     monitor="val_loss",
-        #     patience=self.args.patience,
-        #     mode="min",
-        #     verbose=True,
-        # )
+        early_stop_cb = PLEarlyStopping(
+            monitor="pretrain_loss",
+            patience=self.args.patience,
+            mode="min",
+            verbose=True,
+        )
         # 3) instantiate Trainer
         
 
@@ -187,7 +188,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             logger=wandb_logger,  # <--- important
             default_root_dir=str(self.save_dir),
             max_epochs=self.args.get("pretrain_epochs", 25),
-            callbacks=[checkpoint_cb, RichProgressBar()],
+            callbacks=[checkpoint_cb, RichProgressBar(),early_stop_cb],
             num_sanity_val_steps=self.args.num_sanity_val_steps,
             fast_dev_run=self.args.fast_dev_run,        
             accelerator="gpu" if torch.cuda.is_available() else None,
@@ -200,13 +201,23 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         )
 
         # 4) fit & test
-        pretrain_trainer.fit(self.model, train_dataloaders=train_loader, val_dataloaders=vali_loader)
-        pretrain_trainer.test(self.model, dataloaders=test_loader)
+        # Check if a pretrained model exists for the specified number of epochs
+        model_filename = f"pretrain_epoch=epoch={self.args.get('pretrain_epochs', 25)-1:02d}.ckpt"
+        model_path = os.path.join(self.save_dir, model_filename)
 
-        # 5) load best and return
-        best_ckpt = checkpoint_cb.best_model_path
-        print(f"Loading best checkpoint from {best_ckpt}")
-        self.model = self.model.load_from_checkpoint(best_ckpt)
+        if os.path.exists(model_path):
+            print(f"Model {model_filename} found, loading it for testing...")
+            # Load the pretrained model
+            self.model = self.model.load_from_checkpoint(model_path)
+            
+            # 4) Execute testing
+            pretrain_trainer.test(self.model, dataloaders=test_loader)
+        else:
+            print(f"Model {model_filename} not found, training from scratch...")
+            # 4) Train the model
+            pretrain_trainer.fit(self.model, train_dataloaders=train_loader, val_dataloaders=vali_loader)
+            # After training, execute testing
+            pretrain_trainer.test(self.model, dataloaders=test_loader)
         return self.model, train_loader, test_loader, self.device, self.save_dir
 
     # def train(self, setting):
@@ -340,45 +351,59 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
     def test(self, setting, test=0):
         test_data, self.test_loader = self._get_data(flag='test')
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         if test:
             print('loading model')
             setting = f"pretrain_epoch={int(self.args.load_pretrain_epochs)-1}.ckpt"
             pretrain_ckpt_path = Path(self.save_dir) / setting
-            self.model.load_state_dict(torch.load(pretrain_ckpt_path))
+            ckpt = torch.load(pretrain_ckpt_path, map_location=device)
+            self.model.load_state_dict(ckpt)
 
         preds = []
         trues = []
         folder_path =  Path(self.save_dir) / "test_results"  / setting
         if not os.path.exists(folder_path):
             os.makedirs(folder_path)
-
+        self.model=self.model.to(device)
         self.model.eval()
         with torch.no_grad():
             for i, (batch_x, batch_y, batch_x_mark, batch_y_mark) in enumerate(self.test_loader):
-                batch_x = batch_x.float().to(self.device)
-                batch_y = batch_y.float().to(self.device)
+                batch_x = batch_x.float().to(device)
+                batch_y = batch_y.float().to(device)
 
-                batch_x_mark = batch_x_mark.float().to(self.device)
-                batch_y_mark = batch_y_mark.float().to(self.device)
+                batch_x_mark = batch_x_mark.float().to(device)
+                batch_y_mark = batch_y_mark.float().to(device)
 
                 # decoder input
-                dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
-                dec_inp = torch.cat([batch_y[:, :self.args.label_len, :], dec_inp], dim=1).float().to(self.device)
+                dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float().to(device)
+                dec_inp = torch.cat([batch_y[:, :self.args.label_len, :], dec_inp], dim=1).float().to(device)
                 # encoder - decoder
+                # debug print
+                print(f"\n--- Loop {i} device check ---")
+                print(f"batch_x       : {batch_x.device}")
+                print(f"batch_y       : {batch_y.device}")
+                print(f"batch_x_mark  : {batch_x_mark.device}")
+                print(f"batch_y_mark  : {batch_y_mark.device}")
+                print(f"dec_inp       : {dec_inp.device}")
+                batch = torch.cat([batch_x, dec_inp], dim=1).to(device)
+                print(f"batch         : {batch.device}")
+                # sample timesteps
+                t = torch.randint(0, self.model.timesteps, (batch_x.size(0),), device=device)
+                print(f"t             : {t.device}")
+
                 if self.args.use_amp:
                     with torch.cuda.amp.autocast():
                         outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
                 else:
                     #outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
                     
-                    batch = torch.cat([batch_x, dec_inp], dim=1)
+                    
                     print('batch.shape', batch.shape)
-                    t = torch.randint(0, self.model.timesteps, (batch.size(0),), device=batch.device)
                     z_start, pi, mu, log_var, comp_idx = self.model.encoder(batch, t=t, features=None)
                     outputs = self.model.decoder(z_start)
                 f_dim = -1 if self.args.features == 'MS' else 0
                 outputs = outputs[:, -self.args.pred_len:, :]
-                batch_y = batch_y[:, -self.args.pred_len:, :].to(self.device)
+                batch_y = batch_y[:, -self.args.pred_len:, :].to(device)
                 outputs = outputs.detach().cpu().numpy()
                 batch_y = batch_y.detach().cpu().numpy()
                 if test_data.scale and self.args.inverse:
@@ -441,8 +466,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         f.write('\n')
         f.close()
 
-        np.save(folder_path + 'metrics.npy', np.array([mae, mse, rmse, mape, mspe]))
-        np.save(folder_path + 'pred.npy', preds)
-        np.save(folder_path + 'true.npy', trues)
+        np.save(folder_path / 'metrics.npy', np.array([mae, mse, rmse, mape, mspe]))
+        np.save(folder_path / 'pred.npy',   preds)
+        np.save(folder_path / 'true.npy',   trues)
 
         return

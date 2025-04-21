@@ -130,3 +130,5 @@ lradj: type1
 inverse: false
 use_dtw: false
 loader: gluonts
+input_dim: 7
+output_dim: 7

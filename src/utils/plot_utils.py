@@ -1542,8 +1542,11 @@ def compare_encoder_modes(
     x, _, features = model._extract_features(batch)
     x = x.to(device)
     features = features.to(device) if features is not None else None
-    B, L, C = x.shape
-
+    if len(x.shape) == 3:
+        B, L, C = x.shape
+    else:
+        x.squeezed(2)
+        B, L, C = x.shape
     # common time index tensor
     t0 = torch.zeros(B, dtype=torch.long, device=device)
 
