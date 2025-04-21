@@ -208,8 +208,62 @@ class god_dynamight(pl.LightningModule):
             future_mask[i,:mask_end+L,:] = 1.0
             mask[i,:mask_end,:] = 1.0
         return mask, future_mask
+    def test_epoch_end(self, outputs):
+        avg_mse = torch.stack([x["test_mse"] for x in outputs]).mean()
+        avg_mae = torch.stack([x["test_mae"] for x in outputs]).mean()
+        self.log("test_mse", avg_mse)
+        self.log("test_mae", avg_mae)
     
+    def test_step(self, batch, batch_idx):
 
+        batch = self._cast_batch(batch)
+        # 1) pre‑train mode → reconstruct and report MSE, MAE on auto‑encoder
+        if self.pretrain_mode:
+            # extract inputs → run VAE encode/decode
+            x, _, features = self._extract_features(batch)
+            if x.dim() > 3:
+                x = x.squeeze(2)
+            t=torch.zeros(x.size(0), dtype=torch.long, device=x.device)
+            x_masked = x.clone()
+            x_masked[:, -self.prediction_length:, :] = torch.randn_like(x_masked[:, -self.prediction_length:, :])
+            z_start, pi, mu, log_var, comp_idx = self.encoder(x_masked, t=t, features=features)   
+            recon = self.decoder(z_start, features)
+            target = x  # full sequence
+            mse = F.mse_loss(recon, target)
+            mae = F.l1_loss(recon, target)
+            self.log("test_mse", mse, prog_bar=True, on_epoch=True)
+            self.log("test_mae", mae, prog_bar=True, on_epoch=True)
+            return {"test_mse": mse, "test_mae": mae}
+
+        # 2) pure‑diffusion mode → run your diffusion evaluator
+        elif not self.joint_finetune_mode:
+            # here you can pull out exactly what you do in your standalone `test_diffusion_model`
+            # for simplicity let’s do a single one‑step denoise + decode:
+            x, _, features = self._extract_features(batch)
+            # mask out future
+            x[:, -self.prediction_length:, :] = 0
+            t0 = torch.zeros(x.size(0), dtype=torch.long, device=x.device)
+            z0, pi, mu, log_var, comp_idx = self.encoder(x, t=t0, features=features)
+            # one‐step denoise
+            eps_pred = self.denoiser(z0, t0, features)
+            alpha = extract(self.sqrt_recip_alphas, t0, z0.shape)
+            beta  = extract(self.betas,            t0, z0.shape)
+            one_m  = extract(self.sqrt_one_minus_alphas_cumprod, t0, z0.shape)
+            z1 = alpha * (z0 - beta * eps_pred) / one_m
+            pred = self.decoder(z1, features)[:, -self.prediction_length:, :]
+            true = batch["future_target"].unsqueeze(-1).to(pred)
+            mse  = F.mse_loss(pred, true)
+            mae  = F.l1_loss(pred, true)
+            self.log("test_mse", mse, prog_bar=True, on_epoch=True)
+            self.log("test_mae", mae, prog_bar=True, on_epoch=True)
+            return {"test_mse": mse, "test_mae": mae}
+
+        # 3) joint‑finetune mode → combine all losses if you like
+        else:
+            # you might want to report your joint_recon, joint_adv, joint_kl, joint_diff
+            out = self.joint_training_step(batch, batch_idx)
+            self.log("test_joint_total", out["loss"], prog_bar=True, on_epoch=True)
+            return {"test_joint_total": out["loss"]}
 
     @torch.no_grad()
     def p_sample_autoregressive(self, z, t, t_index, features=None):
@@ -1038,7 +1092,7 @@ class god_dynamight(pl.LightningModule):
         total_loss = recon_loss + self.adv_weight * adv_loss + 0.8 * kl_loss
 
         if self.current_epoch % 10  == 1 and batch_idx==0:
-            compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
+            #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long)
             meta_pretrain(self, x_unmasked, x_recon,recon_loss , batch, batch_idx, t, features=features)
             Figure_2_plot_pretrain(self, x_unmasked, x_recon, batch, batch_idx, t, features=features)
@@ -1078,8 +1132,7 @@ class god_dynamight(pl.LightningModule):
             
     def validation_step(self, data, idx):
         data = self._cast_batch(data)
-        if isinstance(data, (tuple, list)):
-            data = self._unify_batch(data)
+
         device = next(self.denoiser.parameters()).device
         x, _, features = self._extract_features(data)
         if x.dim() > 3:

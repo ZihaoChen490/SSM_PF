@@ -106,10 +106,10 @@ joint_finetune_mode: false
 
 task_name: long_term_forecast
 is_training: 1
-model_id: ETTh2_96_192
-root_path: temp/dataset/ETT-small/
-data_path: ETTh2.csv
-features: M
+model_id: ELC_96_192
+root_path: temp/dataset/electricity/
+data_path: electricity.csv
+features: MS
 seq_len: 96
 label_len: 48
 pred_len: 192
@@ -135,4 +135,5 @@ lradj: type1
 inverse: false
 use_dtw: false
 loader: gluonts
-
+input_dim: 321
+output_dim: 321
