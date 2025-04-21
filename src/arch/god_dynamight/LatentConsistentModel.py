@@ -247,8 +247,12 @@ class god_dynamight(pl.LightningModule):
             )
         else:
             monitor = "diffusion_loss"
-            params = list(self.denoiser.parameters())
-
+            params = (
+                list(self.denoiser.parameters()) +
+                list(self.encoder.parameters()) +
+                list(self.decoder.parameters()) +
+                list(self.discriminator.parameters())
+            )
         optimizer = torch.optim.AdamW(
             params,
             lr=self.lr,
