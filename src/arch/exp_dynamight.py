@@ -118,10 +118,7 @@ class ExpDynamight(god_dynamight):
         batch_x, batch_y, batch_x_mark, batch_y_mark, features  = self._extract_features(batch)
         # force one‐step diffusion t=0
         x = torch.cat([batch_x, batch_y], dim=1)
-        
         t = torch.zeros(x.size(0), dtype=torch.long, device=self.device)
-        # optionally mask out future
-        #print('hey, this is pretrain step')
         x_unmasked = x.clone()
         mask_prob = self.mask_prob()
         if torch.rand(1).item() < mask_prob:
@@ -165,11 +162,12 @@ class ExpDynamight(god_dynamight):
 
     def _diffusion_step(self, batch, batch_idx):
         # standard one‐step DDPM or many‐step
-        for k, v in batch.items():
-            if torch.is_tensor(v):
-                batch[k] = v.to(self.device).float()
-        x, _, features = self._extract_features(batch)
-
+        batch_x, batch_y, batch_x_mark, batch_y_mark, features  = self._extract_features(batch)
+        # force one‐step diffusion t=0
+        x = torch.cat([batch_x, batch_y], dim=1)
+        t = torch.zeros(x.size(0), dtype=torch.long, device=self.device)
+        x_unmasked = x.clone()
+        mask_prob = self.mask_prob()
         # sample random t for each sample
         t = torch.randint(0, self.timesteps, (x.size(0),), device=self.device)
         # mask out future

@@ -23,6 +23,7 @@ from gluonts.dataset.common import Cached
 from gluonts.torch.batchify import batchify
 from torch.utils.data import DataLoader
 from src.exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
+from src.data.data_factory import data_provider
 
 def prepare_train_dataloader(cfg, mode: str = "pretrain"):
     """
@@ -34,10 +35,10 @@ def prepare_train_dataloader(cfg, mode: str = "pretrain"):
         train_loader = prepare_train_dataloader(cfg, mode="pretrain")
     """
     # 1) build raw + transformed data, plus the split-transformer
-    training_data, transformed_data, dataset, model_obj, transformation = prepare_dataset_and_transforms(cfg)
     
     # 2) for GluonTS branch:
     if cfg.model.type == "god_dynamight":
+        training_data, transformed_data, dataset, model_obj, transformation = prepare_dataset_and_transforms(cfg)
         # use same splitter for all three train-modes (pretrain, diffusion, finetune)
         splitter = create_splitter(
             past_length = cfg.data.context_length + max(model_obj.lags_seq),
@@ -84,49 +85,43 @@ def prepare_train_dataloader(cfg, mode: str = "pretrain"):
 
 def create_dynamight_model(config):
     # 统一获取prediction_length和context_length
-    if hasattr(config, "data") and hasattr(config.data, "root_path"):
-        # 实验模式：从data参数中获取
-        context_length = config.data.context_length
-        prediction_length = config.data.prediction_length
-    else:
-        # GluonTS模式：直接使用配置中的值
-        context_length = config.context_length
-        prediction_length = config.prediction_length
-    
+    context_length = config.data.context_length
+    prediction_length = config.data.prediction_length
+
     # 根据配置选择模型类型
-    if hasattr(config, "data") and hasattr(config.data, "root_path"):
+    if config.model.type == "exp_dynamight":
         # 实验模式：使用ExpDynamight
         from src.arch.exp_dynamight import ExpDynamight
         model = ExpDynamight(
             **getattr(diff_configs, config["diffusion_config"]),
-            freq=config["freq"],
-            use_features=config["use_features"],
-            use_lags=config["use_lags"],
-            normalization=config["normalization"],
+            freq=config.data.freq,
+            use_features=config.model.params.use_features,
+            use_lags=config.model.params.use_lags,
+            normalization=config.model.params.normalization,
             context_length=context_length,
             prediction_length=prediction_length,
-            lr=config["lr"],
-            init_skip=config["init_skip"],
-            num_components=config["num_components"],
-            diffusion_mode=config["diffusion_mode"]
+            lr=config.optimizer.lr,
+            init_skip=config.model.params.init_skip,
+            num_components=config.model.params.num_components,
+            diffusion_mode=config.model.params.diffusion_mode
         )
     else:
         # GluonTS模式：使用原有的god_dynamight
         model = god_dynamight(
             **getattr(diff_configs, config["diffusion_config"]),
-            freq=config["freq"],
-            use_features=config["use_features"],
-            use_lags=config["use_lags"],
-            normalization=config["normalization"],
+            freq=config.data.freq,
+            use_features=config.model.params.use_features,
+            use_lags=config.model.params.use_lags,
+            normalization=config.model.params.normalization,
             context_length=context_length,
             prediction_length=prediction_length,
-            lr=config["lr"],
-            init_skip=config["init_skip"],
-            num_components=config["num_components"],
-            diffusion_mode=config["diffusion_mode"]
+            lr=config.optimizer.lr,
+            init_skip=config.model.params.init_skip,
+            num_components=config.model.params.num_components,
+            diffusion_mode=config.model.params.diffusion_mode
         )
     
-    model.to(config["device"])
+    model.to(config.device_config.device)
     return model
 
 
@@ -153,27 +148,29 @@ def prepare_dataset_and_transforms(cfg):
         from src.data.data_loader import Dataset_Custom
         
         # 设置数据集参数
-        args = type('Args', (), {
-            'dataset': 'custom',
-            'root_path': cfg.data.root_path,
-            'data_path': cfg.data.data_path,
-            'target': cfg.data.target,
-            'features': cfg.data.features,
-            'freq': freq,
-            'seq_len': context_length,
-            'label_len': context_length,
-            'pred_len': prediction_length,
-            'batch_size': cfg.data.batch_size,
-            'num_workers': cfg.data.num_workers,
-            'augmentation_ratio': 0,
-            'embed': 'timeF',
-            'setup': 'forecasting'
-        })
+        # args = type('Args', (), {
+        #     'dataset': dataset_name,
+        #     'root_path': cfg.data.root_path,
+        #     'data_path': cfg.data.data_path,
+        #     'target': cfg.data.target,
+        #     'features': cfg.data.features,
+        #     'freq': freq,
+        #     'seq_len': context_length,
+        #     'label_len': context_length,
+        #     'pred_len': prediction_length,
+        #     'batch_size': cfg.data.batch_size,
+        #     'num_workers': cfg.data.num_workers,
+        #     'augmentation_ratio': 0,
+        #     'embed': 'timeF',
+        #     'setup': 'forecasting',
+        #     'diff_configs': cfg.diffusion_config,
+            
+        #})
         
         # 加载数据集
-        train_data, train_loader = data_provider(args, 'train')
-        val_data, val_loader = data_provider(args, 'val')
-        test_data, test_loader = data_provider(args, 'test')
+        train_data, train_loader = data_provider(cfg, 'train')
+        val_data, val_loader = data_provider(cfg, 'val')
+        test_data, test_loader = data_provider(cfg, 'test')
         
         # 创建模型
         model = create_dynamight_model(cfg)
@@ -306,57 +303,63 @@ def check_sample_metadata(dataset, num_samples=5):
     print("==========================================")
 
 
-def prepare_test_dataloader(config, is_train=False):
-    """Prepare test dataloader and model
-    
-    Args:
-        config: Configuration dictionary
-        is_train: Whether this is for training or testing
-        
-    Returns:
-        test_loader: Test data loader
-        model: Model instance
-        device: Device to run on
-        save_dir: Directory to save results
-    """
-    # Prepare dataset and model
-    training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(config)
-        # 统一使用prediction_length和context_length
-    context_length = config.data.context_length
-    prediction_length = config.data.prediction_length
-    # Set device
-    device = torch.device(config["device"] if torch.cuda.is_available() else "cpu")
-    model.to(device)
 
-    # Create save directory
+def prepare_test_dataloader(config, is_train=False):
+    """Prepare test dataloader and model for both god_dynamight (GluonTS) 
+    and exp_dynamight (our custom) workflows.
+    """
+    # decide device up front
+    device = torch.device(config.device_config.device if torch.cuda.is_available() else "cpu")
+
+    # build out the save directory
     save_dir = Path.cwd() / 'temp' / config.log_dir / config.wandb.project / config.wandb.name
     save_dir.mkdir(parents=True, exist_ok=True)
-    
-    # Get test dataset
-    test_dataset = dataset.test
 
-    # Create test splitter
-    test_splitter = create_splitter(
-        past_length=context_length + max(model.lags_seq),
-        future_length=prediction_length,
-        mode="val",
-    )
+    if config.model.type == "exp_dynamight":
+        # --- custom ExpDynamight branch ---
+        # data_provider returns (dataset, dataloader) for train/val/test
+        _, test_loader = data_provider(config, flag="test")
 
-    # Transform test data
-    transformed_testdata = transformation.apply(
-        test_dataset, is_train=False
-    )    
-    
-    # Create test loader
-    test_loader = InferenceDataLoader(
-        Cached(transformed_testdata),
-        batch_size=config.batch_size,
-        transform=test_splitter,
-        stack_fn=batchify,
-    )
+        # instantiate + move to device
+        model = create_dynamight_model(config)
+        model.to(device)
 
-    return test_loader, model, device, save_dir
+        return test_loader, model, device, save_dir
 
+    else:
+        # --- god_dynamight / GluonTS branch ---
+        # prepare_dataset_and_transforms returns (train, transformed, dataset, model, transformation)
+        training_data, transformed_data, dataset, model, transformation = (
+            prepare_dataset_and_transforms(config)
+        )
+
+        # now pull out test split
+        context_length   = config.data.context_length
+        prediction_length = config.data.prediction_length
+        test_dataset     = dataset.test
+
+        # build the GluonTS splitter
+        test_splitter = create_splitter(
+            past_length=context_length + max(model.lags_seq),
+            future_length=prediction_length,
+            mode="val",
+        )
+
+        # apply transforms
+        transformed_testdata = transformation.apply(test_dataset, is_train=False)
+
+        # finally wrap in an InferenceDataLoader
+        test_loader = InferenceDataLoader(
+            Cached(transformed_testdata),
+            batch_size=config.data.batch_size,
+            transform=test_splitter,
+            stack_fn=batchify,
+        )
+
+        # move model to device
+        model.to(device)
+
+        return test_loader, model, device, save_dir
 
 
 

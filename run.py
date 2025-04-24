@@ -89,8 +89,7 @@ def train_diffusion(cfg: DictConfig):
     )
 
     if cfg.model.type == 'god_dynamight':
-        train_loader = prepare_train_dataloader(cfg, mode='diffusion')
-        val_loader = prepare_val_dataloader(cfg, mode='diffusion')
+        train_loader, val_loader = prepare_train_dataloader(cfg, mode='diffusion')
         model = GodDynaLightningModule(
             cfg,
             pretrain_mode=False,
@@ -1157,9 +1156,9 @@ def run_experiment(config: DictConfig):
     elif config.get("run_mode") == "test_pretrain":
         test_pretrain(config, test=True)
     elif config.get("run_mode") == "diffusion":
-        test_diffusion(config, test=False)
+        train_diffusion(config)
     elif config.get("run_mode") == "test_diffusion":
-        train_diffusion(config, test=True)
+        test_diffusion(config, test=True)
     else:
         raise ValueError(f"Unknown run mode: {config.get('run_mode')}")
 
