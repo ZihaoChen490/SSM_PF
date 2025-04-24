@@ -18,6 +18,69 @@ import pandas as pd
 
 
 
+from gluonts.dataset.loader import TrainDataLoader
+from gluonts.dataset.common import Cached
+from gluonts.torch.batchify import batchify
+from torch.utils.data import DataLoader
+from src.exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
+
+def prepare_train_dataloader(cfg, mode: str = "pretrain"):
+    """
+    Return a training DataLoader for:
+      - god_dynamight  × {pretrain, diffusion, finetune}  → a GluonTS TrainDataLoader
+      - exp_dynamight  × {pretrain, diffusion, finetune}  → an Exp_Long_Term_Forecast dataloader
+    
+    Usage:
+        train_loader = prepare_train_dataloader(cfg, mode="pretrain")
+    """
+    # 1) build raw + transformed data, plus the split-transformer
+    training_data, transformed_data, dataset, model_obj, transformation = prepare_dataset_and_transforms(cfg)
+    
+    # 2) for GluonTS branch:
+    if cfg.model.type == "god_dynamight":
+        # use same splitter for all three train-modes (pretrain, diffusion, finetune)
+        splitter = create_splitter(
+            past_length = cfg.data.context_length + max(model_obj.lags_seq),
+            future_length = cfg.data.prediction_length,
+            mode = "train"   # GluonTS only needs 'train' for fitting
+        )
+        TrainDataLoader(
+            dataset           = Cached(transformed_data),
+            batch_size        = cfg.data.batch_size,
+            stack_fn          = batchify,
+            transform         = splitter,
+            num_batches_per_epoch = cfg.data.num_batches_per_epoch
+        )
+
+        if cfg.train.use_validation_set:
+            num_rolling_evals = int(len(dataset.test) / len(dataset.train))
+            transformed_data = transformation.apply(training_data, is_train=True)
+            train_val_splitter = OffsetSplitter(
+                offset=-cfg["prediction_length"] * num_rolling_evals
+            )
+            _, val_gen = train_val_splitter.split(training_data)
+            val_data = val_gen.generate_instances(
+                cfg["prediction_length"], num_rolling_evals
+            )
+            return TrainDataLoader, val_data
+        else:
+            return TrainDataLoader
+    # 3) for Exp branch:
+    elif cfg.model.type == "exp_dynamight":
+        # instantiate your Exp experiment (it builds its own internal loaders)
+        exp = Exp_Long_Term_Forecast(cfg)
+        # pick the right one:
+        if mode == "pretrain":
+            return exp.train_loader_pretrain   # assume you attach these attrs in Exp
+        elif mode == "diffusion":
+            return exp.train_loader_diffusion
+        elif mode == "finetune":
+            return exp.train_loader_finetune
+        else:
+            raise ValueError(f"Unknown mode: {mode}")
+    
+    else:
+        raise ValueError(f"Unsupported model.type: {cfg.model.type}")
 
 def create_dynamight_model(config):
     # 统一获取prediction_length和context_length
@@ -172,7 +235,6 @@ def prepare_dataset_and_transforms(cfg):
         transformed_data = transformation.apply(training_data, is_train=True)
         
         return training_data, transformed_data, dataset, model, transformation
-
 
 
 

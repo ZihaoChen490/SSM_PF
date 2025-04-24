@@ -1,66 +1,290 @@
-import argparse
-import torch
+import os
 import random
 import numpy as np
-
-
-from omegaconf import OmegaConf, DictConfig
-import os
-from src.utils import metric, create_splitter, MaskInput ,load_pretrained_model, load_diffusion_model
-from src.utils.data_utils import prepare_dataset_and_transforms
-import matplotlib.pyplot as plt
-import hydra
-from gluonts.dataset.field_names import FieldName
-from gluonts.dataset.common import Cached
-from gluonts.dataset.loader import InferenceDataLoader
-from gluonts.torch.batchify import batchify
-from pathlib import Path
-
-from src.sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance, latentDDPMAutoReGuidance
-import copy
-from tqdm import tqdm
-from src.utils.plot_utils import plot_batch_and_reconstruction
-
-import importlib
-import pandas as pd
-from src.evaluation.exp_long_term_forecasting import Exp_Long_Term_Forecast
-from torch.utils.data import DataLoader
-torch.set_default_dtype(torch.float32)
-from src.utils.data_utils import prepare_dataset_and_transforms, prepare_test_dataloader
-
-
-import matplotlib.pyplot as plt
 import torch
-import numpy as np
-
-from src.utils.plot_utils import plot_batch_and_reconstruction, visual
-
-
+from omegaconf import OmegaConf, DictConfig
+import hydra
+from pathlib import Path
 import wandb
+from lightning.pytorch import Trainer, seed_everything
 from lightning.pytorch.loggers import WandbLogger
-wandb.init(project=cfg.wandb.project, config=vars(cfg), name=cfg.model.name)
-wandb_logger = WandbLogger(project=cfg.wandb.project, name=cfg.model.name, config=vars(cfg))
+from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint, LearningRateMonitor
+
+# Utility imports
+from src.utils import metric, create_splitter, load_pretrained_model, load_diffusion_model
+from src.utils.data_utils import prepare_dataset_and_transforms, prepare_test_dataloader, prepare_train_dataloader
+from src.sampler import (
+    latentDDPMGuidance, latentDDIMGuidance,
+    ConsistencyGuidance, latentDDPMAutoReGuidance
+)
+from src.exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
+from src.utils.plot_utils import plot_batch_and_reconstruction, visual
+import pytorch_lightning as pl
 
 
-    
+
+
+
+
 def to_device(batch, device):
+    """Move tensors in batch to the given device."""
     if torch.is_tensor(batch):
         return batch.to(device)
-    elif isinstance(batch, dict):
+    if isinstance(batch, dict):
         return {k: to_device(v, device) for k, v in batch.items()}
-    elif isinstance(batch, (list, tuple)):
+    if isinstance(batch, (list, tuple)):
         return type(batch)(to_device(x, device) for x in batch)
     return batch
 
 
+# ------------------ Training Helpers ------------------ #
+
+def train_pretrain(cfg: DictConfig):
+    seed_everything(cfg.seed, workers=True)
+    wandb_logger = WandbLogger(
+        project=cfg.wandb.project,
+        name=f"{cfg.wandb.name}-pretrain",
+        entity=cfg.wandb.entity
+    )
+
+    if cfg.model.type == 'god_dynamight':
+        # GluonTS-based pretraining
+        train_loader, val_loader = prepare_train_dataloader(cfg, mode='pretrain')
+        model = GodDynaLightningModule(
+            cfg,
+            pretrain_mode=True,
+            diffusion_mode=cfg.diffusion_mode
+        )
+        ckpt_cb = ModelCheckpoint(
+            monitor='val_loss', mode='min', save_top_k=1,
+            dirpath=cfg.checkpoint_dir, filename='pretrain-{epoch:02d}-{val_loss:.4f}'
+        )
+        trainer = Trainer(
+            logger=wandb_logger,
+            callbacks=[ckpt_cb],
+            max_epochs=cfg.training.epochs
+        )
+        trainer.fit(model, train_loader, val_loader)
+
+    elif cfg.model.type == 'exp_dynamight':
+        wandb.init(
+            project=cfg.wandb.project,
+            name=f"{cfg.wandb.name}-pretrain",
+            entity=cfg.wandb.entity
+        )
+        exp = Exp_Long_Term_Forecast(cfg)
+        exp.train(setting=cfg.wandb.name, mode='pretrain')
+        wandb.finish()
+
+    else:
+        raise ValueError(f"Unsupported model type: {cfg.model.type}")
 
 
-import os, random, numpy as np
-import torch, wandb
-import torch.optim as optim
-from lightning.pytorch import Trainer
-from lightning.pytorch.loggers import WandbLogger
-from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint, LearningRateMonitor
+def train_diffusion(cfg: DictConfig):
+    seed_everything(cfg.seed, workers=True)
+    wandb_logger = WandbLogger(
+        project=cfg.wandb.project,
+        name=f"{cfg.wandb.name}-diffusion",
+        entity=cfg.wandb.entity
+    )
+
+    if cfg.model.type == 'god_dynamight':
+        train_loader = prepare_train_dataloader(cfg, mode='diffusion')
+        val_loader = prepare_val_dataloader(cfg, mode='diffusion')
+        model = GodDynaLightningModule(
+            cfg,
+            pretrain_mode=False,
+            diffusion_mode=cfg.diffusion_mode
+        )
+        ckpt_cb = ModelCheckpoint(
+            monitor='val_loss', mode='min', save_top_k=1,
+            dirpath=cfg.checkpoint_dir, filename='diffusion-{epoch:02d}-{val_loss:.4f}'
+        )
+        trainer = Trainer(logger=wandb_logger, callbacks=[ckpt_cb], max_epochs=cfg.training.epochs)
+        trainer.fit(model, train_loader, val_loader)
+
+    elif cfg.model.type == 'exp_dynamight':
+        wandb.init(
+            project=cfg.wandb.project,
+            name=f"{cfg.wandb.name}-diffusion",
+            entity=cfg.wandb.entity
+        )
+        exp = Exp_Long_Term_Forecast(cfg)
+        exp.train(setting=cfg.wandb.name, mode='diffusion')
+        wandb.finish()
+
+    else:
+        raise ValueError(f"Unsupported model type: {cfg.model.type}")
+
+
+def train_finetune(cfg: DictConfig):
+    seed_everything(cfg.seed, workers=True)
+    wandb_logger = WandbLogger(
+        project=cfg.wandb.project,
+        name=f"{cfg.wandb.name}-finetune",
+        entity=cfg.wandb.entity
+    )
+
+    if cfg.model.type == 'god_dynamight':
+        train_loader = prepare_train_dataloader(cfg, mode='finetune')
+        val_loader = prepare_val_dataloader(cfg, mode='finetune')
+        model = GodDynaLightningModule(
+            cfg,
+            pretrain_mode=False,
+            joint_finetune_mode=True,
+            diffusion_mode=cfg.diffusion_mode
+        )
+        ckpt_cb = ModelCheckpoint(
+            monitor='val_loss', mode='min', save_top_k=1,
+            dirpath=cfg.checkpoint_dir, filename='finetune-{epoch:02d}-{val_loss:.4f}'
+        )
+        trainer = Trainer(logger=wandb_logger, callbacks=[ckpt_cb], max_epochs=cfg.training.epochs)
+        trainer.fit(model, train_loader, val_loader)
+
+    elif cfg.model.type == 'exp_dynamight':
+        wandb.init(
+            project=cfg.wandb.project,
+            name=f"{cfg.wandb.name}-finetune",
+            entity=cfg.wandb.entity
+        )
+        exp = Exp_Long_Term_Forecast(cfg)
+        exp.train(setting=cfg.wandb.name, mode='finetune')
+        wandb.finish()
+
+    else:
+        raise ValueError(f"Unsupported model type: {cfg.model.type}")
+
+
+# ------------------ Testing Helpers ------------------ #
+
+def test_pretrain(cfg: DictConfig, test: bool = True):
+    seed_everything(cfg.seed, workers=True)
+    wandb_logger = WandbLogger(
+        project=cfg.wandb.project,
+        name=f"{cfg.wandb.name}-test-pretrain",
+        entity=cfg.wandb.entity
+    )
+
+    if cfg.model.type == 'god_dynamight':
+        test_loader = prepare_test_dataloader(cfg, mode='pretrain')
+        ckpt = os.path.join(cfg.checkpoint_dir, 'best-pretrain.ckpt')
+        model = GodDynaLightningModule.load_from_checkpoint(
+            ckpt, cfg, pretrain_mode=True, diffusion_mode=cfg.diffusion_mode
+        )
+        trainer = Trainer(logger=wandb_logger)
+        results = trainer.test(model, test_loader, ckpt_path=None) if test else []
+        for k, v in (results[0] if results else {}).items():
+            wandb_logger.experiment.log({k: v})
+        return results
+
+    elif cfg.model.type == 'exp_dynamight':
+        wandb.init(
+            project=cfg.wandb.project,
+            name=f"{cfg.wandb.name}-test-pretrain",
+            entity=cfg.wandb.entity
+        )
+        exp = Exp_Long_Term_Forecast(cfg)
+        metrics = exp.test(setting=cfg.wandb.name, mode='pretrain')
+        wandb.log(metrics)
+        wandb.finish()
+        return metrics
+
+    else:
+        raise ValueError(f"Unsupported model type: {cfg.model.type}")
+
+
+def test_diffusion(cfg: DictConfig, test: bool = True):
+    seed_everything(cfg.seed, workers=True)
+    wandb_logger = WandbLogger(
+        project=cfg.wandb.project,
+        name=f"{cfg.wandb.name}-test-diffusion",
+        entity=cfg.wandb.entity
+    )
+
+    if cfg.model.type == 'god_dynamight':
+        test_loader = prepare_test_dataloader(cfg, mode='diffusion')
+        ckpt = os.path.join(cfg.checkpoint_dir, 'best-diffusion.ckpt')
+        model = GodDynaLightningModule.load_from_checkpoint(
+            ckpt, cfg, pretrain_mode=False, diffusion_mode=cfg.diffusion_mode
+        )
+        trainer = Trainer(logger=wandb_logger)
+        results = trainer.test(model, test_loader, ckpt_path=None) if test else []
+        for k, v in (results[0] if results else {}).items():
+            wandb_logger.experiment.log({k: v})
+        return results
+
+    elif cfg.model.type == 'exp_dynamight':
+        wandb.init(
+            project=cfg.wandb.project,
+            name=f"{cfg.wandb.name}-test-diffusion",
+            entity=cfg.wandb.entity
+        )
+        exp = Exp_Long_Term_Forecast(cfg)
+        metrics = exp.test(setting=cfg.wandb.name, mode='diffusion')
+        wandb.log(metrics)
+        wandb.finish()
+        return metrics
+
+    else:
+        raise ValueError(f"Unsupported model type: {cfg.model.type}")
+
+
+def test_finetune(cfg: DictConfig, test: bool = True):
+    seed_everything(cfg.seed, workers=True)
+    wandb_logger = WandbLogger(
+        project=cfg.wandb.project,
+        name=f"{cfg.wandb.name}-test-finetune",
+        entity=cfg.wandb.entity
+    )
+
+    if cfg.model.type == 'god_dynamight':
+        test_loader = prepare_test_dataloader(cfg, mode='finetune')
+        ckpt = os.path.join(cfg.checkpoint_dir, 'best-finetune.ckpt')
+        model = GodDynaLightningModule.load_from_checkpoint(
+            ckpt, cfg, pretrain_mode=False, joint_finetune_mode=True, diffusion_mode=cfg.diffusion_mode
+        )
+        trainer = Trainer(logger=wandb_logger)
+        results = trainer.test(model, test_loader, ckpt_path=None) if test else []
+        for k, v in (results[0] if results else {}).items():
+            wandb_logger.experiment.log({k: v})
+        return results
+
+    elif cfg.model.type == 'exp_dynamight':
+        wandb.init(
+            project=cfg.wandb.project,
+            name=f"{cfg.wandb.name}-test-finetune",
+            entity=cfg.wandb.entity
+        )
+        exp = Exp_Long_Term_Forecast(cfg)
+        metrics = exp.test(setting=cfg.wandb.name, mode='finetune')
+        wandb.log(metrics)
+        wandb.finish()
+        return metrics
+
+    else:
+        raise ValueError(f"Unsupported model type: {cfg.model.type}")
+
+
+# ------------------ Experiment Launcher ------------------ #
+
+def run_experiment(cfg: DictConfig):
+    if cfg.run_mode == 'pretrain':
+        train_pretrain(cfg)
+    elif cfg.run_mode == 'train':
+        train_diffusion(cfg)
+    elif cfg.run_mode == 'finetune':
+        train_finetune(cfg)
+    elif cfg.run_mode == 'test_pretrain':
+        test_pretrain(cfg)
+    elif cfg.run_mode == 'test_diffusion':
+        test_diffusion(cfg)
+    elif cfg.run_mode == 'test_finetune':
+        test_finetune(cfg)
+    else:
+        raise ValueError(f"Unknown run_mode: {cfg.run_mode}")
+
+
+@hydra.main(version_base="1.3", config_path="./configs", config_name=None)
 
 def train_pretrain(cfg):
     # Set random seeds for reproducibility
@@ -248,7 +472,7 @@ def train_pretrain(cfg):
 
         # Instantiate and train Exp system (TimesNet/D3VAE, etc.)
         exp = Exp_Long_Term_Forecast(cfg)
-        exp.train(setting=cfg.run_name)  # performs the pretraining loop internally
+        exp.train(setting=cfg.wandb.name)  # performs the pretraining loop internally
 
         _wandb.finish()
     else:
@@ -265,9 +489,7 @@ def train_diffusion(cfg):
 
     if cfg.model.type == 'god_dynamight':
         # Prepare data loaders (could be same as pretrain or specialized for diffusion)
-        train_loader = prepare_train_dataloader(cfg, mode='diffusion')
-        val_loader   = prepare_val_dataloader(cfg, mode='diffusion')
-
+        train_loader, val_loader = prepare_train_dataloader(cfg, mode='diffusion')
         # Lightning module with diffusion mode
         model = GodDynaLightningModule(
             cfg,
@@ -297,7 +519,7 @@ def train_diffusion(cfg):
             entity=cfg.wandb.entity
         )
         exp = Exp_Long_Term_Forecast(cfg)
-        exp.train(setting=cfg.run_name, mode='diffusion')
+        exp.train(setting=cfg.wandb.name, mode='diffusion')
         _wandb.finish()
     else:
         raise ValueError(f"Unknown model type: {cfg.model.type}")
@@ -312,8 +534,7 @@ def train_finetune(cfg):
     )
 
     if cfg.model.type == 'god_dynamight':
-        train_loader = prepare_train_dataloader(cfg, mode='finetune')
-        val_loader   = prepare_val_dataloader(cfg, mode='finetune')
+        train_loader, val_loader = prepare_train_dataloader(cfg, mode='finetune')
 
         # Initialize Lightning module in finetune mode (e.g., joint_finetune_mode=True)
         model = GodDynaLightningModule(
@@ -345,7 +566,7 @@ def train_finetune(cfg):
             entity=cfg.wandb.entity
         )
         exp = Exp_Long_Term_Forecast(cfg)
-        exp.train(setting=cfg.run_name, mode='finetune')
+        exp.train(setting=cfg.wandb.name, mode='finetune')
         _wandb.finish()
     else:
         raise ValueError(f"Unknown model type: {cfg.model.type}")
@@ -388,7 +609,7 @@ def test_pretrain(cfg, test=True):
             entity=cfg.wandb.entity
         )
         exp = Exp_Long_Term_Forecast(cfg)
-        metrics = exp.test(setting=cfg.run_name, mode='pretrain')
+        metrics = exp.test(setting=cfg.wandb.name, mode='pretrain')
         _wandb.log(metrics)
         _wandb.finish()
         return metrics
@@ -428,7 +649,7 @@ def test_diffusion(cfg, test=True):
             entity=cfg.wandb.entity
         )
         exp = Exp_Long_Term_Forecast(cfg)
-        metrics = exp.test(setting=cfg.run_name, mode='diffusion')
+        metrics = exp.test(setting=cfg.wandb.name, mode='diffusion')
         _wandb.log(metrics)
         _wandb.finish()
         return metrics
@@ -469,7 +690,7 @@ def test_finetune(cfg, test=True):
             entity=cfg.wandb.entity
         )
         exp = Exp_Long_Term_Forecast(cfg)
-        metrics = exp.test(setting=cfg.run_name, mode='finetune')
+        metrics = exp.test(setting=cfg.wandb.name, mode='finetune')
         _wandb.log(metrics)
         _wandb.finish()
         return metrics
@@ -932,7 +1153,7 @@ def run_experiment(config: DictConfig):
         from src.test import test_model
         test_model(config)
     elif config.get("run_mode") == "pretrain":
-        train_pretrain(config, test=False)
+        train_pretrain(config)
     elif config.get("run_mode") == "test_pretrain":
         test_pretrain(config, test=True)
     elif config.get("run_mode") == "diffusion":
@@ -944,12 +1165,6 @@ def run_experiment(config: DictConfig):
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name=None)
 def main(cfg: DictConfig):
-    """主函数"""
-    # 设置设备
-    device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")
-    torch.set_default_device(device)
-    
-    # 运行实验
     run_experiment(cfg)
 
 if __name__ == '__main__':

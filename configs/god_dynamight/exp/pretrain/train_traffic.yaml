@@ -1,95 +1,118 @@
-# 基础配置
+# === Defaults & Includes ===
+# load your diffusion presets by name
+diffusion_config: diffusion_small_config
+
+# === Model ===
 model:
   type: exp_dynamight
   params:
-    hidden_size: 128
-    num_layers: 4
-    dropout: 0.1
-  
-train:
-  max_epochs: 5000
-  learning_rate: 1e-3
-  gradient_clip_val: 1.0
-  use_validation_set: true
-  seasonal_patterns: hourly
+    hidden_size:       128       # number of hidden units in SSM blocks
+    num_layers:        4         # number of residual/S4 blocks
+    dropout:           0.1       # dropout within backbone
+    enc_in:            1         # input channels (here 1 univariate)
+    c_out:             1         # output channels
+    diffusion_mode:    traditional  # traditional vs autoregressive
+    num_components:    5         # mixture components in encoder
+    use_features:      false     # whether to condition on extra features
+    use_lags:          false     # whether to append lagged inputs
+    normalization:     none      # “none” | “mean” | “zscore”
+    init_skip:         false     # whether to add skip‐connection at decoder init
 
-diffusion_config: diffusion_small_config
+num_features: 4
 
-
-task_name: long_term_forecast
-is_training: 1
-model_id: traffic_96_720
-stage: pretrain
-
-# 数据配置
+# === Data ===
 data:
-  root_path: ./temp/datasets/traffic
-  data_path: traffic.csv
-  target: OT
-  features: M
-  batch_size: 32
-  num_workers: 4
-  context_length: 720
-  prediction_length: 720
-  num_batches_per_epoch: 100
+  root_path:              ./temp/datasets/traffic
+  data_path:              traffic.csv
+  setup:                  forecasting   # forecasting | anomaly_detection | classification
+  dataset:                traffic
+  target:                 OT
+  features:               S              # “S”: single series, “M”: multivariate, “MS”: mixed-static
+  freq:                   H              # hourly data
+  context_length:         96
+  label_length:           0
+  prediction_length:      720
+  batch_size:             32
+  num_workers:            4
+  num_batches_per_epoch:  100
+  embed: timeF
+  augmentation_ratio:     0
 
-# 模型配置
-hidden_size: 128
-num_layers: 4
-dropout: 0.1
-embed: timeF
-use_features: true
-use_lags: true
-normalization: none
-init_skip: true
-diffusion_mode: traditional
-num_components: 5
+# === Training ===
+train:
+  max_epochs:             5000
+  learning_rate:          1e-3
+  gradient_clip_val:      1.0
+  use_validation_set:     true
+  seasonal_patterns:      hourly
+  fast_dev_run:           false
+  patience:               3000         # early‐stop patience
+  use_amp:                false
+  lradj:                  type1
+  inverse:                false
+  use_dtw:                false
 
-# 训练配置
-learning_rate: 1e-3
-train_epochs: 5000
-patience: 3000
-use_amp: false
-lradj: type1
-inverse: false
-use_dtw: false
-batch_size: 32
-num_workers: 4
-lr: 1e-3
+pretrain_epochs:  1000
+diffusion_epochs: 100
+finetune_epochs: 100
 
-# 设备配置
-use_gpu: true
-gpu: 0
-gpu_type: cuda
-use_multi_gpu: false
-device: cuda:0
+# === Optimizer & Scheduler ===
+optimizer:
+  name:   adam
+  lr:     ${train.learning_rate}
 
-# 其他配置
-augmentation_ratio: 0
-des: Exp
-itr: 1
-seed: 42
-dataset: traffic
-freq: H
-setup: forecasting
+scheduler:
+  name:       OneCycleLR
+  max_lr:     5e-4
+  total_steps:  (auto)      # Trainer will infer from steps_per_epoch * max_epochs
 
+# === Callbacks ===
+callbacks:
+  early_stopping:
+    enabled:     true
+    monitor:     val_pretrain_mse   # must match one of your logged metrics
+    mode:        min
+    patience:    ${train.patience}
+  model_checkpoint:
+    enabled:     true
+    monitor:     val_pretrain_mse
+    mode:        min
+    save_top_k:  1
+  rich_progress_bar:
+    enabled:     true
+
+# === Device ===
+device_config:
+  use_gpu:      true
+  gpu:          0
+  multi_gpu:    false
+  precision:    32
+  device:   cuda:0
+  gpu_type: cuda
+  use_multi_gpu: false
+  devices: None
+
+# === Logging / WandB ===
 wandb:
-  enable: true
-  name: "chen_experiment_3"
-  project: "diffbyol"
-  entity: "956646192"
-# Experiment Configuration
-log_dir: "diffbyol"
+  enable:       true
+  project:      diffbyol
+  entity:       "956646192"
+  name:         chen_experiment_3
 
+# where to write logs / checkpoints
+log_dir:        temp/${wandb.project}/${wandb.name}
+
+# === Hydra Settings ===
 hydra:
-  # never change into a new directory; stay in your cwd
   job:
     chdir: false
-
-  # put all of Hydra's outputs under temp/<log_dir>/<project>/<run_name>
   run:
-    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+    dir: ${log_dir}
 
-# 运行模式
-run_mode: pretrain
-
+# === Runtime ===
+run_mode:       pretrain
+stage:          pretrain
+task_name:      long_term_forecast
+model_id:       traffic_96_720
+is_training:    1
+seed:           42
