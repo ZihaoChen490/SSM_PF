@@ -1,118 +1,182 @@
 import torch
+from pathlib import Path
+from gluonts.dataset.loader import InferenceDataLoader
+from gluonts.itertools import Cached
+from gluonts.torch.batchify import batchify
+from src.utils import create_splitter
 
 from gluonts.dataset.split import OffsetSplitter
 
 from src import diff_configs
-from src.arch.god_dynamight import god_dynamight,god_dynamight_cond, god_dynamight_cond_RL
+from src.arch.god_dynamight import god_dynamight
 from src.utils.train_utils import create_transforms_multifeatures,create_transforms
 from src.data import get_gts_dataset, timestamp_to_index, get_gts_dataset_csv
 
+import numpy as np
+import pandas as pd
 
 
 
 
 
 def create_dynamight_model(config):
-    noise_observed = config.get("noise_observed", False)
-
-    if noise_observed:
-        model = god_dynamight_cond_RL(
+    # 统一获取prediction_length和context_length
+    if hasattr(config, "data") and hasattr(config.data, "root_path"):
+        # 实验模式：从data参数中获取
+        context_length = config.data.context_length
+        prediction_length = config.data.prediction_length
+    else:
+        # GluonTS模式：直接使用配置中的值
+        context_length = config.context_length
+        prediction_length = config.prediction_length
+    
+    # 根据配置选择模型类型
+    if hasattr(config, "data") and hasattr(config.data, "root_path"):
+        # 实验模式：使用ExpDynamight
+        from src.arch.exp_dynamight import ExpDynamight
+        model = ExpDynamight(
             **getattr(diff_configs, config["diffusion_config"]),
             freq=config["freq"],
             use_features=config["use_features"],
             use_lags=config["use_lags"],
             normalization=config["normalization"],
-            context_length=config["context_length"],
-            prediction_length=config["prediction_length"],
+            context_length=context_length,
+            prediction_length=prediction_length,
             lr=config["lr"],
             init_skip=config["init_skip"],
-            noise_observed=noise_observed,
-        ) 
-        # model = god_dynamight_cond(
-        #     **getattr(diff_configs, config["diffusion_config"]),
-        #     freq=config["freq"],
-        #     use_features=config["use_features"],
-        #     use_lags=config["use_lags"],
-        #     normalization=config["normalization"],
-        #     context_length=config["context_length"],
-        #     prediction_length=config["prediction_length"],
-        #     lr=config["lr"],
-        #     init_skip=config["init_skip"],
-        #     noise_observed=noise_observed,
-        # ) 
-    
-    else:   
+            num_components=config["num_components"],
+            diffusion_mode=config["diffusion_mode"]
+        )
+    else:
+        # GluonTS模式：使用原有的god_dynamight
         model = god_dynamight(
             **getattr(diff_configs, config["diffusion_config"]),
             freq=config["freq"],
             use_features=config["use_features"],
             use_lags=config["use_lags"],
             normalization=config["normalization"],
-            context_length=config["context_length"],
-            prediction_length=config["prediction_length"],
+            context_length=context_length,
+            prediction_length=prediction_length,
             lr=config["lr"],
             init_skip=config["init_skip"],
             num_components=config["num_components"],
             diffusion_mode=config["diffusion_mode"]
         )
+    
     model.to(config["device"])
     return model
 
 
 
 def prepare_dataset_and_transforms(cfg):
-    
+    """准备数据集和转换"""
     torch.manual_seed(cfg.seed)
-    dataset_name = cfg["dataset"]
-    freq = cfg["freq"]
-    context_length = cfg["context_length"]
-    prediction_length = cfg["prediction_length"]
+    
+    # 获取数据集名称和频率
+    dataset_name = cfg.get("dataset", "traffic")  # 默认使用traffic
+    freq = cfg.get("freq", "H")  # 默认使用1H
+    
+    # 统一使用prediction_length和context_length
+    context_length = cfg.data.context_length
+    prediction_length = cfg.data.prediction_length
+        
     print('context_length:',context_length,'prediction_length:',prediction_length)
     window_length = context_length + prediction_length
-
-    # 1. 加载数据集（并注入 global_start_idx、item_id 等信息）
-    dataset = get_gts_dataset(dataset_name, prediction_length=prediction_length)
-    print('dataset.metadata.freq:',dataset.metadata.freq)
-    print('freq',freq)
-    assert dataset.metadata.freq.lower() == freq.lower()
-    assert dataset.metadata.prediction_length == prediction_length
-    # 3. 构建完整序列字典（假设完整序列存储在 "target" 字段中）
-    full_series_dict = {}
-    full_series_dict_test = {}
-    for sample in list(dataset.train):
-        item_id = sample["item_id"]
-        full_series_dict[item_id] = np.asarray(sample["target"]).squeeze()
-    for sample in list(dataset.test):
-        item_id = sample["item_id"]
-        full_series_dict_test[item_id] = np.asarray(sample["target"]).squeeze()
-    model = create_dynamight_model(cfg)
-    model.full_series_dict = full_series_dict
-    model.full_series_dict_test = full_series_dict_test
-
-    # 5. 根据配置拆分数据
-    if cfg["setup"] == "forecasting":
-        training_data = dataset.train
-    elif cfg["setup"] == "missing_values":
-        missing_values_splitter = OffsetSplitter(offset=-window_length)
-        training_data, _ = missing_values_splitter.split(dataset.train)
+    model_type = cfg.model.type.lower()
+    # 根据配置选择数据集加载方式
+    if model_type == "exp_dynamight":
+        # 实验模式：使用Dataset_Custom加载数据
+        from src.data.data_factory import data_provider
+        from src.data.data_loader import Dataset_Custom
+        
+        # 设置数据集参数
+        args = type('Args', (), {
+            'dataset': 'custom',
+            'root_path': cfg.data.root_path,
+            'data_path': cfg.data.data_path,
+            'target': cfg.data.target,
+            'features': cfg.data.features,
+            'freq': freq,
+            'seq_len': context_length,
+            'label_len': context_length,
+            'pred_len': prediction_length,
+            'batch_size': cfg.data.batch_size,
+            'num_workers': cfg.data.num_workers,
+            'augmentation_ratio': 0,
+            'embed': 'timeF',
+            'setup': 'forecasting'
+        })
+        
+        # 加载数据集
+        train_data, train_loader = data_provider(args, 'train')
+        val_data, val_loader = data_provider(args, 'val')
+        test_data, test_loader = data_provider(args, 'test')
+        
+        # 创建模型
+        model = create_dynamight_model(cfg)
+        
+        # 创建transforms
+        transformation = create_transforms(
+            num_feat_dynamic_real=0,
+            num_feat_static_cat=0,
+            num_feat_static_real=0,
+            time_features=model.time_features,
+            prediction_length=prediction_length,
+        )
+        
+        # 转换数据
+        transformed_data = transformation.apply(train_data, is_train=True)
+        
+        return train_data, transformed_data, test_data, model, transformation
+        
     else:
-        raise ValueError(f"Unknown setup {cfg['setup']}")
+        # GluonTS模式：使用标准数据集加载
+        dataset = get_gts_dataset(dataset_name, prediction_length=prediction_length)
+        print('dataset.metadata.freq:',dataset.metadata.freq)
+        print('freq',freq)
+        assert dataset.metadata.freq.lower() == freq.lower()
+        assert dataset.metadata.prediction_length == prediction_length
+        
+        # 构建完整序列字典
+        full_series_dict = {}
+        full_series_dict_test = {}
+        for sample in list(dataset.train):
+            item_id = sample["item_id"]
+            full_series_dict[item_id] = sample
+        for sample in list(dataset.test):
+            item_id = sample["item_id"]
+            full_series_dict_test[item_id] = sample
 
-    # 7. 创建 transforms 并应用
-    transformation = create_transforms(
-        num_feat_dynamic_real=0,
-        num_feat_static_cat=0,
-        num_feat_static_real=0,
-        time_features=model.time_features,
-        prediction_length=prediction_length,
-    )
-    transformed_data = transformation.apply(training_data, is_train=True)
+        model = create_dynamight_model(cfg)
+        model.full_series_dict = full_series_dict
+        model.full_series_dict_test = full_series_dict_test
 
-    return training_data, transformed_data, dataset, model, transformation
+        # 根据配置拆分数据
+        setup = cfg.get("setup", "forecasting")  # 默认使用forecasting
+        if setup == "forecasting":
+            training_data = dataset.train
+        elif setup == "missing_values":
+            missing_values_splitter = OffsetSplitter(offset=-window_length)
+            training_data, _ = missing_values_splitter.split(dataset.train)
+        else:
+            raise ValueError(f"Unknown setup {setup}")
+        
+        # 创建transforms并应用
+        transformation = create_transforms(
+            num_feat_dynamic_real=0,
+            num_feat_static_cat=0,
+            num_feat_static_real=0,
+            time_features=model.time_features,
+            prediction_length=prediction_length,
+        )
+        transformed_data = transformation.apply(training_data, is_train=True)
+        
+        return training_data, transformed_data, dataset, model, transformation
 
 
 
-import numpy as np
+
+
 def verify_sample_indices(dataset):
     # Convert the training partition to a list for safe iteration/slicing.
     train_list = list(dataset.train)
@@ -178,6 +242,58 @@ def check_sample_metadata(dataset, num_samples=5):
                     print("  计算 global_start_idx 时出错：", e)
         print("------------------------------")
     print("==========================================")
+
+
+def prepare_test_dataloader(config, is_train=False):
+    """Prepare test dataloader and model
+    
+    Args:
+        config: Configuration dictionary
+        is_train: Whether this is for training or testing
+        
+    Returns:
+        test_loader: Test data loader
+        model: Model instance
+        device: Device to run on
+        save_dir: Directory to save results
+    """
+    # Prepare dataset and model
+    training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(config)
+        # 统一使用prediction_length和context_length
+    context_length = config.data.context_length
+    prediction_length = config.data.prediction_length
+    # Set device
+    device = torch.device(config["device"] if torch.cuda.is_available() else "cpu")
+    model.to(device)
+
+    # Create save directory
+    save_dir = Path.cwd() / 'temp' / config.log_dir / config.wandb.project / config.wandb.name
+    save_dir.mkdir(parents=True, exist_ok=True)
+    
+    # Get test dataset
+    test_dataset = dataset.test
+
+    # Create test splitter
+    test_splitter = create_splitter(
+        past_length=context_length + max(model.lags_seq),
+        future_length=prediction_length,
+        mode="val",
+    )
+
+    # Transform test data
+    transformed_testdata = transformation.apply(
+        test_dataset, is_train=False
+    )    
+    
+    # Create test loader
+    test_loader = InferenceDataLoader(
+        Cached(transformed_testdata),
+        batch_size=config.batch_size,
+        transform=test_splitter,
+        stack_fn=batchify,
+    )
+
+    return test_loader, model, device, save_dir
 
 
 

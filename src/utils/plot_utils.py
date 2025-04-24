@@ -2058,3 +2058,89 @@ def plot_frequency_spectrum(signal, ax, color, label):
         
 #     ax.set_title("Unmasked Latent Distribution")
 #     ax.legend()
+
+
+
+def visualize_extract_features(model, data_sample, sample_idx=0, save_dir=None):
+    """
+    Extracts features using model._extract_features and then plots:
+      - The main input x over time (which will include additional channels if lags are enabled).
+      - The auxiliary features (if use_features=True).
+    
+    Args:
+        model: The model object with _extract_features, and flags use_features and use_lags.
+        data_sample (dict): A data dictionary (one sample or a mini-batch).
+        sample_idx (int): Which sample in the batch to visualize.
+        save_dir (str or None): Directory to save the generated plots. If None, plots are shown interactively.
+    """
+    # Get features from the model.
+    x, scale, features = model._extract_features(data_sample)
+    
+    # Assume x has shape [B, T, C]. We'll extract sample sample_idx.
+    if torch.is_tensor(x):
+        x_np = x[sample_idx].detach().cpu().numpy()
+    else:
+        x_np = np.array(x)[sample_idx]
+    
+    T, C = x_np.shape
+    fig, ax = plt.subplots(figsize=(10, 4))
+    for c in range(C):
+        ax.plot(np.arange(T), x_np[:, c], label=f"channel {c}")
+    ax.set_title("Input x (including lag channels if enabled)")
+    ax.set_xlabel("Time step")
+    ax.set_ylabel("Value")
+    ax.legend()
+    plt.tight_layout()
+    
+    # Save or show the input x figure.
+    if save_dir is not None:
+        os.makedirs(save_dir, exist_ok=True)
+        save_path = os.path.join(save_dir, f"input_x_feat{model.use_features}_lags{model.use_lags}_sample_{sample_idx}.png")
+        plt.savefig(save_path)
+        print(f"Saved input x plot to: {save_path}")
+        plt.close(fig)
+    else:
+        plt.show()
+        plt.close(fig)
+
+    # If additional features are enabled, plot them.
+    if features is not None:
+        # Features shape is assumed to be [B, T, D]
+        if torch.is_tensor(features):
+            feat_np = features[sample_idx].detach().cpu().numpy()
+        else:
+            feat_np = np.array(features)[sample_idx]
+            
+        T_feat, D = feat_np.shape
+        fig2, ax2 = plt.subplots(figsize=(10, 4))
+        for d in range(D):
+            ax2.plot(np.arange(T_feat), feat_np[:, d], label=f"feature {d}")
+        ax2.set_title("Auxiliary features (e.g. static/time features)")
+        ax2.set_xlabel("Time step")
+        ax2.set_ylabel("Value")
+        ax2.legend()
+        plt.tight_layout()
+        
+        # Save or show auxiliary features figure.
+        if save_dir is not None:
+            save_path2 = os.path.join(save_dir, f"aux_features_feat{model.use_features}_lags{model.use_lags}_sample_{sample_idx}.png")
+            plt.savefig(save_path2)
+            print(f"Saved auxiliary features plot to: {save_path2}")
+            plt.close(fig2)
+        else:
+            plt.show()
+            plt.close(fig2)
+    else:
+        print("No auxiliary features used (use_features is False).")
+        
+        
+def visual(true, preds=None, name='./pic/test.pdf'):
+    """
+    Results visualization
+    """
+    plt.figure()
+    plt.plot(true, label='GroundTruth', linewidth=2)
+    if preds is not None:
+        plt.plot(preds, label='Prediction', linewidth=2)
+    plt.legend()
+    plt.savefig(name, bbox_inches='tight')

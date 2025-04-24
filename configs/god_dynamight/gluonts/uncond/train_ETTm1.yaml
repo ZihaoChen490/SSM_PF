@@ -1,0 +1,112 @@
+# Basic Model Configuration
+model: unconditional
+diffusion_config: diffusion_small_config
+normalization: mean
+use_features: False
+use_lags: True
+
+# Dataset Configuration
+dataset: ETTm1
+freq: h
+context_length: 336
+prediction_length: 24
+
+# Training Parameters
+lr: 1.e-3
+gradient_clip_val: 0.5
+max_epochs: 1000
+num_batches_per_epoch: 128
+batch_size: 16
+pretrain_epochs: 100
+load_pretrain_epochs: 100
+do_pretrain: true
+base_lr: 1.5625e-5
+weight_decay: 1e-4
+lr_decay_epochs: 30
+lr_decay_rate: 0.1
+
+# Sampler Configuration
+sampler: ddpm
+sampler_params:
+  guidance: quantile
+  scale: 2
+num_samples: 50  # Used only in callback, final evaluation uses 100 samples
+
+# Noise Scheduler Configuration
+noise_scheduler:
+  beta_start: 0.08
+  beta_end: 0.002
+  beta_schedule: "quadratic"
+timesteps: 20
+noise_ratio: 0.1
+
+# Evaluation Configuration
+use_validation_set: True
+eval_every: 50
+device: cuda:0
+setup: forecasting
+max_train_length: 3000
+
+# Diffusion Mode Configuration
+# 'traditional': Complete sequence diffusion (default)
+# 'autoregressive': Autoregressive diffusion mode
+diffusion_mode: traditional
+
+# Other Configuration
+num_components: 5
+missing_data_configs: None
+ckpt_path: null
+num_workers: 4
+
+# Experiment Configuration
+log_dir: "diffbyol"
+fast_dev_run: false
+seed: 42
+num_sanity_val_steps: 0
+wandb:
+  enable: true
+  name: "chen_experiment_3"
+  project: "diffbyol"
+  entity: "956646192"
+init_skip: False
+hydra:
+  # never change into a new directory; stay in your cwd
+  job:
+    chdir: false
+
+  # put all of Hydra’s outputs under temp/<log_dir>/<project>/<run_name>
+  run:
+    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+joint_finetune_mode: false
+
+
+task_name: long_term_forecast
+is_training: 1
+model_id: ETTm1_96_192
+root_path: temp/dataset/ETT-small/
+data_path: ETTm1.csv
+features: M
+seq_len: 96
+label_len: 48
+pred_len: 192
+enc_in: 7
+dec_in: 7
+c_out: 7
+des: Exp
+itr: 1
+use_gpu: true
+gpu: 0
+gpu_type: cuda
+use_multi_gpu: false
+embed: timeF
+target: S
+seasonal_patterns: hourly
+augmentation_ratio: 0
+patience: 3000
+use_amp: false
+lradj: type1
+inverse: false
+use_dtw: false
+loader: auto_ts_lib
+input_dim: 7
+output_dim: 7

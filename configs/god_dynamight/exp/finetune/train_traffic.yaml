@@ -1,0 +1,81 @@
+# 基础配置
+model: god_dynamight
+task_name: long_term_forecast
+is_training: 1
+model_id: traffic_96_720
+stage: finetune
+
+# 数据配置
+root_path: ./temp/datasets/traffic
+data_path: traffic.csv
+features: M
+target: OT
+seq_len: 96
+label_len: 48
+pred_len: 720
+enc_in: 1
+dec_in: 1
+c_out: 1
+
+# 模型配置
+hidden_size: 128
+num_layers: 4
+dropout: 0.1
+embed: timeF
+seasonal_patterns: hourly
+context_length: 720
+prediction_length: 720
+use_features: true
+use_lags: true
+normalization: none
+init_skip: true
+diffusion_mode: traditional
+num_components: 5
+
+# 训练配置
+learning_rate: 1e-3
+train_epochs: 5000
+patience: 3000
+use_amp: false
+lradj: type1
+inverse: false
+use_dtw: false
+batch_size: 32
+num_workers: 4
+lr: 1e-3
+
+# 设备配置
+use_gpu: true
+gpu: 0
+gpu_type: cuda
+use_multi_gpu: false
+device: cuda:0
+
+# 其他配置
+augmentation_ratio: 0
+des: Exp
+itr: 1
+seed: 42
+dataset: traffic
+freq: 1H
+setup: forecasting
+
+
+wandb:
+  enable: true
+  name: "chen_experiment_3"
+  project: "diffbyol"
+  entity: "956646192"
+# Experiment Configuration
+log_dir: "diffbyol"
+hydra:
+  # never change into a new directory; stay in your cwd
+  job:
+    chdir: false
+
+  # put all of Hydra's outputs under temp/<log_dir>/<project>/<run_name>
+  run:
+    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+# 运行模式
+run_mode: finetune
+

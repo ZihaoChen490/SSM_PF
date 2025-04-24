@@ -1,0 +1,69 @@
+# Experiment Configuration
+# This file contains all the parameters needed to run different experiment modes
+
+# Run Mode Configuration
+run_mode: "train"  # Available options: 
+                  # - train: Run training process
+                  # - test: Run testing process
+                  # - pretrain: Run pretraining process
+                  # - test_pretrain: Test pretrained model
+                  # - diffusion: Run diffusion training
+                  # - test_diffusion: Test diffusion model
+
+# Device Configuration
+device: "cuda:0"  # Device to run the experiment on
+                  # - cuda:0: Use GPU 0
+                  # - cpu: Use CPU
+
+# Random Seed Configuration
+seed: 42  # Random seed for reproducibility
+
+# Logging Configuration
+log_dir: "logs"  # Directory to save logs
+wandb:
+  enable: true  # Enable/disable Weights & Biases logging
+  entity: "your_entity"  # W&B entity name
+  name: "experiment_name"  # Experiment name
+  project: "your_project"  # Project name
+
+# Data Configuration
+data:
+  batch_size: 32  # Number of samples per batch
+  context_length: 96  # Length of input sequence
+  prediction_length: 24  # Length of prediction sequence
+  num_batches_per_epoch: 100  # Number of batches per epoch
+  root_path: "./temp/datasets/traffic"  # Root path for data
+  data_path: "traffic.csv"  # Data file name
+  target: "OT"  # Target variable name
+  features: "M"  # Features mode (M for multivariate)
+  loader: "auto_ts_lib"  # Data loader type
+
+# Model Configuration
+model:
+  type: "D3VAE"  # Model type
+  params:
+    hidden_size: 128  # Size of hidden layers
+    num_layers: 4  # Number of layers
+    dropout: 0.1  # Dropout rate
+
+# Training Configuration
+train:
+  max_epochs: 100  # Maximum number of training epochs
+  learning_rate: 1e-3  # Learning rate
+  gradient_clip_val: 1.0  # Gradient clipping value
+  use_validation_set: true  # Whether to use validation set
+  num_sanity_val_steps: 2  # Number of validation steps for sanity check
+
+# Pretraining Configuration
+pretrain:
+  epochs: 50  # Number of pretraining epochs
+  load_pretrain_epochs: 0  # Load pretrained model from this epoch
+
+# Diffusion Training Configuration
+diffusion:
+  epochs: 100  # Number of diffusion training epochs
+  load_epochs: 0  # Load diffusion model from this epoch
+  sampler: "DDPM"  # Diffusion sampler type
+  sampler_params:
+    num_samples: 10  # Number of samples to generate
+  mode: "autoregressive"  # Diffusion mode 

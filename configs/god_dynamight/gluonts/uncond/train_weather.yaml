@@ -86,7 +86,7 @@ c_out: 21
 des: Exp
 itr: 1
 use_gpu: true
-gpu: 0
+gpu: 1
 gpu_type: cuda
 use_multi_gpu: false
 embed: timeF

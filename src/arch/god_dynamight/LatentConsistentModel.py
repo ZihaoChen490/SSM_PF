@@ -23,8 +23,8 @@ from gluonts.torch.model.predictor import PyTorchPredictor
 from .TimeSeriesTransformer import TimeSeriesTransformer
 from src.arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder, DynamightDenoiser, DynamightDecoder
 from .model_utils import update_ema, compute_sample_weights, select_interesting_sample, safe_check
-
 from typing import Any, Dict
+
 
 
 PREDICTION_INPUT_NAMES = [
@@ -215,8 +215,6 @@ class god_dynamight(pl.LightningModule):
         self.log("test_mae", avg_mae)
     
     def test_step(self, batch, batch_idx):
-
-        batch = self._cast_batch(batch)
         # 1) pre‑train mode → reconstruct and report MSE, MAE on auto‑encoder
         if self.pretrain_mode:
             # extract inputs → run VAE encode/decode
@@ -225,7 +223,7 @@ class god_dynamight(pl.LightningModule):
                 x = x.squeeze(2)
             t=torch.zeros(x.size(0), dtype=torch.long, device=x.device)
             x_masked = x.clone()
-            x_masked[:, -self.prediction_length:, :] = torch.randn_like(x_masked[:, -self.prediction_length:, :])
+            x_masked[:, -self.prediction_length:, :] = torch.zeros_like(x_masked[:, -self.prediction_length:, :])
             z_start, pi, mu, log_var, comp_idx = self.encoder(x_masked, t=t, features=features)   
             recon = self.decoder(z_start, features)
             target = x  # full sequence
@@ -381,7 +379,10 @@ class god_dynamight(pl.LightningModule):
             # Sample component indices from pi
             pi_flat = pi.view(-1, num_components)
             comp_idx = torch.multinomial(pi_flat, num_samples=1).view(B, T)
-
+            # right before your gather on mixture components:
+            assert comp_idx.min().item() >= 0,  "comp_idx has negative entries!"
+            assert comp_idx.max().item() < mu.size(1), (f"comp_idx out of range: max {comp_idx.max().item()}, "
+            f"but num_components = {mu.size(1)}" )
             # Gather chosen mu and std using the sampled indices
             comp_idx_expanded = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
             chosen_mu = torch.gather(mu, 2, comp_idx_expanded).squeeze(2)       # [B, T, latent_dim]
@@ -395,13 +396,13 @@ class god_dynamight(pl.LightningModule):
         
         return sqrt_alphas_cumprod_t * z_start + sqrt_one_minus_alphas_cumprod_t * noise
 
-    def on_train_batch_start(self,data,idx):
-        # if we’re still in the “freeze” period, lock them
-        if self.current_epoch < self.freeze_epochs:
-            self.freeze_encoder_decoder()
-        # as soon as we hit freeze_epochs, unlock them once
-        elif self.current_epoch == self.freeze_epochs:
-            self.unfreeze_encoder_decoder()
+    # def on_train_batch_start(self,data,idx):
+    #     # if we’re still in the “freeze” period, lock them
+    #     if self.current_epoch < self.freeze_epochs:
+    #         self.freeze_encoder_decoder()
+    #     # as soon as we hit freeze_epochs, unlock them once
+    #     elif self.current_epoch == self.freeze_epochs:
+    #         self.unfreeze_encoder_decoder()
             
             
     def p_losses_traditional_v2(
@@ -816,7 +817,7 @@ class god_dynamight(pl.LightningModule):
             # Clamp mask_end so that it does not exceed the sequence length
             # Create the mask: 1 for positions that should be updated (forecast region), 0 elsewhere.
             # Here we assume that the context tokens (typically at the beginning) remain fixed.
-            mask = torch.randn_like(zt)
+            mask = torch.zeros_like(zt)
             mask[:, :mask_end, :] = 1.0
             # Multiply the latent with the mask before sending it to the denoiser.
             # This way, the denoiser focuses its prediction on the forecast part.
@@ -840,39 +841,18 @@ class god_dynamight(pl.LightningModule):
     def forward(self, x, mask):
         raise NotImplementedError()
 
-    def _unify_batch(self, batch):
-        """Turn an (x, y, x_mark, y_mark) tuple into the dict that _extract_features wants."""
-        batch_x, batch_y, batch_x_mark, batch_y_mark = batch
-        B = batch_x.size(0)
-        batch_x      = batch_x.float()
-        batch_x_mark = batch_x_mark.float()
-        past_target  = batch_x.squeeze(-1)
-        past_observed = torch.ones_like(past_target)
-        # we’ll mask the future at loss time, so put zeros here
-        future_target   = batch_y.squeeze(-1)
-        future_observed = torch.zeros_like(future_target)
-        return {
-            "past_target": past_target,
-            "future_target": future_target,
-            "past_observed_values": past_observed,
-            "future_observed_values": future_observed,
-            "past_time_feat": batch_x_mark,
-            "future_time_feat": batch_y_mark,
-            "feat_static_cat": None,
-            "feat_static_real": None,
-            "stats": torch.stack([
-                past_target.mean(dim=1),
-                past_target.std(dim=1, unbiased=False).clamp(min=1e-5)
-            ], dim=1),
-        }
 
+    def _cast_batch(self, data: Any) -> Dict[str,torch.Tensor]:
+        # unify if tuple, then
+        for k,v in data.items():
+            if torch.is_tensor(v):
+                data[k] = v.to(self.device).float()
+        return data
     def training_step(self, batch, batch_idx):
-        batch = self._cast_batch(batch)
-        if isinstance(batch, (list, tuple)):
-            # new auto_ts loader →
-            batch = self._unify_batch(batch)
+        
         if self.pretrain_mode:
             assert self.training is True
+            batch = self._cast_batch(batch)
             pretrain_loss = self.autoencoder_training_step(batch, batch_idx)
             return {"loss": pretrain_loss, "pretrain_loss": pretrain_loss}
         if not self.joint_finetune_mode:
@@ -885,20 +865,15 @@ class god_dynamight(pl.LightningModule):
         return self.joint_training_step(batch, batch_idx)
 
 
-    def _cast_batch(self, data: Any) -> Dict[str,torch.Tensor]:
-        """
-        Turn whatever batch format you get (dict or tuple) into a dict
-        of float32 tensors on the right device.
-        """
-        # if your dataloader returns a tuple, first unify to your dict format
-        if isinstance(data, (tuple, list)):
-            data = self._unify_batch(data)    # your existing helper
-
-        # now cast every tensor to float32 on the right device
-        for k,v in data.items():
-            if torch.is_tensor(v):
-                data[k] = v.to(self.device).float()
-        return data
+    def mask_prob(self):
+                # --- compute dynamic mask probability ---
+        max_epochs = float(self.trainer.max_epochs)          # total epochs, e.g. 3000
+        start_unmask = 0.90                                  # 90% unmasked at epoch 0
+        end_unmask   = 0.05                                  #  5% unmasked at final epoch
+        progress     = min(self.current_epoch / max_epochs, 1.0)
+        unmask_frac  = start_unmask + (end_unmask - start_unmask) * progress
+        mask_prob    = 1.0 - unmask_frac
+        return mask_prob
     
     def joint_training_step(self, batch, batch_idx):
         # 1. VAE encode
@@ -908,8 +883,9 @@ class god_dynamight(pl.LightningModule):
         t_zero = torch.zeros(x.size(0), device=device, dtype=torch.long)
 
         # Optionally mask future inputs as in pretrain
-        if torch.rand(1).item() < 0.94:
-            x[:, -self.prediction_length:, :] = torch.randn_like(x[:, -self.prediction_length:, :])
+        mask_prob = self.mask_prob()
+        if torch.rand(1).item() < mask_prob:
+            x[:, -self.prediction_length:, :] = torch.zeros_like(x[:, -self.prediction_length:, :])
 
         # Encode to latent z
         if self.mode == 'Gaussian':
@@ -924,7 +900,7 @@ class god_dynamight(pl.LightningModule):
         # mask latent forecast region
         z_masked = z_start.clone()
         last_context = z_masked[:, self.context_length-1:self.context_length, :]
-        z_masked[:, -self.prediction_length:, :] = torch.randn_like(z_masked[:, -self.prediction_length:, :]) + last_context
+        z_masked[:, -self.prediction_length:, :] = torch.zeros_like(z_masked[:, -self.prediction_length:, :]) + last_context
         # get noise prediction
         noise_pred = self.denoiser(z_masked, t, features)
         # denoise one step
@@ -1003,7 +979,7 @@ class god_dynamight(pl.LightningModule):
 
     def diffusion_training_step(self, data, idx):
         # (Optionally) freeze the encoder and decoder:
-        self.on_train_batch_start(data, idx)
+        #self.on_train_batch_start(data, idx)
         # else:
         #     self.unfreeze_encoder_decoder()
         # Extract features from the batch.
@@ -1017,7 +993,7 @@ class god_dynamight(pl.LightningModule):
         #print('features', features.shape)
         x_masked = x.clone()
         last_val = x_masked[:, self.context_length-1:self.context_length, :]
-        x_masked[:, -self.prediction_length:, :] = torch.randn_like(x_masked[:, -self.prediction_length:, :]) #+ last_val
+        x_masked[:, -self.prediction_length:, :] = torch.zeros_like(x_masked[:, -self.prediction_length:, :]) #+ last_val
         if self.mode== 'Gaussian':
             z_start, mu, log_var = self.encoder(x_masked, t=t, features=features)
         else:
@@ -1061,8 +1037,12 @@ class god_dynamight(pl.LightningModule):
         safe_check(x, "input_x")
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
         # Encode, decode, etc.
-        if torch.rand(1, device=device).item() < 0.94:#0.6
-            x[:, -self.prediction_length:, :] = torch.randn_like(x[:, -self.prediction_length:, :])
+        mask_prob = self.mask_prob()
+        # --- apply stochastic masking of the future window ---
+        if torch.rand(1, device=device).item() < mask_prob:
+            x[:, -self.prediction_length:, :] = torch.zeros_like(
+                x[:, -self.prediction_length:, :]
+            )
         if self.mode== 'Gaussian':
             z, mu, log_var = self.encoder(x, t=t, features=features)
         else:
@@ -1135,8 +1115,6 @@ class god_dynamight(pl.LightningModule):
         return x_rec[:, -self.prediction_length:, :]
             
     def validation_step(self, data, idx):
-        data = self._cast_batch(data)
-
         device = next(self.denoiser.parameters()).device
         x, _, features = self._extract_features(data)
         if x.dim() > 3:
@@ -1147,7 +1125,7 @@ class god_dynamight(pl.LightningModule):
         # print('x', x.shape)
         #print('features', features.shape)
         x_masked = x.clone()
-        x_masked[:, -self.prediction_length:, :] = torch.randn_like(x_masked[:, -self.prediction_length:, :]) #+ last_val
+        x_masked[:, -self.prediction_length:, :] = torch.zeros_like(x_masked[:, -self.prediction_length:, :]) #+ last_val
         if self.mode== 'Gaussian':
             z_start, mu, log_var = self.encoder(x, t=t, features=features)
         else:

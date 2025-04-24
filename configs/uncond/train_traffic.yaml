@@ -4,6 +4,7 @@ normalization: mean
 use_features: False
 use_lags: False
 dataset: traffic_nips
+data: custom
 freq: H
 context_length: 336 # 360 for `D`
 prediction_length: 24 # 30 for `D`

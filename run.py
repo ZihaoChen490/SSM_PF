@@ -3,6 +3,7 @@ import torch
 import random
 import numpy as np
 
+
 from omegaconf import OmegaConf, DictConfig
 import os
 from src.utils import metric, create_splitter, MaskInput ,load_pretrained_model, load_diffusion_model
@@ -25,18 +26,22 @@ import pandas as pd
 from src.evaluation.exp_long_term_forecasting import Exp_Long_Term_Forecast
 from torch.utils.data import DataLoader
 torch.set_default_dtype(torch.float32)
+from src.utils.data_utils import prepare_dataset_and_transforms, prepare_test_dataloader
 
-def visual(true, preds=None, name='./pic/test.pdf'):
-    """
-    Results visualization
-    """
-    plt.figure()
-    plt.plot(true, label='GroundTruth', linewidth=2)
-    if preds is not None:
-        plt.plot(preds, label='Prediction', linewidth=2)
-    plt.legend()
-    plt.savefig(name, bbox_inches='tight')
-    
+
+import matplotlib.pyplot as plt
+import torch
+import numpy as np
+
+from src.utils.plot_utils import plot_batch_and_reconstruction, visual
+
+
+import wandb
+from lightning.pytorch.loggers import WandbLogger
+wandb.init(project=cfg.wandb.project, config=vars(cfg), name=cfg.model.name)
+wandb_logger = WandbLogger(project=cfg.wandb.project, name=cfg.model.name, config=vars(cfg))
+
+
     
 def to_device(batch, device):
     if torch.is_tensor(batch):
@@ -48,185 +53,439 @@ def to_device(batch, device):
     return batch
 
 
-import matplotlib.pyplot as plt
-import torch
-import numpy as np
-
-def visualize_extract_features(model, data_sample, sample_idx=0, save_dir=None):
-    """
-    Extracts features using model._extract_features and then plots:
-      - The main input x over time (which will include additional channels if lags are enabled).
-      - The auxiliary features (if use_features=True).
-    
-    Args:
-        model: The model object with _extract_features, and flags use_features and use_lags.
-        data_sample (dict): A data dictionary (one sample or a mini-batch).
-        sample_idx (int): Which sample in the batch to visualize.
-        save_dir (str or None): Directory to save the generated plots. If None, plots are shown interactively.
-    """
-    # Get features from the model.
-    x, scale, features = model._extract_features(data_sample)
-    
-    # Assume x has shape [B, T, C]. We'll extract sample sample_idx.
-    if torch.is_tensor(x):
-        x_np = x[sample_idx].detach().cpu().numpy()
-    else:
-        x_np = np.array(x)[sample_idx]
-    
-    T, C = x_np.shape
-    fig, ax = plt.subplots(figsize=(10, 4))
-    for c in range(C):
-        ax.plot(np.arange(T), x_np[:, c], label=f"channel {c}")
-    ax.set_title("Input x (including lag channels if enabled)")
-    ax.set_xlabel("Time step")
-    ax.set_ylabel("Value")
-    ax.legend()
-    plt.tight_layout()
-    
-    # Save or show the input x figure.
-    if save_dir is not None:
-        os.makedirs(save_dir, exist_ok=True)
-        save_path = os.path.join(save_dir, f"input_x_feat{model.use_features}_lags{model.use_lags}_sample_{sample_idx}.png")
-        plt.savefig(save_path)
-        print(f"Saved input x plot to: {save_path}")
-        plt.close(fig)
-    else:
-        plt.show()
-        plt.close(fig)
-
-    # If additional features are enabled, plot them.
-    if features is not None:
-        # Features shape is assumed to be [B, T, D]
-        if torch.is_tensor(features):
-            feat_np = features[sample_idx].detach().cpu().numpy()
-        else:
-            feat_np = np.array(features)[sample_idx]
-            
-        T_feat, D = feat_np.shape
-        fig2, ax2 = plt.subplots(figsize=(10, 4))
-        for d in range(D):
-            ax2.plot(np.arange(T_feat), feat_np[:, d], label=f"feature {d}")
-        ax2.set_title("Auxiliary features (e.g. static/time features)")
-        ax2.set_xlabel("Time step")
-        ax2.set_ylabel("Value")
-        ax2.legend()
-        plt.tight_layout()
-        
-        # Save or show auxiliary features figure.
-        if save_dir is not None:
-            save_path2 = os.path.join(save_dir, f"aux_features_feat{model.use_features}_lags{model.use_lags}_sample_{sample_idx}.png")
-            plt.savefig(save_path2)
-            print(f"Saved auxiliary features plot to: {save_path2}")
-            plt.close(fig2)
-        else:
-            plt.show()
-            plt.close(fig2)
-    else:
-        print("No auxiliary features used (use_features is False).")
 
 
+import os, random, numpy as np
+import torch, wandb
+import torch.optim as optim
+from lightning.pytorch import Trainer
+from lightning.pytorch.loggers import WandbLogger
+from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint, LearningRateMonitor
 
-def create_dummy_data(B=1, T=288, C=1, context_length=96, prediction_length=192):
-    """
-    Create a dummy data sample with fields expected by _extract_features.
-    The dummy data mimics a single time series with past and future parts.
-    """
-    # In a forecasting setup, we'll assume that the full target is of length T.
-    # We let the first (T - prediction_length) be the observed past, and the remaining be the future.
-    past_target = torch.rand(B, T - prediction_length, C)
-    future_target = torch.rand(B, prediction_length, C)
-    past_observed_values = torch.ones(B, T - prediction_length)
-    future_observed_values = torch.ones(B, prediction_length)
-    # Dummy time features: here we assume past_time_feat is size [B, context_length, 5]
-    past_time_feat = torch.rand(B, context_length, 5)
-    future_time_feat = torch.rand(B, prediction_length, 5)
-    # Dummy statistics for scaling.
-    stats = torch.ones(B, 1)
-    # For static features (if any).
-    feat_static_cat = torch.zeros(B, 1, dtype=torch.int)
-    feat_static_real = torch.ones(B, 1)
-    
-    # For time: we'll use NumPy datetime objects.
-    start = [np.datetime64('2008-06-16T17:00') for _ in range(B)]
-    # Item ids, unique per series.
-    item_id = [f"item_{i}" for i in range(B)]
-    
-    # Construct the full data dictionary.
-    data = {
-        "past_target": torch.cat([past_target, future_target], dim=1),  # full target, shape [B, T, C]
-        "past_observed_values": torch.cat([past_observed_values, future_observed_values], dim=1),
-        "future_target": future_target,  # ground truth for future, shape [B, prediction_length, C]
-        "past_time_feat": past_time_feat,
-        "future_time_feat": future_time_feat,
-        "stats": stats,
-        "feat_static_cat": feat_static_cat,
-        "feat_static_real": feat_static_real,
-        "start": start,
-        "item_id": item_id,
-    }
-    return data
+def train_pretrain(cfg):
+    # Set random seeds for reproducibility
+    random.seed(cfg.seed); np.random.seed(cfg.seed)
+    torch.manual_seed(cfg.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(cfg.seed)
 
-
-
-
-
-def prepare_test_dataloader(config, is_train=False):
-    training_data, transformed_data, dataset, model, transformation = prepare_dataset_and_transforms(config)
-    device = torch.device(config["device"] if torch.cuda.is_available() else "cpu")
-    model.to(device)
-
-    save_dir = Path.cwd() / 'temp' / config.log_dir / config.wandb.project / config.wandb.name
-    save_dir.mkdir(parents=True, exist_ok=True)
-    test_dataset = dataset.test
-
-    print('model.lags_seq',model.lags_seq)
-    print('past_length',config["context_length"] + max(model.lags_seq))
-    print('future_length',config["prediction_length"])
-    test_splitter = create_splitter(
-        past_length=config["context_length"] + max(model.lags_seq),
-        future_length=config["prediction_length"],
-        mode="val",
-    )
-    missing_data_kwargs_list = [
-            {
-                "missing_scenario": "BM-E",
-                "missing_values": config["prediction_length"],
-            }
+    # Branch on model type
+    if cfg.model.type == "god_dynamight":
+        # Prepare GluonTS-style data
+        train_loader, val_loader = prepare_test_dataloader(cfg)
+        # Instantiate the model (defined elsewhere according to cfg.model.name)
+        model = instantiate_gluonts_model(cfg.model, cfg)
+        # Initialize W&B
+        wandb.init(project=cfg.wandb.project, config=vars(cfg), name=cfg.model.name)
+        wandb_logger = WandbLogger(project=cfg.wandb.project, name=cfg.model.name, config=vars(cfg))
+        # Define callbacks
+        checkpoint_dir = cfg.checkpoints or "./checkpoints"
+        callbacks = [
+            EarlyStopping(monitor="val_loss", patience=cfg.training.patience, mode="min", verbose=True),
+            ModelCheckpoint(dirpath=checkpoint_dir, filename="best-{epoch}-{val_loss:.2f}", save_top_k=1),
+            LearningRateMonitor(logging_interval="epoch")
         ]
-    missing_data_kwargs = missing_data_kwargs_list[0]
-    masking_transform = MaskInput(
-        FieldName.TARGET,
-        FieldName.OBSERVED_VALUES,
-        config["context_length"],
-        missing_data_kwargs["missing_scenario"],
-        missing_data_kwargs["missing_values"],
+        # Train with Lightning Trainer
+        trainer = Trainer(
+            max_epochs=cfg.training.epochs,
+            accelerator="gpu" if torch.cuda.is_available() else "cpu",
+            devices=cfg.gpus,
+            callbacks=callbacks,
+            logger=wandb_logger
+        )
+        trainer.fit(model, train_dataloader=train_loader, val_dataloaders=val_loader)
+        # Optionally test/evaluate
+        # forecast_it, ts_it = make_evaluation_predictions(dataset=test_data, predictor=trainer.model, num_samples=...)
+        # evaluator = Evaluator(); agg_metrics, _ = evaluator(iter(tss), iter(forecasts))
+        # wandb.log({"test/CRPS": agg_metrics["mean_wQuantileLoss"], ...})
+
+    elif cfg.model.type == "exp_dynamight":
+        # Prepare TimesNet experiment
+        from exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
+        exp = Exp_Long_Term_Forecast(cfg)
+        model = exp.model
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        setting = f"{cfg.model.name}_{cfg.dataset.name}"
+        # Create output dirs
+        ckpt_path = os.path.join(cfg.checkpoints, setting)
+        testres_path = os.path.join("./test_results", setting)
+        os.makedirs(ckpt_path, exist_ok=True)
+        os.makedirs(testres_path, exist_ok=True)
+        # Initialize W&B
+        wandb.init(project=cfg.wandb.project, name=setting, config=vars(cfg), dir=ckpt_path)
+        # Run training and testing
+        exp.train(setting)  # trains and saves best model to f"{ckpt_path}/checkpoint.pth"
+        exp.test(setting)   # loads model and writes test results to disk
+        # Load and log evaluation metrics
+        metrics = np.load(os.path.join(testres_path, "metrics.npy"))
+        wandb.log({
+            "test/mae": metrics[0], "test/mse": metrics[1],
+            "test/rmse": metrics[2], "test/mape": metrics[3],
+            "test/mspe": metrics[4]
+        })
+        # Save the model checkpoint to W&B
+        wandb.save(os.path.join(ckpt_path, "checkpoint.pth"))
+    else:
+        raise ValueError(f"Unsupported model type: {cfg.model.type}")
+
+
+def train_pretrain(cfg):
+    # Set random seeds for reproducibility
+    random.seed(cfg.seed); np.random.seed(cfg.seed)
+    torch.manual_seed(cfg.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(cfg.seed)
+
+    # Branch on model type
+    if cfg.model.type == "god_dynamight":
+        # Prepare GluonTS-style data
+        train_loader, val_loader = prepare_test_dataloader(cfg)
+        # Instantiate the model (defined elsewhere according to cfg.model.name)
+        model = instantiate_gluonts_model(cfg.model, cfg)
+        # Initialize W&B
+        wandb.init(project=cfg.wandb.project, config=vars(cfg), name=cfg.model.name)
+        wandb_logger = WandbLogger(project=cfg.wandb.project, name=cfg.model.name, config=vars(cfg))
+        # Define callbacks
+        checkpoint_dir = cfg.checkpoints or "./checkpoints"
+        callbacks = [
+            EarlyStopping(monitor="val_loss", patience=cfg.training.patience, mode="min", verbose=True),
+            ModelCheckpoint(dirpath=checkpoint_dir, filename="best-{epoch}-{val_loss:.2f}", save_top_k=1),
+            LearningRateMonitor(logging_interval="epoch")
+        ]
+        # Train with Lightning Trainer
+        trainer = Trainer(
+            max_epochs=cfg.training.epochs,
+            accelerator="gpu" if torch.cuda.is_available() else "cpu",
+            devices=cfg.gpus,
+            callbacks=callbacks,
+            logger=wandb_logger
+        )
+        trainer.fit(model, train_dataloader=train_loader, val_dataloaders=val_loader)
+        # Optionally test/evaluate
+        # forecast_it, ts_it = make_evaluation_predictions(dataset=test_data, predictor=trainer.model, num_samples=...)
+        # evaluator = Evaluator(); agg_metrics, _ = evaluator(iter(tss), iter(forecasts))
+        # wandb.log({"test/CRPS": agg_metrics["mean_wQuantileLoss"], ...})
+
+    elif cfg.model.type == "exp_dynamight":
+        # Prepare TimesNet experiment
+        from exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
+        exp = Exp_Long_Term_Forecast(cfg)
+        model = exp.model
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        setting = f"{cfg.model.name}_{cfg.dataset.name}"
+        # Create output dirs
+        ckpt_path = os.path.join(cfg.checkpoints, setting)
+        testres_path = os.path.join("./test_results", setting)
+        os.makedirs(ckpt_path, exist_ok=True)
+        os.makedirs(testres_path, exist_ok=True)
+        # Initialize W&B
+        wandb.init(project=cfg.wandb.project, name=setting, config=vars(cfg), dir=ckpt_path)
+        # Run training and testing
+        exp.train(setting)  # trains and saves best model to f"{ckpt_path}/checkpoint.pth"
+        exp.test(setting)   # loads model and writes test results to disk
+        # Load and log evaluation metrics
+        metrics = np.load(os.path.join(testres_path, "metrics.npy"))
+        wandb.log({
+            "test/mae": metrics[0], "test/mse": metrics[1],
+            "test/rmse": metrics[2], "test/mape": metrics[3],
+            "test/mspe": metrics[4]
+        })
+        # Save the model checkpoint to W&B
+        wandb.save(os.path.join(ckpt_path, "checkpoint.pth"))
+    else:
+        raise ValueError(f"Unsupported model type: {cfg.model.type}")
+
+def train_pretrain(cfg):
+    # 1. Reproducibility
+    pl.seed_everything(cfg.seed, workers=True)  # sets PyTorch/NumPy/Python RNGs&#8203;:contentReference[oaicite:7]{index=7}
+
+    # 2. W&B logger
+    wandb_logger = WandbLogger(
+        project=cfg.wandb.project,
+        name=f"{cfg.wandb.name}-pretrain",
+        entity=cfg.wandb.entity
     )
-    test_transform = test_splitter #+ masking_transform
-    transformed_testdata = transformation.apply(
-        test_dataset, is_train=False
-    )    
-    test_loader = InferenceDataLoader(
-        Cached(transformed_testdata),
-        batch_size=config.batch_size,
-        transform=test_transform,
-        stack_fn=batchify,  )
+
+    # 3. Branch on model type
+    if cfg.model.type == 'god_dynamight':
+        # Prepare GluonTS dataloaders for training/validation
+        train_loader = prepare_train_dataloader(cfg)  # implement this to load train data
+        val_loader   = prepare_val_dataloader(cfg)    # and validation data
+
+        # Initialize the Lightning module in pretrain mode
+        model = GodDynaLightningModule(
+            cfg,
+            pretrain_mode=True,
+            diffusion_mode=cfg.diffusion_mode
+        )
+
+        # Checkpoint callback: save best model by val_loss
+        checkpoint_cb = ModelCheckpoint(
+            monitor='val_loss', 
+            mode='min',
+            save_top_k=1,
+            dirpath=cfg.checkpoint_dir,
+            filename='pretrain-{epoch:02d}-{val_loss:.4f}'
+        )
+
+        # 4. Trainer setup and fit
+        trainer = pl.Trainer(
+            logger=wandb_logger,
+            callbacks=[checkpoint_cb],
+            max_epochs=cfg.epochs
+        )
+        trainer.fit(model, train_loader, val_loader)
+        # (Optionally, we could also call trainer.test(...) after fit if needed)
+
+    elif cfg.model.type == 'exp_dynamight':
+        # Initialize W&B (non-Lightning)
+        import wandb as _wandb
+        _wandb.init(
+            project=cfg.wandb.project,
+            name=f"{cfg.wandb.name}-pretrain",
+            entity=cfg.wandb.entity
+        )
+
+        # Instantiate and train Exp system (TimesNet/D3VAE, etc.)
+        exp = Exp_Long_Term_Forecast(cfg)
+        exp.train(setting=cfg.run_name)  # performs the pretraining loop internally
+
+        _wandb.finish()
+    else:
+        raise ValueError(f"Unknown model type: {cfg.model.type}")
+
+
+def train_diffusion(cfg):
+    pl.seed_everything(cfg.seed, workers=True)
+    wandb_logger = WandbLogger(
+        project=cfg.wandb.project,
+        name=f"{cfg.wandb.name}-diffusion",
+        entity=cfg.wandb.entity
+    )
+
+    if cfg.model.type == 'god_dynamight':
+        # Prepare data loaders (could be same as pretrain or specialized for diffusion)
+        train_loader = prepare_train_dataloader(cfg, mode='diffusion')
+        val_loader   = prepare_val_dataloader(cfg, mode='diffusion')
+
+        # Lightning module with diffusion mode
+        model = GodDynaLightningModule(
+            cfg,
+            pretrain_mode=False,
+            diffusion_mode=cfg.diffusion_mode  # handles 'traditional' vs 'autoregressive'
+        )
+
+        checkpoint_cb = ModelCheckpoint(
+            monitor='val_loss',
+            mode='min',
+            save_top_k=1,
+            dirpath=cfg.checkpoint_dir,
+            filename='diffusion-{epoch:02d}-{val_loss:.4f}'
+        )
+        trainer = pl.Trainer(
+            logger=wandb_logger,
+            callbacks=[checkpoint_cb],
+            max_epochs=cfg.epochs
+        )
+        trainer.fit(model, train_loader, val_loader)
+
+    elif cfg.model.type == 'exp_dynamight':
+        import wandb as _wandb
+        _wandb.init(
+            project=cfg.wandb.project,
+            name=f"{cfg.wandb.name}-diffusion",
+            entity=cfg.wandb.entity
+        )
+        exp = Exp_Long_Term_Forecast(cfg)
+        exp.train(setting=cfg.run_name, mode='diffusion')
+        _wandb.finish()
+    else:
+        raise ValueError(f"Unknown model type: {cfg.model.type}")
+
+
+def train_finetune(cfg):
+    pl.seed_everything(cfg.seed, workers=True)
+    wandb_logger = WandbLogger(
+        project=cfg.wandb.project,
+        name=f"{cfg.wandb.name}-finetune",
+        entity=cfg.wandb.entity
+    )
+
+    if cfg.model.type == 'god_dynamight':
+        train_loader = prepare_train_dataloader(cfg, mode='finetune')
+        val_loader   = prepare_val_dataloader(cfg, mode='finetune')
+
+        # Initialize Lightning module in finetune mode (e.g., joint_finetune_mode=True)
+        model = GodDynaLightningModule(
+            cfg,
+            pretrain_mode=False,
+            joint_finetune_mode=True,
+            diffusion_mode=cfg.diffusion_mode
+        )
+
+        checkpoint_cb = ModelCheckpoint(
+            monitor='val_loss',
+            mode='min',
+            save_top_k=1,
+            dirpath=cfg.checkpoint_dir,
+            filename='finetune-{epoch:02d}-{val_loss:.4f}'
+        )
+        trainer = pl.Trainer(
+            logger=wandb_logger,
+            callbacks=[checkpoint_cb],
+            max_epochs=cfg.epochs
+        )
+        trainer.fit(model, train_loader, val_loader)
+
+    elif cfg.model.type == 'exp_dynamight':
+        import wandb as _wandb
+        _wandb.init(
+            project=cfg.wandb.project,
+            name=f"{cfg.wandb.name}-finetune",
+            entity=cfg.wandb.entity
+        )
+        exp = Exp_Long_Term_Forecast(cfg)
+        exp.train(setting=cfg.run_name, mode='finetune')
+        _wandb.finish()
+    else:
+        raise ValueError(f"Unknown model type: {cfg.model.type}")
+
+
+def test_pretrain(cfg, test=True):
+    pl.seed_everything(cfg.seed, workers=True)
+    wandb_logger = WandbLogger(
+        project=cfg.wandb.project,
+        name=f"{cfg.wandb.name}-test-pretrain",
+        entity=cfg.wandb.entity
+    )
+
+    if cfg.model.type == 'god_dynamight':
+        # Prepare test dataloader
+        test_loader = prepare_test_dataloader(cfg, mode='pretrain')
+
+        # Load the best pretrain checkpoint
+        pretrain_ckpt = os.path.join(cfg.checkpoint_dir, "best-pretrain.ckpt")
+        model = GodDynaLightningModule.load_from_checkpoint(
+            checkpoint_path=pretrain_ckpt,
+            cfg=cfg,
+            pretrain_mode=True,
+            diffusion_mode=cfg.diffusion_mode
+        )
+
+        trainer = pl.Trainer(logger=wandb_logger)
+        if test:
+            results = trainer.test(model, test_loader, ckpt_path=None)  # uses current weights (best loaded above)
+            # Log metrics to W&B
+            for metric_name, value in results[0].items():
+                wandb_logger.experiment.log({metric_name: value})
+        return results
+
+    elif cfg.model.type == 'exp_dynamight':
+        import wandb as _wandb
+        _wandb.init(
+            project=cfg.wandb.project,
+            name=f"{cfg.wandb.name}-test-pretrain",
+            entity=cfg.wandb.entity
+        )
+        exp = Exp_Long_Term_Forecast(cfg)
+        metrics = exp.test(setting=cfg.run_name, mode='pretrain')
+        _wandb.log(metrics)
+        _wandb.finish()
+        return metrics
+    else:
+        raise ValueError(f"Unknown model type: {cfg.model.type}")
+
+
+def test_diffusion(cfg, test=True):
+    pl.seed_everything(cfg.seed, workers=True)
+    wandb_logger = WandbLogger(
+        project=cfg.wandb.project,
+        name=f"{cfg.wandb.name}-test-diffusion",
+        entity=cfg.wandb.entity
+    )
+
+    if cfg.model.type == 'god_dynamight':
+        test_loader = prepare_test_dataloader(cfg, mode='diffusion')
+        diffusion_ckpt = os.path.join(cfg.checkpoint_dir, "best-diffusion.ckpt")
+        model = GodDynaLightningModule.load_from_checkpoint(
+            checkpoint_path=diffusion_ckpt,
+            cfg=cfg,
+            pretrain_mode=False,
+            diffusion_mode=cfg.diffusion_mode
+        )
+        trainer = pl.Trainer(logger=wandb_logger)
+        if test:
+            results = trainer.test(model, test_loader, ckpt_path=None)
+            for name, val in results[0].items():
+                wandb_logger.experiment.log({name: val})
+        return results
+
+    elif cfg.model.type == 'exp_dynamight':
+        import wandb as _wandb
+        _wandb.init(
+            project=cfg.wandb.project,
+            name=f"{cfg.wandb.name}-test-diffusion",
+            entity=cfg.wandb.entity
+        )
+        exp = Exp_Long_Term_Forecast(cfg)
+        metrics = exp.test(setting=cfg.run_name, mode='diffusion')
+        _wandb.log(metrics)
+        _wandb.finish()
+        return metrics
+    else:
+        raise ValueError(f"Unknown model type: {cfg.model.type}")
+
+
+def test_finetune(cfg, test=True):
+    pl.seed_everything(cfg.seed, workers=True)
+    wandb_logger = WandbLogger(
+        project=cfg.wandb.project,
+        name=f"{cfg.wandb.name}-test-finetune",
+        entity=cfg.wandb.entity
+    )
+
+    if cfg.model.type == 'god_dynamight':
+        test_loader = prepare_test_dataloader(cfg, mode='finetune')
+        finetune_ckpt = os.path.join(cfg.checkpoint_dir, "best-finetune.ckpt")
+        model = GodDynaLightningModule.load_from_checkpoint(
+            checkpoint_path=finetune_ckpt,
+            cfg=cfg,
+            pretrain_mode=False,
+            joint_finetune_mode=True,
+            diffusion_mode=cfg.diffusion_mode
+        )
+        trainer = pl.Trainer(logger=wandb_logger)
+        if test:
+            results = trainer.test(model, test_loader, ckpt_path=None)
+            for name, val in results[0].items():
+                wandb_logger.experiment.log({name: val})
+        return results
+
+    elif cfg.model.type == 'exp_dynamight':
+        import wandb as _wandb
+        _wandb.init(
+            project=cfg.wandb.project,
+            name=f"{cfg.wandb.name}-test-finetune",
+            entity=cfg.wandb.entity
+        )
+        exp = Exp_Long_Term_Forecast(cfg)
+        metrics = exp.test(setting=cfg.run_name, mode='finetune')
+        _wandb.log(metrics)
+        _wandb.finish()
+        return metrics
+    else:
+        raise ValueError(f"Unknown model type: {cfg.model.type}")
+
     
+# def test_pretrain(config, test=True):
+#     test_loader, model, device, save_dir=prepare_test_dataloader(config, test)
 
-    return test_loader, model, device, save_dir
-
-
-
-    
-    
-def test_pretrain(config, test=True):
-    test_loader, model, device, save_dir=prepare_test_dataloader(config, test)
-
-    load_pretrain_epochs = config.get("load_pretrain_epochs", 1000)
-    if test:
-        pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(load_pretrain_epochs)-1)}.ckpt"    
-        model=load_pretrained_model(model, pretrain_ckpt_path, device)
-    test_mse, test_mae = test_pretrain_model(config, model, test_loader, device, save_dir, test)
-    return test_mse, test_mae
+#     load_pretrain_epochs = config.get("load_pretrain_epochs", 1000)
+#     if test:
+#         pretrain_ckpt_path = save_dir / f"pretrain_epoch={str(int(load_pretrain_epochs)-1)}.ckpt"    
+#         model=load_pretrained_model(model, pretrain_ckpt_path, device)
+#     test_mse, test_mae = test_pretrain_model(config, model, test_loader, device, save_dir, test)
+#     return test_mse, test_mae
 
 
 def test_diffusion(config, test=True):
@@ -318,7 +577,7 @@ def test_pretrain_model(config, model, test_loader, device, save_dir, test=True)
             # 5) compute per‐sample MSE for this batch
             mse_batch = np.mean((outputs - true) ** 2, axis=(1, 2))   # shape -> (B,)
 
-            # 6) visualize any “bad” samples
+            # 6) visualize any "bad" samples
             for j, mse_val in enumerate(mse_batch):
                 if mse_val > 100.0:
                     inp_ctx = batch_y_np[j, :model.context_length, 0]
@@ -647,36 +906,51 @@ def prepare_autots(cfg):
     # testing
     exp.test(setting)
 
-    # 3) now we need to grab the loaders back out of `exp`.  
-    #    You'll have to inspect Exp_Long_Term_Forecast to see where it kept them.
-    #    Let's assume it stored them as exp.train_loader and exp.test_loader:
-    train_loader = exp.train_loader
-    test_loader  = exp.test_loader
 
     # 4) grab the model & device & a save_dir just like you're doing in the GluonTS branch
     model   = exp.model
     device  = exp.device
     save_dir = Path(exp.save_dir)  # wherever that exp put its outputs
 
-    return train_loader, test_loader, model, device, save_dir
+    return model, device, save_dir
 
+def run_experiment(config: DictConfig):
+    """根据配置文件运行不同的实验模式"""
+    # 设置随机种子
+    if config.get("seed") is not None:
+        random.seed(config.seed)
+        np.random.seed(config.seed)
+        torch.manual_seed(config.seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(config.seed)
+    
+    # 根据配置选择运行模式
+    if config.get("run_mode") == "train":
+        from src.train import train_model
+        train_model(config)
+    elif config.get("run_mode") == "test":
+        from src.test import test_model
+        test_model(config)
+    elif config.get("run_mode") == "pretrain":
+        train_pretrain(config, test=False)
+    elif config.get("run_mode") == "test_pretrain":
+        test_pretrain(config, test=True)
+    elif config.get("run_mode") == "diffusion":
+        test_diffusion(config, test=False)
+    elif config.get("run_mode") == "test_diffusion":
+        train_diffusion(config, test=True)
+    else:
+        raise ValueError(f"Unknown run mode: {config.get('run_mode')}")
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name=None)
 def main(cfg: DictConfig):
-    # first pick your loader
-    if cfg.loader == "gluonts":
-        train_loader, test_loader, model, device, save_dir = prepare_gluonts(cfg)
-    elif cfg.loader == "auto_ts_lib":
-        train_loader, test_loader, model, device, save_dir = prepare_autots(cfg)
-    else:
-        raise ValueError(f"Unknown loader: {cfg.loader}")
-
-    # if cfg.do_pretrain:
-    #     mse, mae = test_pretrain_model(cfg, model, test_loader, device, save_dir)
-    # else:
-    #     mse, mae = test_diffusion_model(cfg, model, test_loader, device, save_dir)
-
-    return
+    """主函数"""
+    # 设置设备
+    device = torch.device(cfg["device"] if torch.cuda.is_available() else "cpu")
+    torch.set_default_device(device)
+    
+    # 运行实验
+    run_experiment(cfg)
 
 if __name__ == '__main__':
     fix_seed = 2023

@@ -1,4 +1,4 @@
-from src.data.data_factory import data_provider
+from src.data.data_factory import data_provider, UnifiedLoader
 from src.evaluation.exp_basic import Exp_Basic
 from src.utils.tools import EarlyStopping, adjust_learning_rate, visual
 from src.utils.metrics import metric
@@ -21,6 +21,7 @@ import pytorch_lightning as pl
 from pytorch_lightning.callbacks.early_stopping import EarlyStopping as PLEarlyStopping
 
 import lightning
+from typing import Any, Dict
 
 class Exp_Long_Term_Forecast(Exp_Basic):
     def __init__(self, args):
@@ -52,12 +53,13 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             num_components=config["num_components"],
             diffusion_mode=config["diffusion_mode"]
         )
-            model = model.to(self.device).float()
+            self.model = model.to(self.device).float()
 
         else:
             # fall back to the TimesNet code
-            model = self.model_dict[self.args.model].Model(self.args)
-        return model
+            self.model = self.model_dict[self.args.model].to(self.device).float()
+        self.model.save_dir = self.save_dir
+        return self.model
 
     def _get_data(self, flag):
         data_set, data_loader = data_provider(self.args, flag)
@@ -91,13 +93,12 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         with torch.no_grad():
             for i, (batch_x, batch_y, batch_x_mark, batch_y_mark) in enumerate(vali_loader):
                 batch_x = batch_x.float().to(self.device)
-                batch_y = batch_y.float()
-
+                batch_y = batch_y.float().to(self.device)
                 batch_x_mark = batch_x_mark.float().to(self.device)
                 batch_y_mark = batch_y_mark.float().to(self.device)
 
                 # decoder input
-                dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
+                dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float().to(self.device)
                 dec_inp = torch.cat([batch_y[:, :self.args.label_len, :], dec_inp], dim=1).float().to(self.device)
                 # encoder - decoder
                 if self.args.use_amp:
@@ -122,26 +123,27 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         total_loss = np.average(total_loss)
         self.model.train()
         return total_loss
+    
+ 
 
-    def data_2_batch(self, batch_x, batch_x_mark, dec_inp, batch_y_mark):
-        batch = {}
-        batch["past_target"] = batch_x.squeeze(-1).float()
-        batch["future_target"] = dec_inp.squeeze(-1).float()
-        batch["past_observed_values"]  = torch.ones_like(batch["past_target"], dtype=torch.float32)
-        batch["future_observed_values"] = torch.zeros_like(batch["future_target"], dtype=torch.float32)
-        batch["past_time_feat"]   = batch_x_mark.float()
-        batch["future_time_feat"] = batch_y_mark.float()
-        mean = batch["past_target"].mean(dim=1, keepdim=True)
-        std  = batch["past_target"].std(dim=1, unbiased=False, keepdim=True).clamp(min=1e-5)
-        batch["stats"] = torch.cat([mean, std], dim=1).float()
-        return batch
+    # def data_2_batch(self, batch_x, batch_x_mark, dec_inp, batch_y_mark):
+    #     batch = {}
+    #     batch["past_target"] = batch_x.squeeze(-1).float()
+    #     batch["future_target"] = dec_inp.squeeze(-1).float()
+    #     batch["past_observed_values"]  = torch.ones_like(batch["past_target"], dtype=torch.float32)
+    #     batch["future_observed_values"] = torch.zeros_like(batch["future_target"], dtype=torch.float32)
+    #     batch["past_time_feat"]   = batch_x_mark.float()
+    #     batch["future_time_feat"] = batch_y_mark.float()
+    #     mean = batch["past_target"].mean(dim=1, keepdim=True)
+    #     std  = batch["past_target"].std(dim=1, unbiased=False, keepdim=True).clamp(min=1e-5)
+    #     batch["stats"] = torch.cat([mean, std], dim=1).float()
+    #     return batch
 
     def train(self, setting):
         # 1) prepare data
         train_data, train_loader = self._get_data(flag='train')
         vali_data,  vali_loader  = self._get_data(flag='val')
         test_data,  test_loader  = self._get_data(flag='test')
-        self.train_loader, self.vali_loader, self.test_loader = train_loader, vali_loader, test_loader
         # for loader_name, loader in [("train", train_loader),                            ("val",   vali_loader),                            ("test",  test_loader)]:
         #     batch_x, batch_y, batch_x_mark, batch_y_mark = next(iter(loader))
         #     dec_inp = torch.cat([
@@ -157,7 +159,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # 2) set up callbacks
         #ckpt_dir = os.path.join(self.save_dir, setting)
         os.makedirs(self.save_dir, exist_ok=True)
-        self.model.save_dir = self.save_dir
+        
         checkpoint_cb = ModelCheckpoint(
             dirpath=self.save_dir,
             filename="pretrain_epoch={epoch:02d}", 
@@ -379,21 +381,22 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 dec_inp = torch.cat([batch_y[:, :self.args.label_len, :], dec_inp], dim=1).float().to(device)
                 # encoder - decoder
                 # debug print
-                print(f"\n--- Loop {i} device check ---")
-                print(f"batch_x       : {batch_x.device}")
-                print(f"batch_y       : {batch_y.device}")
-                print(f"batch_x_mark  : {batch_x_mark.device}")
-                print(f"batch_y_mark  : {batch_y_mark.device}")
-                print(f"dec_inp       : {dec_inp.device}")
+                # print(f"\n--- Loop {i} device check ---")
+                # print(f"batch_x       : {batch_x.device}")
+                # print(f"batch_y       : {batch_y.device}")
+                # print(f"batch_x_mark  : {batch_x_mark.device}")
+                # print(f"batch_y_mark  : {batch_y_mark.device}")
+                # print(f"dec_inp       : {dec_inp.device}")
                 batch = torch.cat([batch_x, dec_inp], dim=1).to(device)
-                print(f"batch         : {batch.device}")
+                #print(f"batch         : {batch.device}")
                 # sample timesteps
                 t = torch.randint(0, self.model.timesteps, (batch_x.size(0),), device=device)
-                print(f"t             : {t.device}")
+                #print(f"t             : {t.device}")
 
                 if self.args.use_amp:
                     with torch.cuda.amp.autocast():
-                        outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                        z_start, pi, mu, log_var, comp_idx = self.model.encoder(batch, t=t, features=None)
+                        outputs = self.model.decoder(z_start)
                 else:
                     #outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
                     
@@ -432,10 +435,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
         preds = np.concatenate(preds, axis=0)
         trues = np.concatenate(trues, axis=0)
-        print('test shape:', preds.shape, trues.shape)
+        #print('test shape:', preds.shape, trues.shape)
         preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
         trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
-        print('test shape:', preds.shape, trues.shape)
+        #print('test shape:', preds.shape, trues.shape)
 
         # result save
         folder_path =  Path(self.save_dir) / "results"  / setting

@@ -1,0 +1,95 @@
+# 基础配置
+model:
+  type: exp_dynamight
+  params:
+    hidden_size: 128
+    num_layers: 4
+    dropout: 0.1
+  
+train:
+  max_epochs: 5000
+  learning_rate: 1e-3
+  gradient_clip_val: 1.0
+  use_validation_set: true
+  seasonal_patterns: hourly
+
+diffusion_config: diffusion_small_config
+
+
+task_name: long_term_forecast
+is_training: 1
+model_id: traffic_96_720
+stage: pretrain
+
+# 数据配置
+data:
+  root_path: ./temp/datasets/traffic
+  data_path: traffic.csv
+  target: OT
+  features: M
+  batch_size: 32
+  num_workers: 4
+  context_length: 720
+  prediction_length: 720
+  num_batches_per_epoch: 100
+
+# 模型配置
+hidden_size: 128
+num_layers: 4
+dropout: 0.1
+embed: timeF
+use_features: true
+use_lags: true
+normalization: none
+init_skip: true
+diffusion_mode: traditional
+num_components: 5
+
+# 训练配置
+learning_rate: 1e-3
+train_epochs: 5000
+patience: 3000
+use_amp: false
+lradj: type1
+inverse: false
+use_dtw: false
+batch_size: 32
+num_workers: 4
+lr: 1e-3
+
+# 设备配置
+use_gpu: true
+gpu: 0
+gpu_type: cuda
+use_multi_gpu: false
+device: cuda:0
+
+# 其他配置
+augmentation_ratio: 0
+des: Exp
+itr: 1
+seed: 42
+dataset: traffic
+freq: H
+setup: forecasting
+
+wandb:
+  enable: true
+  name: "chen_experiment_3"
+  project: "diffbyol"
+  entity: "956646192"
+# Experiment Configuration
+log_dir: "diffbyol"
+
+hydra:
+  # never change into a new directory; stay in your cwd
+  job:
+    chdir: false
+
+  # put all of Hydra's outputs under temp/<log_dir>/<project>/<run_name>
+  run:
+    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+
+# 运行模式
+run_mode: pretrain
+

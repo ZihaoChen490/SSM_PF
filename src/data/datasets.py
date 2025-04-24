@@ -55,6 +55,11 @@ default_dataset_writer = JsonLinesWriter()
 import pandas as pd
 from typing import Optional
 
+import os
+from pathlib import Path
+import tarfile
+from urllib import request
+
 
 def get_download_path() -> Path:
     """
@@ -535,10 +540,7 @@ def timestamp_to_index(sample):
     return global_idx
 
 
-import os
-from pathlib import Path
-import tarfile
-from urllib import request
+
 
 def get_gts_dataset(dataset_name, prediction_length):
     # Define the path for the dataset

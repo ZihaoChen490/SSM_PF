@@ -1,0 +1,65 @@
+# 基础配置
+model: god_dynamight
+task_name: long_term_forecast
+is_training: 1
+model_id: traffic_96_720
+
+# 数据配置
+root_path: ./temp/datasets/traffic
+data_path: traffic.csv
+features: M
+target: OT
+seq_len: 96
+label_len: 48
+pred_len: 720
+enc_in: 1
+dec_in: 1
+c_out: 1
+
+# 模型配置
+hidden_size: 128
+num_layers: 4
+dropout: 0.1
+embed: timeF
+seasonal_patterns: hourly
+
+# 扩散模型配置
+diffusion_config: diffusion_small_config
+normalization: mean
+use_features: False
+use_lags: True
+diffusion_mode: autoregressive
+sampler: DDPM
+sampler_params:
+  guidance: quantile
+  scale: 2
+num_samples: 100
+
+# 训练配置
+learning_rate: 1e-3
+batch_size: 32
+num_workers: 4
+train_epochs: 100
+patience: 3000
+use_amp: false
+lradj: type1
+inverse: false
+use_dtw: false
+gradient_clip_val: 1.0
+use_validation_set: true
+
+# 预训练配置
+pretrain_epochs: 5000
+load_pretrain_epochs: 4000
+do_pretrain: true
+
+# 设备配置
+use_gpu: true
+gpu: 0
+gpu_type: cuda
+use_multi_gpu: false
+
+# 其他配置
+augmentation_ratio: 0
+des: Exp
+itr: 1 
