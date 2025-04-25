@@ -90,7 +90,7 @@ class god_dynamight(pl.LightningModule):
         self.kl_weight = 0.8
         self.adv_weight =0.2
         self.diff_weight = 0.2
-        self.regularization_weight = 0.2
+        self.regularization_weight = 1.0
         self.save_hyperparameters()
         self.timesteps = min(timesteps, prediction_length)
         self.betas = diffusion_scheduler(self.timesteps)
