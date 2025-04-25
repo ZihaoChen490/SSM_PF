@@ -746,7 +746,7 @@ class DynamightEncoder(nn.Module):
         mu = mu_flat.view(B, T, self.num_components, latent_dim)           # [B, T, K, latent_dim]
         #print("mu shape:", mu.shape)
         log_var = log_var_flat.view(B, T, self.num_components, latent_dim)  # [B, T, K, latent_dim]
-        log_var = torch.clamp(log_var, min=-16, max=16)
+        log_var = torch.clamp(log_var, min=-16.0, max=8.0)
         #print("log_var shape:", log_var.shape)
         # 4. Compute standard deviation
         std = torch.exp(0.5 * log_var)  # [B, T, K, latent_dim]
