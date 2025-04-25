@@ -1,0 +1,37 @@
+data:
+  name: ETTh
+  filename: ../Dataset/Single-Sequence/ETTh.csv
+  num_rows: 2000
+
+preprocessing:
+  threshold: 1
+  device: cuda
+  seq_len: 24
+
+training_autoencoder:
+  channels: 64
+  hidden_size: 200
+  num_layers: 1
+  lr: 0.0002
+  weight_decay: 0.000001
+  n_epochs: 50000
+  batch_size: 50
+  min_beta: 0.00001
+  max_beta: 0.1
+  emb_dim: 128
+  time_dim: 8
+  lat_dim: 7
+
+training_diffusion:
+  hidden_dim: 200
+  num_layers: 2
+  diffusion_steps: 100
+  n_epochs: 50000
+  num_classes: ${training_autoencoder.lat_dim}
+
+plotting:
+  fig_width: 33.1
+  fig_height: 4.68
+  bins: 50
+  output: etth.png
+  dpi: 500
