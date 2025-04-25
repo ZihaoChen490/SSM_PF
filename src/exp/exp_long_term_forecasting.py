@@ -200,7 +200,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             max_epochs=max_epochs,
             callbacks=cbs,
             fast_dev_run=self.args.train.fast_dev_run,
-            num_sanity_val_steps=self.args.num_sanity_val_steps,
             accelerator='gpu' if torch.cuda.is_available() else None,
             devices=[int(self.args.device_config.device.split(':')[-1])],
             enable_progress_bar=True,
