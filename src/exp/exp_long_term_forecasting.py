@@ -19,6 +19,7 @@ from src.arch.god_dynamight import god_dynamight
 from src import diff_configs
 from src.exp.exp_basic import Exp_Basic
 from src.arch.exp_dynamight import ExpDynamight
+from src.callback import EvaluateCallback, EvalDiffusionCallback, EvalAutoregressiveDiffusionCallback, EvalPretrainCallback, EvalExpPretrainCallback
 
 
 class Exp_Long_Term_Forecast(Exp_Basic):
@@ -141,17 +142,26 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         """
         # load data
         _, train_loader = self._get_data('train')
-        _, val_loader   = self._get_data('val')
+        val_dataset, val_loader   = self._get_data('val')
         _, test_loader  = self._get_data('test')
 
         # set model modes
         self.model.pretrain_mode         = (mode == 'pretrain') if hasattr(self.model, 'pretrain_mode') else False
         self.model.joint_finetune_mode   = (mode == 'finetune') if hasattr(self.model, 'joint_finetune_mode') else False
-
+        cbs = []
         # callbacks & epochs
         os.makedirs(self.save_dir, exist_ok=True)
         if mode == 'pretrain':
             monitor, max_epochs = 'val_pretrain_mse', self.args.get('pretrain_epochs', 25)
+            eval_cb = EvalExpPretrainCallback(
+                test_loader=test_loader,
+                val_dataset=val_dataset,                # not used here
+                context_length=self.args.data.context_length,
+                prediction_length=self.args.data.prediction_length,
+                eval_every=30,
+                save_dir=self.save_dir,
+            )
+            cbs =[eval_cb]
         elif mode == 'diffusion':
             monitor, max_epochs = 'diffusion_loss', self.args.get('diffusion_epochs', 100)
         elif mode == 'finetune':
@@ -164,9 +174,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             filename=f"{mode}-{{epoch:02d}}",
             monitor=monitor, mode='min', save_top_k=1
         )
-
         prog_cb = RichProgressBar()
-        cbs = [ckpt_cb, prog_cb]
+        cbs = cbs+[ckpt_cb, prog_cb]
         if self.args.train.use_amp:
             early_cb = PLEarlyStopping(
                 monitor=monitor,
@@ -191,10 +200,14 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             max_epochs=max_epochs,
             callbacks=cbs,
             fast_dev_run=self.args.train.fast_dev_run,
+            num_sanity_val_steps=self.args.num_sanity_val_steps,
             accelerator='gpu' if torch.cuda.is_available() else None,
             devices=[int(self.args.device_config.device.split(':')[-1])],
-            precision=16 if self.args.train.use_amp else 32,
-        )
+            enable_progress_bar=True,
+            gradient_clip_val=self.args.get("gradient_clip_val", None),
+            log_every_n_steps=100,
+            precision=32,
+            )
 
         # run
         ckpt_file = Path(self.save_dir) / f"{mode}-epoch={max_epochs-1:02d}.ckpt"

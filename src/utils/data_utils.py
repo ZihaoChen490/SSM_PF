@@ -143,31 +143,6 @@ def prepare_dataset_and_transforms(cfg):
     model_type = cfg.model.type.lower()
     # 根据配置选择数据集加载方式
     if model_type == "exp_dynamight":
-        # 实验模式：使用Dataset_Custom加载数据
-        from src.data.data_factory import data_provider
-        from src.data.data_loader import Dataset_Custom
-        
-        # 设置数据集参数
-        # args = type('Args', (), {
-        #     'dataset': dataset_name,
-        #     'root_path': cfg.data.root_path,
-        #     'data_path': cfg.data.data_path,
-        #     'target': cfg.data.target,
-        #     'features': cfg.data.features,
-        #     'freq': freq,
-        #     'seq_len': context_length,
-        #     'label_len': context_length,
-        #     'pred_len': prediction_length,
-        #     'batch_size': cfg.data.batch_size,
-        #     'num_workers': cfg.data.num_workers,
-        #     'augmentation_ratio': 0,
-        #     'embed': 'timeF',
-        #     'setup': 'forecasting',
-        #     'diff_configs': cfg.diffusion_config,
-            
-        #})
-        
-        # 加载数据集
         train_data, train_loader = data_provider(cfg, 'train')
         val_data, val_loader = data_provider(cfg, 'val')
         test_data, test_loader = data_provider(cfg, 'test')

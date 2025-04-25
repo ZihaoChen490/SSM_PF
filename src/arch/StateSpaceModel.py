@@ -735,6 +735,7 @@ class DynamightEncoder(nn.Module):
         pi_logits = self.pi_linear(ssm_features)  # [B, T, num_components]
         # print("pi_logits shape:", pi_logits.shape)
         pi = torch.softmax(pi_logits, dim=-1)      # [B, T, num_components]
+        pi = pi.clamp(min=1e-6, max=1.0)
         #print("pi shape:", pi.shape)
         # 3. Predict mu and log_var in flattened form then reshape
         B, T, _ = ssm_features.shape
@@ -746,7 +747,7 @@ class DynamightEncoder(nn.Module):
         mu = mu_flat.view(B, T, self.num_components, latent_dim)           # [B, T, K, latent_dim]
         #print("mu shape:", mu.shape)
         log_var = log_var_flat.view(B, T, self.num_components, latent_dim)  # [B, T, K, latent_dim]
-        log_var = torch.clamp(log_var, min=-16, max=16)
+        log_var = torch.clamp(log_var, min=-12, max=8)
         #print("log_var shape:", log_var.shape)
         # 4. Compute standard deviation
         std = torch.exp(0.5 * log_var)  # [B, T, K, latent_dim]

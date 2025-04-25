@@ -435,6 +435,118 @@ class EvalPretrainCallback(Callback):
             return mse, mae
 
 
+
+class EvalExpPretrainCallback(Callback):
+    def __init__(
+        self,
+        test_loader,
+        val_dataset,
+        context_length: int,
+        prediction_length: int,
+        eval_every: int = 100,
+        save_dir: str = "eval",
+    ):
+        """
+        A Lightning callback to run a pure pretrain‐mode evaluation
+        on your ExpDynamight every `eval_every` epochs.
+        """
+        super().__init__()
+        self.test_loader = test_loader
+        self.val_dataset = val_dataset
+        self.eval_every = eval_every
+        self.save_dir = Path(save_dir)
+        self.context_length = context_length
+        self.prediction_length = prediction_length
+
+        self.save_dir.mkdir(parents=True, exist_ok=True)
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        epoch = pl_module.current_epoch
+        if (epoch + 1) % self.eval_every != 0:
+            return
+
+        device = pl_module.device
+        pl_module.eval()
+
+        # preserve & restore denoiser weights (if you use EMA)
+        orig_states = deepcopy(pl_module.denoiser.state_dict())
+
+        all_preds, all_trues = [], []
+        with torch.no_grad():
+            for batch in tqdm(self.test_loader, desc=f"[Eval] Epoch {epoch}"):
+                # move to GPU/CPU
+                batch = to_device(batch, device)
+
+                # ExpDynamight expects _extract_features to return (batch_x, batch_y, ... , features)
+                bx, by, bxm, bym, feats = pl_module._extract_features(batch)
+
+                # build full sequence x = [context ∥ future]
+                x_full = torch.cat([bx, by], dim=1)
+
+                # mask out future (since this is pure pretrain AE)
+                x_masked = x_full.clone()
+                x_masked[:, -self.prediction_length :, :] = 0.0
+
+                # encode & decode
+                t0 = torch.zeros(x_full.size(0), device=device, dtype=torch.long)
+                if pl_module.mode == "Gaussian":
+                    z, mu, log_var = pl_module.encoder(x_masked, t=t0, features=feats)
+                else:
+                    z, pi, mu, log_var, comp_idx = pl_module.encoder(
+                        x_masked, t=t0, features=feats
+                    )
+
+                recon = pl_module.decoder(z, feats)
+                # extract just the forecast portion
+                pred = recon[:, -self.prediction_length :, :].detach().cpu().numpy()
+
+                # ground truth future
+                true = by.detach().cpu().numpy()
+
+                all_preds.append(pred)
+                all_trues.append(true)
+
+        # restore denoiser
+        pl_module.denoiser.load_state_dict(orig_states)
+
+        # aggregate
+        preds = np.concatenate(all_preds, axis=0)
+        trues = np.concatenate(all_trues, axis=0)
+
+        # sanity check
+        assert preds.shape == trues.shape, f"{preds.shape} vs {trues.shape}"
+
+        # compute metrics
+        mae, mse, rmse, mape, mspe = metric(preds, trues)
+        print(f"[Epoch {epoch}]  PRETRAIN ⇒ MSE={mse:.4f}, MAE={mae:.4f}")
+
+        # save results
+        results_dir = self.save_dir / "pretrain"
+        results_dir.mkdir(exist_ok=True)
+        np.save(results_dir / f"preds_epoch{epoch}.npy", preds)
+        np.save(results_dir / f"trues_epoch{epoch}.npy", trues)
+        with open(results_dir / "metrics.txt", "a") as f:
+            f.write(f"epoch {epoch}: MSE={mse:.4f}, MAE={mae:.4f}\n")
+
+        # optionally log worst sample plot
+        plot_worst_pretrain_sample(
+            preds, trues,
+            epoch=epoch,
+            save_dir=results_dir,
+            mode=pl_module.diffusion_mode,
+            sample_idx=0
+        )
+
+        # log to WandB if available
+        if isinstance(trainer.logger, WandbLogger):
+            trainer.logger.experiment.log({
+                "pretrain_mse": mse,
+                "pretrain_mae": mae,
+                "epoch": epoch,
+            })
+
+        pl_module.train()
+
 class EvalDiffusionCallback(Callback):
     def __init__(
         self,

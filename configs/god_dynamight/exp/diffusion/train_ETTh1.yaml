@@ -1,0 +1,129 @@
+# === Defaults & Includes ===
+# load your diffusion presets by name
+diffusion_config: diffusion_small_config
+
+# === Model ===
+model:
+  type: exp_dynamight
+  params:
+    hidden_size:       128       # number of hidden units in SSM blocks
+    num_layers:        4         # number of residual/S4 blocks
+    dropout:           0.1       # dropout within backbone
+    enc_in:            1         # input channels (here 1 univariate)
+    c_out:             1         # output channels
+    diffusion_mode:    traditional  # traditional vs autoregressive
+    num_components:    5         # mixture components in encoder
+    use_features:      false     # whether to condition on extra features
+    use_lags:          false     # whether to append lagged inputs
+    normalization:     none      # “none” | “mean” | “zscore”
+    init_skip:         false     # whether to add skip‐connection at decoder init
+
+num_features: 4
+
+# === Data ===
+data:
+  root_path:              ./temp/datasets/ETTh1
+  data_path:              ETTh1.csv
+  setup:                  forecasting   # forecasting | anomaly_detection | classification
+  dataset:                ETTh1
+  target:                 OT
+  features:               S              # “S”: single series, “M”: multivariate, “MS”: mixed-static
+  freq:                   H              # hourly data
+  context_length:         96
+  label_length:           0
+  prediction_length:      720
+  batch_size:             32
+  num_workers:            4
+  num_batches_per_epoch:  100
+  embed: timeF
+  augmentation_ratio:     0
+
+# === Training ===
+train:
+  max_epochs:             5000
+  learning_rate:          1e-3
+  gradient_clip_val:      1.0
+  use_validation_set:     true
+  seasonal_patterns:      hourly
+  fast_dev_run:           false
+  patience:               3000         # early‐stop patience
+  use_amp:                false
+  lradj:                  type1
+  inverse:                false
+  use_dtw:                false
+
+pretrain:
+  epochs:  100
+  load_pretrain_epochs: 100
+
+diffusion:
+  epochs: 100
+  load_epochs: 0
+  sampler: ddpm
+  mode: traditional
+  sampler_params:
+    num_samples: 100
+
+finetune:
+  epochs: 100
+
+# === Optimizer & Scheduler ===
+optimizer:
+  name:   adam
+  lr:     ${train.learning_rate}
+
+scheduler:
+  name:       OneCycleLR
+  max_lr:     5e-4
+  total_steps:  (auto)      # Trainer will infer from steps_per_epoch * max_epochs
+
+# === Callbacks ===
+callbacks:
+  early_stopping:
+    enabled:     true
+    monitor:     val_pretrain_mse   # must match one of your logged metrics
+    mode:        min
+    patience:    ${train.patience}
+  model_checkpoint:
+    enabled:     true
+    monitor:     val_pretrain_mse
+    mode:        min
+    save_top_k:  1
+  rich_progress_bar:
+    enabled:     true
+
+# === Device ===
+device_config:
+  use_gpu:      true
+  gpu:          0
+  multi_gpu:    false
+  precision:    32
+  device:   cuda:0
+  gpu_type: cuda
+  use_multi_gpu: false
+  devices: None
+
+# === Logging / WandB ===
+wandb:
+  enable:       true
+  project:      diffbyol
+  entity:       "956646192"
+  name:         chen_experiment_3
+
+# where to write logs / checkpoints
+log_dir:        temp/${wandb.project}/${wandb.name}
+
+# === Hydra Settings ===
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: ${log_dir}
+
+# === Runtime ===
+run_mode:       diffusion
+stage:          diffusion
+task_name:      long_term_forecast
+model_id:       ETTh1_96_720
+is_training:    1
+seed:           42
