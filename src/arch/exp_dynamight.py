@@ -5,6 +5,7 @@ import torch.nn.functional as F
 from src.arch.StateSpaceModel import DynamightEncoder
 from src.arch.god_dynamight.model_utils import update_ema, compute_sample_weights, select_interesting_sample, safe_check
 from src.utils import get_lags_for_freq, extract, meta_pretrain, animate_diffusion_evolution,Figure_3_plot_diffusion, Figure_2_plot_pretrain, compare_encoder_modes
+from torch.distributions import Dirichlet, kl_divergence
 
 def kl_divergence_mixture(chosen_mu, chosen_log_var, pi, eps=1e-32):
     """
@@ -161,33 +162,44 @@ class ExpDynamight(god_dynamight):
         return total_loss
 
     def _diffusion_step(self, batch, batch_idx):
-        # standard one‐step DDPM or many‐step
-        batch_x, batch_y, batch_x_mark, batch_y_mark, features  = self._extract_features(batch)
-        # force one‐step diffusion t=0
-        x = torch.cat([batch_x, batch_y], dim=1)
-        t = torch.zeros(x.size(0), dtype=torch.long, device=self.device)
-        x_unmasked = x.clone()
-        mask_prob = self.mask_prob()
-        # sample random t for each sample
-        t = torch.randint(0, self.timesteps, (x.size(0),), device=self.device)
-        # mask out future
-        x_masked = x.clone()
-        x_masked[:, -self.prediction_length:, :] = 0
+        # unpack
+        bx, by, bxm, bym, feats = self._extract_features(batch)
+        x = torch.cat([bx, by], dim=1)
+        B = x.shape[0]
 
-        # get z_start from encoder
-        z_start, pi, mu, log_var, comp_idx = self.encoder(x_masked, t=t, features=features)
+        # pick random diffusion step
+        t_rand = torch.randint(0, self.timesteps, (B,), device=self.device)
+
+        # mask out future
+        x_mask = x.clone()
+        x_mask[:, -self.prediction_length:, :] = 0.0
+
+        # encode masked → z_start
+        z_start, pi, mu, log_var, _ = self.encoder(x_mask, t=t_rand, features=feats)
 
         if self.diffusion_mode == "traditional":
-            # need a full‐sequence encoding for "true" z
-            z_true, *_ = self.encoder(x, t=t, features=features)
-            elbo, _, _ = self.p_losses_traditional_v2(
-                z_start, t, z_true, features, loss_type="l2"
+            # we need z_true *and* x_true for rec_data, so run full‐sequence encoder
+            z_true, *_ = self.encoder(x, t=t_rand, features=feats)
+            x_true = x[:, -self.prediction_length:, :]
+            loss, z_dn, z_no, stats = self.p_losses_traditional_v2(
+                z_start, t_rand, z_true, feats,
+                x_true=x_true,
+                loss_type="l2",
+                kl_weight=self.kl_weight,
+                rec_weight=self.regularization_weight
             )
-        else:  # autoregressive
-            elbo, _, _ = self.p_losses_forecast(z_start, t, features)
-
-        self.log("diffusion_loss", elbo, prog_bar=True)
-        return elbo
+            self.log_dict(stats, on_step=True, prog_bar=False)
+        elif self.diffusion_mode=="autoregressive":
+            # ---- single‐encode autoregressive loss ----
+            # build the full sequence [context ∥ future]
+            x_full = torch.cat([bx, by], dim=1)
+            loss = self.p_losses_forecast_autoreg_once(x_full,
+                features=feats, w_dsm=self.dsm_weight,  w_kl=self.kl_weight,
+                w_rec=self.regularization_weight,)
+        else:
+            raise ValueError("Unknown diffusion mode: %s" % self.diffusion_mode)
+        self.log("diffusion_loss", loss, prog_bar=True)
+        return loss
 
     def _finetune_step(self, batch, batch_idx):
         # joint VAE + diffusion losses
@@ -198,147 +210,440 @@ class ExpDynamight(god_dynamight):
         # joint_training_step already logs joint_total, joint_recon, etc.
         return out["loss"]
 
+    def p_losses_traditional_v2(
+        self,
+        z_start: torch.Tensor,      # [B, T, C], clean latent (context ∥ future)
+        t: torch.Tensor,            # [B], timestep(s)
+        z_true: torch.Tensor,       # [B, T, C], “ground-truth” latent from full sequence
+        features: torch.Tensor,     # [B, T, F]
+        x_true: torch.Tensor = None,           # [B, T, C] or [B, T, D] true data for reconstruction
+        loss_type: str = "l2",
+        reduction: str = "mean",
+        kl_weight: float = 1e-2,
+        rec_weight: float = 1.0,
+    ):
+        """
+        Single-step guided diffusion loss on the *future* region, plus
+        (1) a KL penalty D_KL[q(z_future|.) || N(0,I)]
+        (2) an optional reconstruction loss in data space via x_true.
+        """
+        import torch.nn.functional as F
 
+        device = z_start.device
+        B, T, C = z_start.shape
+        L = self.context_length
+
+        # 1) mask: only future frames contribute
+        mask = torch.zeros_like(z_start)
+        mask[:, L:, :] = 1.0
+
+        # 2) noise and forward
+        ε = torch.randn_like(z_start)
+        z_noisy = self.q_sample(z_start=z_start, t=t, noise=ε)
+
+        # 3) predict noise
+        ε_pred = self.denoiser(z_noisy, t, features)
+
+        # 4) compute posterior mean estimate
+        def _gather(arr):
+            out = arr.gather(0, t.cpu())  # [B]
+            return out.view(B,1,1).to(device)
+        α_t  = _gather(self.alphas)
+        αc_t = _gather(self.alphas_cumprod)
+        σ_t  = torch.sqrt(1 - αc_t)
+        z_denoised = (z_noisy - σ_t * ε_pred) / torch.sqrt(α_t)
+
+        # 5) DSM (denoising score matching) loss on noise (future only)
+        if   loss_type=="l1": dsm = F.l1_loss(ε_pred*mask,   ε*mask,   reduction=reduction)
+        elif loss_type=="l2": dsm = F.mse_loss(ε_pred*mask,  ε*mask,   reduction=reduction)
+        else:                dsm = F.smooth_l1_loss(ε_pred*mask, ε*mask, reduction=reduction)
+
+        # 6) latent‐space reconstruction: force z_denoised→z_true on future only
+        rec_latent = F.mse_loss((z_denoised - z_true)*mask, torch.zeros_like(z_start), reduction=reduction)
+
+        # 7) KL penalty on the *predicted* future posterior
+        #    assume encoder gave us mu, log_var (from last forward pass)
+        #    we can recompute per‐component or single‐Gaussian; here single:
+        mu_f = z_true  .mean(dim=1, keepdim=True)  # or pass mu/log_var in as args
+        logv = ( (z_true - mu_f)**2 ).mean(dim=1).log()  # crude estimate
+        # standard formula D_KL(N(mu,σ²)‖N(0,1))
+        kl = 0.5 * torch.mean(mu_f**2 + torch.exp(logv) - 1 - logv, dim=[1,2])
+        kl = kl.mean()  # scalar
+
+        # 8) data‐space reconstruction (optional)
+        if x_true is not None:
+            # decode only the future portion of z_denoised
+            full = self.decoder(z_denoised, features)
+            x_rec = full[:, L:, :]
+            rec_data = F.mse_loss(x_rec, x_true, reduction=reduction)
+        else:
+            rec_data = torch.tensor(0.0, device=device)
+        self.guidance_scale = 0.6
+        # 9) total
+        total = dsm \
+              + self.guidance_scale * rec_latent \
+              + kl_weight * kl \
+              + rec_weight * rec_data
+
+        return total, z_denoised, z_noisy, {
+            'dsm': dsm, 'rec_latent': rec_latent, 'kl': kl, 'rec_data': rec_data
+        }
+        
     def validation_step(self, batch, batch_idx):
         device = next(self.denoiser.parameters()).device
+        bx, by, bxm, bym, feats = self._extract_features(batch)
 
-        # 1) unpack & build features
-        # extract inputs & features
-        batch_x, batch_y, batch_x_mark, batch_y_mark, features  = self._extract_features(batch)
-        # force one‐step diffusion t=0
-        x = torch.cat([batch_x, batch_y], dim=1)
-        t = torch.zeros(x.size(0), dtype=torch.long, device=self.device)
-        #print('hey, this is pretrain step')
-        mask_prob = self.mask_prob()
-        if torch.rand(1).item() < mask_prob:
-            x[:, -self.prediction_length:, :] = torch.zeros_like(x[:, -self.prediction_length:, :])
-        # forward & reconstruct
-        z, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
-        x_recon = self.decoder(z, features)
-        
-        
-        
-        if x.dim() > 3:
-            x = x.squeeze(2)
-        batch_size = x.size(0)
+        # build full x = [context ∥ future]
+        x = torch.cat([bx, by], dim=1)
+        B = x.size(0)
 
-        # ground‐truth future (B, H, 1)
-        true_future = batch_y
-
-        # pretrain mode: full‐sequence reconstruction
+        # 1) PRETRAIN‐MODE (full‐sequence AE)
         if self.pretrain_mode:
-            # mask out the future
+            # mask out future
             x_mask = x.clone()
             x_mask[:, -self.prediction_length :, :] = 0.0
 
-            # encode & decode
-            t0 = torch.zeros(batch_size, dtype=torch.long, device=device)
+            t0 = torch.zeros(B, dtype=torch.long, device=device)
             if self.mode == "Gaussian":
-                z, mu, log_var = self.encoder(x_mask, t=t0, features=features)
+                z, mu, log_var = self.encoder(x_mask, t=t0, features=feats)
             else:
-                z, pi, mu, log_var, comp_idx = self.encoder(x_mask, t=t0, features=features)
-            recon = self.decoder(z, features)
+                z, pi, mu, log_var, comp_idx = self.encoder(x_mask, t=t0, features=feats)
+            recon = self.decoder(z, feats)
 
-            # compute metrics over the *entire* sequence
             mse = F.mse_loss(recon, x)
             mae = F.l1_loss(recon, x)
-
-            self.log("val_pretrain_mse", mse,    prog_bar=True, on_epoch=True)
-            self.log("val_pretrain_mae", mae,    prog_bar=True, on_epoch=True)
+            self.log("val_pretrain_mse", mse, prog_bar=True, on_epoch=True)
+            self.log("val_pretrain_mae", mae, prog_bar=True, on_epoch=True)
             return {"val_pretrain_mse": mse, "val_pretrain_mae": mae}
 
-        # pure-diffusion mode
-        if not self.joint_finetune_mode:
-            # 1) mask input for diffusion
-            x_mask = x.clone()
-            x_mask[:, -self.prediction_length :, :] = 0.0
+        # 2) DIFFUSION‐MODE
+        # mask input for diffusion
+        x_unmask = x.clone()
+        x_unmask[:, -self.prediction_length :, :] = 0.0
 
-            # 2) encode masked → latent
-            t_rand = torch.randint(0, self.timesteps, (batch_size,), device=device)
+        # random diffusion step
+        t_rand = torch.randint(0, self.timesteps, (B,), device=device)
+
+        # encode masked → z_start
+        if self.mode == "Gaussian":
+            z_start, mu, log_var = self.encoder(x_unmask, t=t_rand, features=feats)
+        else:
+            z_start, pi, mu, log_var, comp_idx = self.encoder(x_unmask, t=t_rand, features=feats)
+
+        if self.diffusion_mode == "traditional":
+            # need z_true (full‐seq encode) and x_true (future data) for full loss
             if self.mode == "Gaussian":
-                z_start, mu, log_var = self.encoder(x_mask, t=t_rand, features=features)
+                z_true, _, _ = self.encoder(x, t=t_rand, features=feats)
             else:
-                z_start, pi, mu, log_var, comp_idx = self.encoder(x_mask, t=t_rand, features=features)
+                z_true, pi2, mu2, log_var2, _ = self.encoder(x, t=t_rand, features=feats)
+            # extract true future data
+            x_true = x[:, -self.prediction_length :, :]
 
-            # 3a) traditional: one‐step ELBO + decode forecast
-            if self.diffusion_mode == "traditional":
-                # need z_true to compute ELBO
-                if self.mode == "Gaussian":
-                    z_true, _, _ = self.encoder(x, t=t_rand, features=features)
-                else:
-                    z_true, pi2, mu2, log_var2, _ = self.encoder(x, t=t_rand, features=features)
+            # now get our losses + stats
+            loss, z_dn, z_no, stats = self.p_losses_traditional_v2(
+                z_start, t_rand, z_true, feats,
+                x_true=x_true,
+                loss_type="l2",
+                kl_weight=self.kl_weight,
+                rec_weight=self.regularization_weight
+            )
+            # decode forecast
+            full_recon  = self.decoder(z_dn, feats)
+            pred_future = full_recon[:, -self.prediction_length :, :]
 
-                elbo, z_denoised, noise = self.p_losses_traditional_v2(
-                    z_start, t_rand, z_true, features, loss_type="l2"
-                )
-                # decode forecast
-                full_recon = self.decoder(z_denoised, features)
-                pred_future = full_recon[:, -self.prediction_length :, :]
+            # log the DSM / KL / rec pieces
+            self.log_dict({
+                "val_dsm"         : stats["dsm"],
+                "val_rec_latent"  : stats["rec_latent"],
+                "val_kl"          : stats["kl"],
+                "val_rec_data"    : stats["rec_data"],
+            }, on_epoch=True, prog_bar=False)
 
-            # 3b) autoregressive: roll your own loop + decode
-            else:  # "autoregressive"
-                z = z_start
-                for i in reversed(range(self.timesteps)):
-                    t_i = torch.full((batch_size,), i, device=device, dtype=torch.long)
-                    z = self.p_sample_autoregressive(z, t_i, t_index=i, features=features)
-                full_recon   = self.decoder(z, features)
-                pred_future  = full_recon[:, -self.prediction_length :, :]
-                elbo = torch.tensor(0.0, device=device)  # or skip ELBO logging if you like
+        else:  # autoregressive
+            # simple many‐step loop
+            # z = z_start
+            # for i in reversed(range(self.timesteps)):
+            #     t_i = torch.full((B,), i, device=device, dtype=torch.long)
+            #     z = self.p_sample_autoregressive(z, t_i, t_index=i, features=feats)
+            # full_recon  = self.decoder(z, feats)
+            # pred_future = full_recon[:, -self.prediction_length :, :]
+            # loss = torch.tensor(0.0, device=device)
+            # # no extra stats in AR mode
+            # self.log("val_kl", torch.tensor(0.0, device=device), on_epoch=True)
+            # self.log("val_dsm", torch.tensor(0.0, device=device), on_epoch=True)
+            # self.log("val_rec_latent", torch.tensor(0.0, device=device), on_epoch=True)
+            # self.log("val_rec_data", torch.tensor(0.0, device=device), on_epoch=True)
+            x_full = torch.cat([bx, by], dim=1)
+            loss = self.p_losses_forecast_autoreg_once(
+                x_full,
+                features=feats,
+                w_dsm=self.dsm_weight,
+                w_kl=0.0,              # you may disable KL in pure forecasting
+                w_rec=0.0,             # and/or reconstruction if not needed
+            )
+            # log zeros for the stats that don't apply
+            self.log_dict({
+                "val_kl":          0.0,
+                "val_dsm":         0.0,
+                "val_rec_latent":  0.0,
+                "val_rec_data":    0.0,
+            }, on_epoch=True, prog_bar=False)
+        # 3) forecast metrics (both modes)
+        true_future = by
+        mse = F.mse_loss(pred_future, true_future)
+        mae = F.l1_loss(pred_future, true_future)
 
-            # 4) metric on forecast region only
-            mse = F.mse_loss(pred_future, true_future)
-            mae = F.l1_loss(pred_future, true_future)
-
-            self.log("val_diffusion_elbo", elbo,    prog_bar=False, on_epoch=True)
-            self.log("val_diffusion_mse", mse,     prog_bar=True,  on_epoch=True)
-            self.log("val_diffusion_mae", mae,     prog_bar=True,  on_epoch=True)
-            return {
-                "val_diffusion_elbo": elbo,
-                "val_diffusion_mse":  mse,
-                "val_diffusion_mae":  mae,
-            }
-
-        # joint-finetune mode: combine everything
-        # here we simply reconstruct the full sequence *and* forecast
-        # and report both sets of metrics
-        # mask with some stochasticity as in train
-        x_joint = x.clone()
-        mask_prob = self.mask_prob()
-        if torch.rand(1).item() < mask_prob:
-            x_joint[:, -self.prediction_length :, :] = 0.0
-
-        # encode+denoise as in your joint_training_step, then decode full
-        # (for brevity reuse joint_training_step to get losses)
-        out = self.joint_training_step(batch, batch_idx)
-        full_recon = self.decoder(out["z_denoised"], features) if "z_denoised" in out else None
-
-        # if you stored z_denoised there; otherwise re‐encode & decode
-        # then split forecast vs context:
-        if full_recon is None:
-            # fallback: just do one‐step autoencoder
-            t0 = torch.zeros(batch_size, dtype=torch.long, device=device)
-            z0, *_ = self.encoder(x_joint, t=t0, features=features)
-            full_recon = self.decoder(z0, features)
-
-        pred_full   = full_recon
-        pred_future = pred_full[:, -self.prediction_length :, :]
-
-        mse_full = F.mse_loss(pred_full, x)
-        mae_full = F.l1_loss(pred_full, x)
-        mse_fut  = F.mse_loss(pred_future, true_future)
-        mae_fut  = F.l1_loss(pred_future, true_future)
-
-        self.log("val_finetune_mse_full", mse_full, prog_bar=False, on_epoch=True)
-        self.log("val_finetune_mae_full", mae_full, prog_bar=False, on_epoch=True)
-        self.log("val_finetune_mse_fut",  mse_fut,  prog_bar=True,  on_epoch=True)
-        self.log("val_finetune_mae_fut",  mae_fut,  prog_bar=True,  on_epoch=True)
+        self.log("val_diffusion_elbo", loss,    prog_bar=False, on_epoch=True)
+        self.log("val_diffusion_mse",  mse,     prog_bar=True,  on_epoch=True)
+        self.log("val_diffusion_mae",  mae,     prog_bar=True,  on_epoch=True)
 
         return {
-            "val_finetune_mse_full": mse_full,
-            "val_finetune_mae_full": mae_full,
-            "val_finetune_mse_fut":  mse_fut,
-            "val_finetune_mae_fut":  mae_fut,
+            "val_diffusion_elbo": loss,
+            "val_diffusion_mse":  mse,
+            "val_diffusion_mae":  mae,
         }
+
+
+    def p_losses_forecast_autoreg_once(
+        self,
+        x:        torch.Tensor,   # [B, T+H, F]  full sequence
+        features: torch.Tensor=None,
+        w_dsm:    float=1.0,
+        w_kl:     float=1.0,
+        w_rec:    float=1.0,
+    ):
+        """
+        Autoregressive latent diffusion but only ENCODE ONCE:
+        1) encode full [context ∥ future] → z_full, mu_full, logvar_full  
+        2) split z_full into z_context (first T) and z_true_future (next H)  
+        3) for i in 0..H-1: diffuse on z_true_future[:,i], denoise, decode → x_pred_i  
+        4) accumulate DSM, KL, and data‐reconstruction losses  
+        """
+        B, total_len, _ = x.shape
+        T = self.context_length
+        H = total_len - T
+        device = x.device
+
+        # --- 1) single full‐sequence encode ---
+        # we force t=0 here since we only need posterior params  
+        t0 = torch.zeros(B, dtype=torch.long, device=device)
+        if self.mode == "Gaussian":
+            z_full, mu_full, logvar_full = self.encoder(x, t=t0, features=features)
+            # wrap into Dirichlet‐style posterior if you actually use Dirichlet
+            # here for simplicity we treat (mu, logvar) as Gaussian
+        else:
+            z_full, pi_full, mu_full, logvar_full, _ = self.encoder(x, t=t0, features=features)
+
+        # split context vs true future latents
+        z_context       = z_full[:, :T]      # [B, T, D]
+        z_true_future   = z_full[:, T:]      # [B, H, D]
+        mu_future       = mu_full[:, T:]     # [B, H, D]
+        logvar_future   = logvar_full[:, T:] # [B, H, D]
+
+        # for Dirichlet prior, define once:
+        # alpha_prior = self.dirichlet_prior.to(device)  # e.g. [D]
+        # pz = Dirichlet(alpha_prior)
+
+        total_loss = 0.0
+
+        # --- 3) roll forward in latent space ---
+        for i in range(H):
+            # true latent for this step
+            mu_t      = mu_future[:, i]       # [B, D]
+            logvar_t  = logvar_future[:, i]   # [B, D]
+
+            # --- posterior q(z_t) (Gaussian or Dirichlet) ---
+            if self.mode == "Gaussian":
+                # Gaussian posterior
+                std_t = torch.exp(0.5 * logvar_t)
+                qz = torch.distributions.Normal(mu_t, std_t)
+                z_t = qz.rsample()                        # reparameterize
+                # KL vs standard normal
+                kl_step = torch.distributions.kl_divergence(
+                    qz, torch.distributions.Normal(0, 1)
+                ).mean()
+            else:
+                # Dirichlet posterior
+                alpha_t = torch.nn.Softplus()(mu_t) + 1e-3  # ensure positivity
+                qz = Dirichlet(alpha_t)
+                z_t = qz.rsample()                          # [B, D]
+                # Dirichlet KL
+                alpha_prior = self.dirichlet_prior.to(device)
+                pz = Dirichlet(alpha_prior)
+                kl_step = kl_divergence(qz, pz).mean()
+
+            # --- DSM loss on latent noise ---
+            noise    = torch.randn_like(z_t)
+            z_noisy  = z_t + noise
+            noise_pred = self.denoiser(z_noisy, t0, features)  # t0 since single step
+            dsm_step = F.mse_loss(noise_pred, noise)
+
+            # --- denoise & decode to data space ---
+            z_dn    = z_noisy - noise_pred
+            # decoder takes full latent trajectory in your design; here we pass context+this z_dn
+            # assume decoder signature: decoder(z_seq, features)
+            full_z_seq = torch.cat([z_context, z_dn.unsqueeze(1)], dim=1)  # [B, T+1, D]
+            x_pred_seq = self.decoder(full_z_seq, features)               # [B, T+1, F]
+            x_pred_t   = x_pred_seq[:, -1, :]                             # [B, F]
+
+            # true data step
+            x_true_t   = x[:, T + i, :]                                    # [B, F]
+            rec_step   = F.mse_loss(x_pred_t, x_true_t)
+
+            # accumulate
+            total_loss = total_loss + (w_kl * kl_step + w_dsm * dsm_step + w_rec * rec_step)
+
+            # append predicted latent to context for next iteration
+            z_context = torch.cat([z_context, z_dn.unsqueeze(1)], dim=1)
+
+        # average over H steps
+        total_loss = total_loss / H
+        return total_loss
+
+    def test_step(self, batch, batch_idx):
+        device = next(self.denoiser.parameters()).device
+        bx, by, bxm, bym, feats = self._extract_features(batch)
+        
+        # build full x = [context ∥ future]
+        x = torch.cat([bx, by], dim=1)
+        B = x.size(0)
+
+        # 1) PRETRAIN-MODE: autoencoder on full sequence
+        if self.pretrain_mode:
+            x_mask = x.clone()
+            x_mask[:, -self.prediction_length:, :] = 0.0
+
+            t0 = torch.zeros(B, dtype=torch.long, device=device)
+            if self.mode == "Gaussian":
+                z, mu, log_var = self.encoder(x_mask, t=t0, features=feats)
+            else:
+                z, pi, mu, log_var, comp_idx = self.encoder(x_mask, t=t0, features=feats)
+            recon = self.decoder(z, feats)
+
+            target = x
+            mse = F.mse_loss(recon, target)
+            mae = F.l1_loss(recon, target)
+            self.log("test_pretrain_mse", mse, prog_bar=True, on_epoch=True)
+            self.log("test_pretrain_mae", mae, prog_bar=True, on_epoch=True)
+            return {"test_pretrain_mse": mse, "test_pretrain_mae": mae}
+
+        # 2) PURE-DIFFUSION-MODE
+        if not self.joint_finetune_mode:
+            # mask out future for input
+            x_unmask = x.clone()
+            x_unmask[:, -self.prediction_length:, :] = 0.0
+
+            # random t
+            t_rand = torch.randint(0, self.timesteps, (B,), device=device)
+
+            # encode
+            if self.mode == "Gaussian":
+                z_start, mu, log_var = self.encoder(x_unmask, t=t_rand, features=feats)
+            else:
+                z_start, pi, mu, log_var, comp_idx = self.encoder(x_unmask, t=t_rand, features=feats)
+
+            if self.diffusion_mode == "traditional":
+                # get z_true
+                if self.mode == "Gaussian":
+                    z_true, _, _ = self.encoder(x, t=t_rand, features=feats)
+                else:
+                    z_true, pi2, mu2, log_var2, _ = self.encoder(x, t=t_rand, features=feats)
+                # true future data
+                x_true = x[:, -self.prediction_length:, :]
+
+                # compute one‐step ELBO + stats
+                loss, z_dn, z_no, stats = self.p_losses_traditional_v2(
+                    z_start, t_rand, z_true, feats,
+                    x_true=x_true,
+                    loss_type="l2",
+                    kl_weight=self.kl_weight,
+                    rec_weight=self.regularization_weight
+                )
+                # decode forecast
+                full_recon  = self.decoder(z_dn, feats)
+                pred_future = full_recon[:, -self.prediction_length:, :]
+
+                # log breakdowns
+                self.log_dict({
+                    "test_dsm"        : stats["dsm"],
+                    "test_rec_latent" : stats["rec_latent"],
+                    "test_kl"         : stats["kl"],
+                    "test_rec_data"   : stats["rec_data"],
+                }, on_epoch=True, prog_bar=False)
+
+            else:  # autoregressive
+                # z = z_start
+                # for i in reversed(range(self.timesteps)):
+                #     t_i = torch.full((B,), i, device=device, dtype=torch.long)
+                #     z = self.p_sample_autoregressive(z, t_i, t_index=i, features=feats)
+                # full_recon  = self.decoder(z, feats)
+                # pred_future = full_recon[:, -self.prediction_length:, :]
+                # loss = torch.tensor(0.0, device=device)
+                # # zero out stats
+                # self.log_dict({
+                #     "test_dsm": 0.0,
+                #     "test_rec_latent": 0.0,
+                #     "test_kl": 0.0,
+                #     "test_rec_data": 0.0,
+                # }, on_epoch=True, prog_bar=False)
+                x_full = torch.cat([bx, by], dim=1)
+                loss = self.p_losses_forecast_autoreg_once(
+                    x_full,
+                    features=feats,
+                    w_dsm=self.dsm_weight,
+                    w_kl=0.0,
+                    w_rec=0.0, )
+                # stat placeholders
+                self.log_dict({
+                    "test_dsm":         0.0,
+                    "test_rec_latent":  0.0,
+                    "test_kl":          0.0,
+                    "test_rec_data":    0.0,                }, on_epoch=True, prog_bar=False)
+            # forecast metrics
+            true_future = by
+            mse = F.mse_loss(pred_future, true_future)
+            mae = F.l1_loss(pred_future, true_future)
+            self.log("test_diffusion_elbo", loss, prog_bar=False, on_epoch=True)
+            self.log("test_diffusion_mse",  mse,  prog_bar=True,  on_epoch=True)
+            self.log("test_diffusion_mae",  mae,  prog_bar=True,  on_epoch=True)
+            return {
+                "test_diffusion_elbo": loss,
+                "test_diffusion_mse":  mse,
+                "test_diffusion_mae":  mae,
+            }
+
+        # 3) JOINT-FINETUNE-MODE
+        # delegate to your joint step if you wish
+        out = self.joint_training_step(batch, batch_idx)
+        self.log("test_joint_total", out["loss"], prog_bar=True, on_epoch=True)
+        return {"test_joint_total": out["loss"]}
+
+
+
+    def test_epoch_end(self, outputs):
+        """
+        outputs is a list of dicts, each one returned from test_step.
+        We look for whichever keys are present, stack them and log the mean.
+        """
+        # pick the right keys
+        if self.pretrain_mode:
+            mse_key, mae_key = "test_pretrain_mse", "test_pretrain_mae"
+        elif not self.joint_finetune_mode:
+            mse_key, mae_key = "test_diffusion_mse", "test_diffusion_mae"
+        else:
+            # only joint_total in joint mode
+            vals = torch.stack([o["test_joint_total"] for o in outputs])
+            self.log("test_joint_total_avg", vals.mean(), prog_bar=True)
+            return
+
+        # stack up all the per-batch values
+        mses = torch.stack([o[mse_key] for o in outputs])
+        maes = torch.stack([o[mae_key] for o in outputs])
+
+        # log their averages
+        self.log(f"{mse_key}_avg", mses.mean(), prog_bar=True)
+        self.log(f"{mae_key}_avg", maes.mean(), prog_bar=True)
+
 
 
     def validation_epoch_end(self, outputs):

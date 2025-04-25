@@ -434,14 +434,12 @@ class god_dynamight(pl.LightningModule):
         device = z_start.device
         B, T, C = z_start.shape
         L = self.context_length
-
         # 1) Create mask: 1 on forecast frames, 0 on context
         mask = torch.zeros_like(z_start, device=device)
         mask[:, L:, :] = 1.0
 
         # 2) Sample fresh noise
         ε = torch.randn_like(z_start)
-
         # 3) One‑step forward q(z1 | z0)
         #    assume alphas & betas are length‑T schedules, but we only use t=1
         z_noisy = self.q_sample(z_start=z_start, t=t, noise=ε)
@@ -460,21 +458,21 @@ class god_dynamight(pl.LightningModule):
         σ_t   = torch.sqrt(1 - αc_t)               # √(1-α₁)
 
         # 5) Posterior mean µₚₒₛₜ = (z_noisy - σ_t * ε_pred) / √α_t
-        z_denoised = (z_noisy - σ_t * ε_pred) / torch.sqrt(α_t)
+        z_denoised = (z_true - σ_t * ε_pred) / torch.sqrt(α_t)
 
         # 6) DSM loss on predicted noise, only on forecast region
         if loss_type == "l1":
-            dsm = F.l1_loss(ε_pred*mask, ε*mask, reduction=reduction)
+            dsm = F.l1_loss(ε_pred, ε, reduction=reduction)
         elif loss_type == "l2":
-            dsm = F.mse_loss(ε_pred*mask, ε*mask, reduction=reduction)
+            dsm = F.mse_loss(ε_pred, ε, reduction=reduction)
         else:
-            dsm = F.smooth_l1_loss(ε_pred*mask, ε*mask, reduction=reduction)
+            dsm = F.smooth_l1_loss(ε_pred, ε, reduction=reduction)
 
         # 7) Reconstruction loss: encourage z_denoised to match z_true on forecast
-        rec = F.mse_loss(z_denoised, z_true, reduction=reduction)
+        rec = F.mse_loss(z_denoised, z_start, reduction=reduction)
 
         λ = getattr(self, "guidance_scale", 1.0)
-        total_loss = dsm + λ * rec
+        total_loss = dsm + λ * rec 
 
         return total_loss, z_denoised, z_noisy
 

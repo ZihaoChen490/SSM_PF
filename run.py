@@ -116,6 +116,7 @@ def train_diffusion(cfg: DictConfig):
         raise ValueError(f"Unsupported model type: {cfg.model.type}")
 
 
+
 def train_finetune(cfg: DictConfig):
     seed_everything(cfg.seed, workers=True)
     wandb_logger = WandbLogger(
@@ -264,23 +265,6 @@ def test_finetune(cfg: DictConfig, test: bool = True):
         raise ValueError(f"Unsupported model type: {cfg.model.type}")
 
 
-# ------------------ Experiment Launcher ------------------ #
-
-def run_experiment(cfg: DictConfig):
-    if cfg.run_mode == 'pretrain':
-        train_pretrain(cfg)
-    elif cfg.run_mode == 'train':
-        train_diffusion(cfg)
-    elif cfg.run_mode == 'finetune':
-        train_finetune(cfg)
-    elif cfg.run_mode == 'test_pretrain':
-        test_pretrain(cfg)
-    elif cfg.run_mode == 'test_diffusion':
-        test_diffusion(cfg)
-    elif cfg.run_mode == 'test_finetune':
-        test_finetune(cfg)
-    else:
-        raise ValueError(f"Unknown run_mode: {cfg.run_mode}")
 
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name=None)
@@ -478,50 +462,7 @@ def train_pretrain(cfg):
         raise ValueError(f"Unknown model type: {cfg.model.type}")
 
 
-def train_diffusion(cfg):
-    pl.seed_everything(cfg.seed, workers=True)
-    wandb_logger = WandbLogger(
-        project=cfg.wandb.project,
-        name=f"{cfg.wandb.name}-diffusion",
-        entity=cfg.wandb.entity
-    )
 
-    if cfg.model.type == 'god_dynamight':
-        # Prepare data loaders (could be same as pretrain or specialized for diffusion)
-        train_loader, val_loader = prepare_train_dataloader(cfg, mode='diffusion')
-        # Lightning module with diffusion mode
-        model = GodDynaLightningModule(
-            cfg,
-            pretrain_mode=False,
-            diffusion_mode=cfg.diffusion_mode  # handles 'traditional' vs 'autoregressive'
-        )
-
-        checkpoint_cb = ModelCheckpoint(
-            monitor='val_loss',
-            mode='min',
-            save_top_k=1,
-            dirpath=cfg.checkpoint_dir,
-            filename='diffusion-{epoch:02d}-{val_loss:.4f}'
-        )
-        trainer = pl.Trainer(
-            logger=wandb_logger,
-            callbacks=[checkpoint_cb],
-            max_epochs=cfg.epochs
-        )
-        trainer.fit(model, train_loader, val_loader)
-
-    elif cfg.model.type == 'exp_dynamight':
-        import wandb as _wandb
-        _wandb.init(
-            project=cfg.wandb.project,
-            name=f"{cfg.wandb.name}-diffusion",
-            entity=cfg.wandb.entity
-        )
-        exp = Exp_Long_Term_Forecast(cfg)
-        exp.train(setting=cfg.wandb.name, mode='diffusion')
-        _wandb.finish()
-    else:
-        raise ValueError(f"Unknown model type: {cfg.model.type}")
 
 
 def train_finetune(cfg):
@@ -1155,12 +1096,20 @@ def run_experiment(config: DictConfig):
         train_pretrain(config)
     elif config.get("run_mode") == "test_pretrain":
         test_pretrain(config, test=True)
-    elif config.get("run_mode") == "diffusion":
+    elif config.get("run_mode") == "diffusion" or config.get("run_mode") == "train_diffusion":
         train_diffusion(config)
     elif config.get("run_mode") == "test_diffusion":
         test_diffusion(config, test=True)
+    elif config.get("run_mode") == "finetune" or config.get("run_mode") == "train_finetune":
+        train_finetune(config)
+    elif config.get("run_mode") == "test_finetune":
+        test_finetune(config, test=True)
     else:
         raise ValueError(f"Unknown run mode: {config.get('run_mode')}")
+
+
+
+
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name=None)
 def main(cfg: DictConfig):
