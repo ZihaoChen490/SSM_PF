@@ -10,7 +10,7 @@ def get_configs(dataset, name):
     }
 
     traffic_config_dict = {
-        'ddpm_d': get_elec_ddpm_discrete_config(),
+        'ddpm_d': get_traffic_ddpm_discrete_config(),
         'ddpm_c': get_elec_ddpm_cont_config(),
         'smld_d': get_elec_smld_discrete_config(),
         'smld_c': get_elec_smld_cont_config(),

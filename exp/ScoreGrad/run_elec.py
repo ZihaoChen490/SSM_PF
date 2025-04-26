@@ -107,7 +107,7 @@ def main():
     dataset_test  = test_grouper(dataset.test)
 
     estimator = ScoreGradEstimator(
-        input_size=config.input_size,
+        input_size=1, #config.input_size,
         freq=dataset.metadata.freq,
         prediction_length=dataset.metadata.prediction_length,
         target_dim=int(dataset.metadata.feat_static_cat[0].cardinality),
