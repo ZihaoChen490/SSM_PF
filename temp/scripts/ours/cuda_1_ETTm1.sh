@@ -42,6 +42,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     data.data_path=${data_path} \
     data.target=${target} \
     data.features=${features} \
+    train.inverse=true \
     #> "$OUTDIR/train.log" 2>&1
 
 
