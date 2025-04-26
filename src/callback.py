@@ -368,7 +368,7 @@ class EvalPretrainCallback(Callback):
             ):
                 pl_module.denoiser.load_state_dict(state_dict, strict=True)
                 pl_module.to(device)
-                ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_{pl_module.diffusion_mode}_epoch_{pl_module.current_epoch}.ckpt"
+                ckpt_path_2 = Path(trainer.default_root_dir) / f"{pl_module.mode}_epoch_{pl_module.current_epoch}.ckpt"
                 torch.save(
                     pl_module.state_dict(),
                     ckpt_path_2,
@@ -457,7 +457,7 @@ class EvalExpPretrainCallback(Callback):
         self.save_dir = Path(save_dir)
         self.context_length = context_length
         self.prediction_length = prediction_length
-
+        self.label_len = 0
         self.save_dir.mkdir(parents=True, exist_ok=True)
 
     def on_train_epoch_end(self, trainer, pl_module):
@@ -472,7 +472,6 @@ class EvalExpPretrainCallback(Callback):
         mode = getattr(self, "mode", "pretrain")  # 或根据你的 callback 初始化传入
         test_loader = self.test_loader
         test_data = getattr(self, "test_data", None)
-        args = pl_module.args if hasattr(pl_module, "args") else self.args
 
         preds, trues = [], []
         with torch.no_grad():
@@ -483,11 +482,11 @@ class EvalExpPretrainCallback(Callback):
                 x_mark = x_mark.float().to(device)
                 y_mark = y_mark.float().to(device)
                 dec_inp = torch.cat([
-                    y[:, : args.label_len, :],
-                    torch.zeros_like(y[:, -args.data.prediction_length :, :])
+                    y[:, : self.label_len, :],
+                    torch.zeros_like(y[:, -self.prediction_length :, :])
                 ], dim=1).to(device)
                 t = torch.randint(0, pl_module.model.timesteps, (x.size(0),), device=device)
-                if not getattr(args, "use_features", False):
+                if not pl_module.model.use_features:
                     features = None
                 else:
                     features = torch.cat([x_mark, y_mark], dim=1)
@@ -495,30 +494,30 @@ class EvalExpPretrainCallback(Callback):
                 if mode == "pretrain":
                     z_start, *_ = pl_module.model.encoder(torch.cat([x, dec_inp], dim=1), t=t, features=features)
                     outputs = pl_module.model.decoder(z_start)
-                    outputs = outputs[:, -args.data.prediction_length:, :].cpu().numpy()
-                    batch_y = y[:, -args.data.prediction_length:, :].cpu().numpy()
+                    outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
+                    batch_y = y[:, -self.prediction_length:, :].cpu().numpy()
                     outputs = outputs.detach().cpu().numpy()
                     batch_y = batch_y.detach().cpu().numpy()
                 elif mode == "diffusion" or mode == "finetune":
                     full_x = torch.cat([x, y], dim=1)
                     x_mask = full_x.clone()
-                    x_mask[:, -args.data.prediction_length:, :] = 0.0
+                    x_mask[:, -self.prediction_length:, :] = 0.0
                     t_rand = torch.randint(0, pl_module.model.timesteps, (x.size(0),), device=device)
-                    z_start, *_ = pl_module.model.encoder(x_mask, t=t_rand, features=None)
+                    z_start, *_ = pl_module.model.encoder(x_mask, t=t_rand, features=features)
                     outputs = pl_module.model.decoder(z_start)
-                    outputs = outputs[:, -args.data.prediction_length:, :].cpu().numpy()
-                    batch_y = y[:, -args.data.prediction_length:, :].cpu().numpy()
+                    outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
+                    batch_y = y[:, -self.prediction_length:, :].cpu().numpy()
                     outputs = outputs.detach().cpu().numpy()
                     batch_y = batch_y.detach().cpu().numpy()
                 else:
                     raise ValueError(f"Unknown mode: {mode}")
 
-                if test_data is not None and hasattr(test_data, "scale") and getattr(args, "inverse", False):
+                if test_data is not None and test_data.scale and pl_module.args.inverse:
                     shape = batch_y.shape
                     outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
                     batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
 
-                fdim = -1 if args.features == 'MS' else 0
+                fdim = -1 if pl_module.model.features == 'MS' else 0
                 pred = outputs[:, :, fdim:]
                 true = batch_y[:, :, fdim:]
                 preds.append(pred)
