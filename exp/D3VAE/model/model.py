@@ -45,6 +45,13 @@ class diffusion_generate(nn.Module):
         """
         Output the generative results.
         """
+        device = next(self.parameters()).device
+        print('past_time_feat', past_time_feat.device,device)
+        device_gen = next(self.generative.parameters()).device
+        print('generative',device_gen)
+        assert past_time_feat.device   == device, f"past_time_feat on {past_time_feat.device}"
+        assert future_time_feat.device == device, f"future_time_feat on {future_time_feat.device}"
+        assert t.device                == device, f"t on {t.device}"
         time_feat, _ = self.rnn(past_time_feat)
         input = torch.cat([time_feat, past_time_feat], axis=-1)
         output, y_noisy, total_c = self.diffusion.log_prob(input, future_time_feat, t)
@@ -112,6 +119,10 @@ class denoise_net(nn.Module):
         # Embed the original time series.
         input = self.embedding(past_time_feat,  past_time_feat_mark)  # [B, T, *]
         output, y_noisy, total_c = self.diffusion_gen(input, future_time_feat, t) 
+        # cr = nn.MSELoss(reduction='mean') 
+        # mse_loss=cr(output.sample(), y_noisy)
+        # mse_loss.backward()
+                #loss1 = - torch.mean(torch.sum(recon, axis=[1, 2, 3]))
         #check_device(self.diffusion_gen, device)
         # Score matching.
         sigmas_t = self.extract(self.sigmas, t, y_noisy.shape)
@@ -119,15 +130,15 @@ class denoise_net(nn.Module):
         y_noisy1 = output.sample().float().detach()   # now a leaf, no grad
         y_noisy1 = y_noisy1.requires_grad_(True)
         E = self.score_net(y_noisy1).sum()  
-        print("y_noisy1", y_noisy1.device)
-        print("y", y.device)
-        print("E", E.device)
-        grad_x = torch.autograd.grad(E, y_noisy1, create_graph=True)[0]
-        print("grad_x", grad_x.device)
+        # print("y_noisy1", y_noisy1.device)
+        # print("y", y.device)
+        # print("E", E.device)
+        grad_x = torch.autograd.grad(E, y_noisy1)[0]
+        #print("grad_x", grad_x.device)
         # The Loss of multi-scale score mathching.
         loss = torch.mean(torch.sum(((y-y_noisy1.detach())+grad_x*0.001)**2*sigmas_t, [1,2,3])).float()
-        print('loss', loss.device)
-        loss=loss.detach()
+        #print('loss', loss.device)
+        loss = loss.requires_grad_(True)
         return  output, y_noisy, total_c, loss
     
     def pred(self, x, mark):

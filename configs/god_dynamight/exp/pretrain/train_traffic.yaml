@@ -52,9 +52,20 @@ train:
   inverse:                false
   use_dtw:                false
 
-pretrain_epochs:  1000
-diffusion_epochs: 100
-finetune_epochs: 100
+pretrain:
+  epochs:  100
+  load_pretrain_epochs: 100
+
+diffusion:
+  epochs: 100
+  load_epochs: 0
+  sampler: ddpm
+  mode: traditional
+  sampler_params:
+    num_samples: 100
+
+finetune:
+  epochs: 100
 
 # === Optimizer & Scheduler ===
 optimizer:

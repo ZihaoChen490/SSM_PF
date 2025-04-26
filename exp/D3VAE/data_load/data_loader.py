@@ -5,8 +5,9 @@ Authors:
 """
 import os
 import pandas as pd
-import paddle
-from paddle.io import Dataset, DataLoader
+import torch
+from torch import nn
+from torch.utils.data import Dataset, DataLoader
 from utils.timefeatures import time_features
 import warnings
 warnings.filterwarnings('ignore')
@@ -19,18 +20,24 @@ class StandardScaler(object):
         self.std = 1.
     
     def fit(self, data):
-        self.mean = data.mean(0)
-        self.std = data.std(0)
+        self.mean = data.mean(axis=0)
+        self.std  = data.std(axis=0)
 
     def transform(self, data):
-        mean = paddle.to_tensor(self.mean).type_as(data).to(data.device) if paddle.is_tensor(data) else self.mean
-        std = paddle.to_tensor(self.std).type_as(data).to(data.device) if paddle.is_tensor(data) else self.std
+        if isinstance(data, torch.Tensor):
+            mean = torch.from_numpy(self.mean).to(data.device).type_as(data)
+            std  = torch.from_numpy(self.std).to(data.device).type_as(data)
+        else:
+            return (data - self.mean) / self.std
         return (data - mean) / std
 
     def inverse_transform(self, data):
-        mean = paddle.to_tensor(self.mean).type_as(data).to(data.device) if paddle.is_tensor(data) else self.mean
-        std = paddle.to_tensor(self.std).type_as(data).to(data.device) if paddle.is_tensor(data) else self.std
-        return (data * std) + mean
+        if isinstance(data, torch.Tensor):
+            mean = torch.from_numpy(self.mean).to(data.device).type_as(data)
+            std  = torch.from_numpy(self.std).to(data.device).type_as(data)
+            return data * std + mean
+        else:
+            return data * self.std + self.mean
 
 
 # class Dataset_Custom(Dataset):
@@ -127,27 +134,6 @@ class StandardScaler(object):
 
 
 
-class StandardScaler(object):
-
-    def __init__(self):
-        self.mean = 0.
-        self.std = 1.
-    
-    def fit(self, data):
-        self.mean = data.mean(0)
-        self.std = data.std(0)
-
-    def transform(self, data):
-        mean = paddle.to_tensor(self.mean).type_as(data).to(data.device) if paddle.is_tensor(data) else self.mean
-        std = paddle.to_tensor(self.std).type_as(data).to(data.device) if paddle.is_tensor(data) else self.std
-        return (data - mean) / std
-
-    def inverse_transform(self, data):
-        mean = paddle.to_tensor(self.mean).type_as(data).to(data.device) if paddle.is_tensor(data) else self.mean
-        std = paddle.to_tensor(self.std).type_as(data).to(data.device) if paddle.is_tensor(data) else self.std
-        return (data * std) + mean
-
-
 class Dataset_Custom(Dataset):
 
     def __init__(self, root_path, flag='train', size=None, features='S', data_path='ETTh1.csv', target='OT', scale=True,
@@ -158,10 +144,10 @@ class Dataset_Custom(Dataset):
         self.seq_len = size[0]
         self.pred_len = size[1]
         # init
-        assert flag in ['train', 'test', 'val']
+        assert flag in ('train','val','test')
         type_map = {'train':0, 'val':1, 'test':2}
         self.set_type = type_map[flag]
-        
+        self.flag     = flag
         self.features = features
         self.target = target
         self.scale = scale
@@ -177,10 +163,11 @@ class Dataset_Custom(Dataset):
     def __read_data__(self):
         self.scaler = StandardScaler()
         df_raw = pd.read_csv(os.path.join(self.root_path, self.data_path))
-        length = len( df_raw)*self.percentage
-        num_train = int(length*0.7)
-        num_test = int(length*0.2)
-        num_vali = int(length*0.1)
+        length = int(len( df_raw)*self.percentage)
+        N_use   = int(length * self.percentage)
+        num_train = int(N_use*0.7)
+        num_test = int(N_use*0.2)
+        num_vali = N_use - num_train - num_test
         # num_vali = len(df_raw) - num_train - num_test
         border1s = [0, num_train-self.seq_len, num_train+num_vali-self.seq_len]
         border2s = [num_train, num_train+num_vali, num_train+num_vali+num_test]
@@ -230,6 +217,11 @@ class Dataset_Custom(Dataset):
         seq_y = self.data_y[r_begin:r_end, -1:]
         seq_x_mark = self.data_stamp[s_begin:s_end]
         seq_y_mark = self.data_stamp[r_begin:r_end]
+
+        seq_x  = torch.from_numpy(seq_x).float()
+        seq_y  = torch.from_numpy(seq_y).float()
+        seq_x_mark = torch.from_numpy(seq_x_mark).float()
+        seq_y_mark = torch.from_numpy(seq_y_mark).float()
 
         return seq_x, seq_y, seq_x_mark, seq_y_mark
         

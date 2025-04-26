@@ -10,7 +10,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 #from .resnet import Res12_Quadratic
-from utils.metric import MSE
 
 
 def get_beta_schedule(beta_schedule, beta_start, beta_end, num_diffusion_timesteps):
@@ -157,9 +156,6 @@ class GaussianDiffusion(nn.Module):
         # default to Gaussian noise if not provided, then move to same device
         noise  = default(noise,  lambda: torch.randn_like(x_start)).to(device)
         noise1 = default(noise1, lambda: torch.randn_like(y_target)).to(device)
-
-        
-
         x_noisy = self.q_sample(x_start=x_start, t=t, noise=noise)
        
         y_noisy = self.q_sample_target(y_target=y_target, t=t, noise=noise1)
@@ -170,6 +166,9 @@ class GaussianDiffusion(nn.Module):
         logits, total_c = self.generative(x_noisy)
         
         output = self.generative.decoder_output(logits)
+        # cr = torch.nn.MSELoss(reduction='mean')
+        # loss = cr(output.sample(), y_noisy)
+        # loss.backward()
         return output, y_noisy, total_c
 
     def log_prob(self, x_input, y_target, time):

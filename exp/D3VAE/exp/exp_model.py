@@ -142,31 +142,28 @@ class Exp_Model(Exp_Basic):
                 batch_y = batch_y[..., -self.args.target_dim:].float().to(self.device)
                 t = torch.randint(0, self.diff_step, (batch_x.shape[0],), device=self.device).long()
                 # Data type casting
-                print(f"\n[Epoch {epoch} Step {i}]"
-                      f" batch_x:{batch_x.device}"
-                      f" x_mark:{x_mark.device}"
-                      f" batch_y:{batch_y.device}")
-                print(f"t:{t.device}")
+                # print(f"\n[Epoch {epoch} Step {i}]"
+                #       f" batch_x:{batch_x.device}"
+                #       f" x_mark:{x_mark.device}"
+                #       f" batch_y:{batch_y.device}")
+                # print(f"t:{t.device}")
                 output, y_noisy, total_c, loss2 = self.denoise_net(batch_x, x_mark, batch_y, t)
-                print(f"  [Forward] output.sample() on {output.sample().device},"
-                      f" y_noisy on {y_noisy.device},"
-                      f" total_c on {total_c.device},"
-                      f" loss2 on {loss2.device}")
 
                 recon = output.log_prob(y_noisy)
-                print('recon:', recon.device)
+                #print('recon:', recon.device)
                 mse_loss = criterion(output.sample(), y_noisy)
 
                 loss1 = - torch.mean(torch.sum(recon, axis=[1, 2, 3]))
                 # The bigger total correlation means better disentanglement.
+                #loss = total_c.mean() #+ total_c#mse_loss
                 loss = loss1*self.args.psi + loss2*self.args.lambda1 + mse_loss - self.args.gamma*total_c
-                print(f"  [Loss] loss1:{loss1.device}, mse_loss:{mse_loss.device}, total loss:{loss.device}")
+                #print(f"  [Loss] loss1:{loss1.device}, mse_loss:{mse_loss.device}, total loss:{loss.device}")
+                #loss.backward()
                 all_loss.append(loss.item())
-                loss.backward()
                 clip_grad.clip_grad_norm_(self.denoise_net.parameters(), max_norm=1.0)
                 denoise_optim.step()
                 denoise_optim.zero_grad()  # Zero out the gradients after the update
-                all_loss1.append(loss1.item()*self.args.psi )
+                #all_loss1.append(loss1.item()*self.args.psi )
                 all_loss2.append(loss2.item()*self.args.lambda1)
                 mse.append(mse_loss.item())
                 if i%40==0:
