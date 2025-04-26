@@ -51,7 +51,6 @@ def sample_normal_jit(mu, sigma):
     # eps = dist.sample(shape=mu.shape).cuda()
     eps = torch.randn_like(mu)
     z = mu + torch.exp(.5*sigma) * eps 
-    
     return z, eps
 
 
@@ -65,6 +64,8 @@ class Normal(object):
             self.sigma = self.sigma * temp
 
     def sample(self):
+        print('self.mu:', self.mu.device)
+        print('self.sigma:', self.sigma.device)
         return sample_normal_jit(self.mu, self.sigma)
 
     def sample_given_eps(self, eps):
@@ -75,17 +76,20 @@ class Normal(object):
         Compute log‐probability of `samples` under N(self.mu, self.sigma^2).
         Ensures the constant term lives on the same device & dtype as sigma.
         """
+        print(f"[DEBUG Normal.log_p] samples:{samples.device}, μ:{self.mu.device}, σ:{self.sigma.device}", flush=True)
+        if not (samples.device == self.mu.device == self.sigma.device):
+            raise RuntimeError(
+                    f"Device mismatch in Normal.log_p: "
+                    f"samples on {samples.device}, mu on {self.mu.device}, sigma on {self.sigma.device}"
+                )
         # 1) create the normalization constant on the right device
-        const = torch.tensor(
-            -0.5 * math.log(2 * math.pi),
-            device=self.sigma.device,
-            dtype=self.sigma.dtype,
-        )
+        const = -0.5 * torch.log(    torch.tensor(2 * math.pi, device=self.sigma.device, dtype=self.sigma.dtype))
         # 2) standardize
         normalized = (samples - self.mu) / self.sigma
         # 3) compute elementwise log‐prob
         #    −0.5 * normalized^2 + const − log(sigma)
         log_p = -0.5 * normalized.pow(2) + const - torch.log(self.sigma)
+        print('log_p:', log_p.device)
         return log_p
 
     def kl(self, normal_dist):
@@ -105,10 +109,18 @@ class NormalDecoder:
         self.dist = Normal(self.mu, self.log_sigma)
 
     def log_prob(self, samples):
+        assert self.mu.device == samples.device == self.log_sigma.device
+        #loss=samples.sum()
+        #loss.backward()
+        #print(f'[DEBUG NormalDecoder.log_prob] samples:{samples.device}, μ:{self.mu.device}, σ:{self.sigma.device}', flush=True)
         return self.dist.log_p(samples)
 
     def sample(self,):
         x, _ = self.dist.sample()
+        # grad = torch.ones_like(x, device=x.device)
+        # x.backward(grad)        
+        # print('x:', x.device)
+        #x =x.sum().backward()
         return x
 
 
@@ -123,8 +135,16 @@ def log_density_gaussian(sample, mu, logvar):
     logvar: Tensor or np.ndarray or float
         Log variance.
     """
+    print(f"[DEBUG log_density_gaussian] sample:{sample.device}, mu:{mu.device}, logvar:{logvar.device}", flush=True)
+    if not (sample.device == mu.device == logvar.device):
+        raise RuntimeError(
+            f"Device mismatch in log_density_gaussian: "
+            f"sample on {sample.device}, mu on {mu.device}, logvar on {logvar.device}"
+        )
     device = sample.device
-    const = torch.tensor( -0.5 * math.log(2 * math.pi),  device=device)
+    const = -0.5 * torch.log(
+    torch.tensor(2 * math.pi, device=sample.device, dtype=sample.dtype))
+
     # we clamp mu and logvar into [-1, 1].
     mu = soft_clamp1(mu)
     logvar = soft_clamp1(logvar)
@@ -140,7 +160,7 @@ def log_density_gaussian(sample, mu, logvar):
     
     # The obtained loss_p_z need to scale again to avoid anomal data points.
     loss_p_z = ((loss_p_z - torch.min(loss_p_z))/(torch.max(loss_p_z)-torch.min(loss_p_z))).mean()
-
+    
     return loss_p_z
 
 
@@ -311,7 +331,7 @@ class Encoder(nn.Module):
         s = self.prior_ftr0.unsqueeze(0) # random value
         batch_size = z.shape[0]
         s = s.expand((batch_size, -1, -1, -1))
-        total_c = 0
+        total_c = torch.tensor(0., device=z.device)
         for cell in self.dec_tower:
             if cell.cell_type == 'combiner_dec':
                 if idx_dec > 0:

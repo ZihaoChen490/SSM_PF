@@ -134,7 +134,7 @@ class Conv2D(nn.Conv2d):
     def forward(self, x):
         # do data based initialization
         self.weight_normalized = self.normalize_weight()
-        print(f"Conv2D got x.device={x.device}, weight.device={self.weight_normalized.device}")
+        #print(f"Conv2D got x.device={x.device}, weight.device={self.weight_normalized.device}")
         # print(self.weight_normalized.shape)
         bias = self.bias
         return F.conv2d(x, self.weight_normalized, bias, self.stride,
