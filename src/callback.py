@@ -485,15 +485,15 @@ class EvalExpPretrainCallback(Callback):
                     y[:, : self.label_len, :],
                     torch.zeros_like(y[:, -self.prediction_length :, :])
                 ], dim=1).to(device)
-                t = torch.randint(0, pl_module.model.timesteps, (x.size(0),), device=device)
-                if not pl_module.model.use_features:
+                t = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
+                if not pl_module.use_features:
                     features = None
                 else:
                     features = torch.cat([x_mark, y_mark], dim=1)
 
                 if mode == "pretrain":
-                    z_start, *_ = pl_module.model.encoder(torch.cat([x, dec_inp], dim=1), t=t, features=features)
-                    outputs = pl_module.model.decoder(z_start)
+                    z_start, *_ = pl_module.encoder(torch.cat([x, dec_inp], dim=1), t=t, features=features)
+                    outputs = pl_module.decoder(z_start)
                     outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
                     batch_y = y[:, -self.prediction_length:, :].cpu().numpy()
                     outputs = outputs.detach().cpu().numpy()
@@ -502,9 +502,9 @@ class EvalExpPretrainCallback(Callback):
                     full_x = torch.cat([x, y], dim=1)
                     x_mask = full_x.clone()
                     x_mask[:, -self.prediction_length:, :] = 0.0
-                    t_rand = torch.randint(0, pl_module.model.timesteps, (x.size(0),), device=device)
-                    z_start, *_ = pl_module.model.encoder(x_mask, t=t_rand, features=features)
-                    outputs = pl_module.model.decoder(z_start)
+                    t_rand = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
+                    z_start, *_ = pl_module.encoder(x_mask, t=t_rand, features=features)
+                    outputs = pl_module.decoder(z_start)
                     outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
                     batch_y = y[:, -self.prediction_length:, :].cpu().numpy()
                     outputs = outputs.detach().cpu().numpy()
@@ -517,7 +517,7 @@ class EvalExpPretrainCallback(Callback):
                     outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
                     batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
 
-                fdim = -1 if pl_module.model.features == 'MS' else 0
+                fdim = -1 if pl_module.features == 'MS' else 0
                 pred = outputs[:, :, fdim:]
                 true = batch_y[:, :, fdim:]
                 preds.append(pred)
