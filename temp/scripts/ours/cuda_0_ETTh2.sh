@@ -36,6 +36,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     pretrain.epochs=1000 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=0.5 \
+    train.inverse=true \
     train.use_validation_set=true \
     data.root_path=${root_path} \
     data.data_path=${data_path} \

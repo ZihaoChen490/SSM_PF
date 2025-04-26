@@ -45,7 +45,9 @@ class ExpDynamight(god_dynamight):
         diffusion_mode="traditional",
         joint_finetune_mode=False,
         num_components=5,
-        num_features=None
+        num_features=None,
+        task_feat='S',
+        inverse =False
     ):
         super().__init__(
             backbone_parameters=backbone_parameters,
@@ -69,6 +71,8 @@ class ExpDynamight(god_dynamight):
             num_components=num_components,
             num_features=num_features
         )
+        self.task_feat = task_feat
+        self.inverse = inverse
         # if num_features is not None:
         #     num_features = num_features
         # # self.input_dim = backbone_parameters["input_dim"]

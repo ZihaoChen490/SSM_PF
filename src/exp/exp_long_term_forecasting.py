@@ -74,7 +74,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 lr=self.args.train.learning_rate,
                 init_skip=self.args.model.params.init_skip,
                 num_components=self.args.model.params.num_components,
-                diffusion_mode=self.args.model.params.diffusion_mode,).to(self.device).float()
+                diffusion_mode=self.args.model.params.diffusion_mode,
+                task_feat=self.args.data.features).to(self.device).float()
 
         self.model.save_dir = self.save_dir
         return self.model
@@ -182,7 +183,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # load data
         _, train_loader = self._get_data('train')
         val_dataset, val_loader   = self._get_data('val')
-        _, test_loader  = self._get_data('test')
+        test_dataset, test_loader  = self._get_data('test')
         val_loader   = val_loader if self.args.train.use_validation_set else None
 
         # set model modes
@@ -200,6 +201,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 prediction_length=self.args.data.prediction_length,
                 eval_every=50,
                 save_dir=self.save_dir,
+                mode =mode,
+                test_data = test_dataset,
             )
             cbs =[eval_cb]
         elif mode == 'diffusion':

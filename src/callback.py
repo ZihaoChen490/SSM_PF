@@ -445,6 +445,9 @@ class EvalExpPretrainCallback(Callback):
         prediction_length: int,
         eval_every: int = 100,
         save_dir: str = "eval",
+        mode: str = "pretrain",
+        test_data=None,
+        label_len: int = 0,
     ):
         """
         A Lightning callback to run a pure pretrain‐mode evaluation
@@ -508,12 +511,12 @@ class EvalExpPretrainCallback(Callback):
                 else:
                     raise ValueError(f"Unknown mode: {mode}")
 
-                if test_data is not None and test_data.scale and pl_module.args.inverse:
+                if test_data is not None and test_data.scale and pl_module.inverse:
                     shape = batch_y.shape
                     outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
                     batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
 
-                fdim = -1 if pl_module.features == 'MS' else 0
+                fdim = -1 if pl_module.task_feat == 'MS' else 0
                 pred = outputs[:, :, fdim:]
                 true = batch_y[:, :, fdim:]
                 preds.append(pred)
