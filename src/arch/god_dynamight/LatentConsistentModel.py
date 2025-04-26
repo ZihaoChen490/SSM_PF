@@ -88,7 +88,7 @@ class god_dynamight(pl.LightningModule):
 
         self.regularization = 'kl'
         self.kl_weight = 0.8
-        self.adv_weight =0.2
+        self.adv_weight =0.4
         self.diff_weight = 0.2
         self.regularization_weight = 1.0
         self.save_hyperparameters()
@@ -495,7 +495,6 @@ class god_dynamight(pl.LightningModule):
             z_denoised_guided (torch.Tensor): The denoised latent after applying guidance.
             z_noisy (torch.Tensor): The noisy latent from the forward process.
         """
-        import torch.nn.functional as F
         device = next(self.denoiser.parameters()).device
         B, T, C = z_start.shape
         context_length = self.context_length
@@ -1023,13 +1022,6 @@ class god_dynamight(pl.LightningModule):
     
     def autoencoder_training_step(self, batch, batch_idx):
         device = next(self.encoder.parameters()).device
-        # print('batch["future_time_feat"]', batch["future_time_feat"].shape)
-        # print('batch["past_observed_values"]', batch["past_observed_values"].shape)
-        # print('batch["past_time_feat"]', batch["past_time_feat"].shape)
-        # print('batch["past_target"]', batch["past_target"].shape)
-
-        # for key, value in batch.items():
-        #     print(f"Key: {key}, Shape: {value.shape}")
         x, _, features = self._extract_features(batch)
         if x.dim() > 3:
             x = x.squeeze(2)
@@ -1082,9 +1074,9 @@ class god_dynamight(pl.LightningModule):
             meta_pretrain(self, x_unmasked, x_recon,recon_loss , batch, batch_idx, t, features=features)
             Figure_2_plot_pretrain(self, x_unmasked, x_recon, batch, batch_idx, t, features=features)
         safe_check(total_loss, "total_loss")
-        self.log("autoencoder_recon_loss", recon_loss)
-        self.log("autoencoder_adv_loss", adv_loss)
-        self.log("autoencoder_kl_loss", kl_loss)
+        self.log("ae_recon_loss", recon_loss)
+        self.log("ae_adv_loss", adv_loss)
+        self.log("ae_kl_loss", kl_loss)
         return total_loss
 
 
@@ -1355,8 +1347,8 @@ class god_dynamight(pl.LightningModule):
             features = None
         #print('x', x.shape)
         #print('scale', scale.shape)
-        if features is not None:
-            print('features', features.shape)
+        # if features is not None:
+        #     print('features', features.shape)
         return x, scale[:, :, None], features
 
     @torch.no_grad()

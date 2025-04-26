@@ -18,7 +18,21 @@ data_dict = {
     'UEA': UEAloader
 }
 
+class CachedIterable:
+    def __init__(self, iterable):
+        self.iterable = iterable
+        self.cache = []
+        self._cached = False
 
+    def __iter__(self):
+        if self._cached:
+            yield from self.cache
+        else:
+            for item in self.iterable:
+                self.cache.append(item)
+                yield item
+            self._cached = True
+            
 def data_provider(args, flag):
     data = "custom" if args.data.dataset in {"traffic", "electricity", "weather"} else args.data.dataset        
     Data = data_dict[data]
@@ -85,5 +99,6 @@ def data_provider(args, flag):
             num_workers=args.data.num_workers or 8,
             pin_memory=True,
             drop_last=drop_last)
+        data_loader = CachedIterable(data_loader)
         return data_set, data_loader
 

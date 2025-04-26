@@ -20,7 +20,7 @@ from src import diff_configs
 from src.exp.exp_basic import Exp_Basic
 from src.arch.exp_dynamight import ExpDynamight
 from src.callback import EvaluateCallback, EvalDiffusionCallback, EvalAutoregressiveDiffusionCallback, EvalPretrainCallback, EvalExpPretrainCallback
-
+from src.utils.dtw_metric import accelerated_dtw
 
 class Exp_Long_Term_Forecast(Exp_Basic):
     def __init__(self, args):
@@ -91,8 +91,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
     def vali(
         self, 
+        test_data,
         loader, 
-        criterion: nn.Module
+        criterion: nn.Module,
+        mode="pretrain",
     ) -> float:
         """
         Validation step outside Lightning: computes avg loss over loader
@@ -100,34 +102,71 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         self.model.eval()
         losses = []
         self.args.label_len = 0
+        # criterion
+        criterion = self._select_criterion()
+        # get preds/trues
+        preds, trues = [], []
         with torch.no_grad():
             for batch in loader:
-                batch_x, batch_y, batch_x_mark, batch_y_mark = batch
-                batch_x = batch_x.float().to(self.device)
-                batch_y = batch_y.float().to(self.device)
-                batch_x_mark = batch_x_mark.float().to(self.device)
-                batch_y_mark = batch_y_mark.float().to(self.device)
-
-                # prepare input for diffusion encoder
+                x, y, x_mark, y_mark = batch
+                x = x.float().to(self.device)
+                y = y.float().to(self.device)
+                x_mark = x_mark.float().to(self.device)
+                y_mark = y_mark.float().to(self.device)
                 dec_inp = torch.cat([
-                    batch_y[:, : self.args.label_len, :],
-                    torch.zeros_like(batch_y[:, -(self.args.data.prediction_length- self.args.label_len) :, :])
-                ], dim=1).to(self.device)
+                        y[:, : self.args.label_len, :],
+                        torch.zeros_like(y[:, -self.args.data.prediction_length :, :])
+                    ], dim=1).to(self.device)
+                t = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
+                if not self.use_features:
+                    features = None
+                else:
+                    features = torch.cat([x_mark, y_mark], dim=1)
 
-                # forward pass
-                t = torch.randint(0, self.model.timesteps, (batch_x.size(0),), device=self.device)
-                z_start, pi, mu, log_var, comp_idx = self.model.encoder(
-                    torch.cat([batch_x, dec_inp], dim=1),
-                    t=t,
-                    features=None
-                )
-                outputs = self.model.decoder(z_start)
+                if mode == "pretrain":
+                    t0 = torch.zeros(x.shape[0], dtype=torch.long, device=self.device)
+                    z_start, *_ = self.model.encoder(torch.cat([x, dec_inp], dim=1), t=t0, features=features)
+                    outputs = self.model.decoder(z_start)
+                    outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                    batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                    outputs = outputs.detach().cpu().numpy()
+                    batch_y = batch_y.detach().cpu().numpy()
+                elif mode == "diffusion" or mode == "finetune":
+                    full_x = torch.cat([x, y], dim=1)
+                    x_mask = full_x.clone()
+                    x_mask[:, -self.args.data.prediction_length:, :] = 0.0
+                    t_rand = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
+                    z_start, *_ = self.model.encoder(x_mask, t=t_rand, features=None)
+                    outputs = self.model.decoder(z_start)
+                    outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                    batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                    outputs = outputs.detach().cpu().numpy()
+                    batch_y = batch_y.detach().cpu().numpy()
+                else:
+                    raise ValueError(f"Unknown mode: {mode}")
+
+                if test_data.scale and self.args.inverse:
+                    shape = batch_y.shape
+                    outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
+                    batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
+
                 fdim = -1 if self.args.features == 'MS' else 0
-                pred = outputs[:, -self.args.data.prediction_length:, fdim:]
-                true = batch_y[:, -self.args.data.prediction_length:, fdim:]
 
-                loss = criterion(pred, true)
-                losses.append(loss.item())
+                pred = outputs[:, :, fdim:]
+                true = batch_y[:, :, fdim:]
+                preds.append(pred)
+                trues.append(true)
+                
+        preds = np.concatenate(preds, axis=0)
+        trues = np.concatenate(trues, axis=0)
+        preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
+        trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+
+        # compute metrics
+        mae, mse, rmse, mape, mspe = metric(preds, trues)
+        results = { 'mae': mae, 'mse': mse, 'rmse': rmse, 'mape': mape, 'mspe': mspe }
+        print(f"Test results ({mode}): {results}")
+
 
         self.model.train()
         return float(np.mean(losses))
@@ -144,6 +183,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         _, train_loader = self._get_data('train')
         val_dataset, val_loader   = self._get_data('val')
         _, test_loader  = self._get_data('test')
+        val_loader   = val_loader if self.args.train.use_validation_set else None
 
         # set model modes
         self.model.pretrain_mode         = (mode == 'pretrain') if hasattr(self.model, 'pretrain_mode') else False
@@ -158,7 +198,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 val_dataset=val_dataset,                # not used here
                 context_length=self.args.data.context_length,
                 prediction_length=self.args.data.prediction_length,
-                eval_every=30,
+                eval_every=50,
                 save_dir=self.save_dir,
             )
             cbs =[eval_cb]
@@ -172,7 +212,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         ckpt_cb = ModelCheckpoint(
             dirpath=self.save_dir,
             filename=f"{mode}-{{epoch:02d}}",
-            monitor=monitor, mode='min', save_top_k=1
+            monitor=monitor, mode='min', save_top_k=1,
+            every_n_epochs=50,        # only save every 5 epochs
         )
         prog_cb = RichProgressBar()
         cbs = cbs+[ckpt_cb, prog_cb]
@@ -199,6 +240,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             default_root_dir=self.save_dir,
             max_epochs=max_epochs,
             callbacks=cbs,
+            num_sanity_val_steps=0,
             fast_dev_run=self.args.train.fast_dev_run,
             accelerator='gpu' if torch.cuda.is_available() else None,
             devices=[int(self.args.device_config.device.split(':')[-1])],
@@ -206,6 +248,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             gradient_clip_val=self.args.get("gradient_clip_val", None),
             log_every_n_steps=100,
             precision=32,
+            check_val_every_n_epoch=20,
             )
 
         # run
@@ -230,7 +273,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         Run inference & metrics on test set, using VALI for metric calculation.
         """
         # load data
-        ds, test_loader = self._get_data('test')
+        test_data, test_loader = self._get_data('test')
 
         # optionally load checkpoint
         ckpt_file = Path(self.save_dir) / f"{mode}-epoch={self.args.get(f'{mode}_epochs',1)-1:02d}.ckpt"
@@ -250,19 +293,50 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 y = y.float().to(self.device)
                 x_mark = x_mark.float().to(self.device)
                 y_mark = y_mark.float().to(self.device)
-
                 dec_inp = torch.cat([
-                    y[:, : self.args.label_len, :],
-                    torch.zeros_like(y[:, -self.args.data.prediction_length :, :])
-                ], dim=1).to(self.device)
+                        y[:, : self.args.label_len, :],
+                        torch.zeros_like(y[:, -self.args.data.prediction_length :, :])
+                    ], dim=1).to(self.device)
                 t = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
-                z_start, *_ = self.model.encoder(torch.cat([x, dec_inp], dim=1), t=t, features=None)
-                outputs = self.model.decoder(z_start)
-                fdim = -1 if self.args.features == 'MS' else 0
-                pred = outputs[:, -self.args.data.prediction_length:, fdim:].cpu().numpy()
-                true = y[:, -self.args.data.prediction_length:, fdim:].cpu().numpy()
-                preds.append(pred); trues.append(true)
+                if not self.use_features:
+                    features = None
+                else:
+                    features = torch.cat([x_mark, y_mark], dim=1)
 
+                if mode == "pretrain":
+                    t0 = torch.zeros(x.shape[0], dtype=torch.long, device=self.device)
+                    z_start, *_ = self.model.encoder(torch.cat([x, dec_inp], dim=1), t=t0, features=features)
+                    outputs = self.model.decoder(z_start)
+                    outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                    batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                    outputs = outputs.detach().cpu().numpy()
+                    batch_y = batch_y.detach().cpu().numpy()
+                elif mode == "diffusion" or mode == "finetune":
+                    full_x = torch.cat([x, y], dim=1)
+                    x_mask = full_x.clone()
+                    x_mask[:, -self.args.data.prediction_length:, :] = 0.0
+                    t_rand = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
+                    z_start, *_ = self.model.encoder(x_mask, t=t_rand, features=None)
+                    outputs = self.model.decoder(z_start)
+                    outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                    batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                    outputs = outputs.detach().cpu().numpy()
+                    batch_y = batch_y.detach().cpu().numpy()
+                else:
+                    raise ValueError(f"Unknown mode: {mode}")
+
+                if test_data.scale and self.args.inverse:
+                    shape = batch_y.shape
+                    outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
+                    batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
+
+                fdim = -1 if self.args.features == 'MS' else 0
+
+                pred = outputs[:, :, fdim:]
+                true = batch_y[:, :, fdim:]
+                preds.append(pred)
+                trues.append(true)
+                
         preds = np.concatenate(preds, axis=0)
         trues = np.concatenate(trues, axis=0)
         preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
@@ -275,7 +349,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
         # optional dtw
         if self.args.use_dtw:
-            from src.utils.dtw_metric import accelerated_dtw
             dtw_list = []
             for i in range(preds.shape[0]):
                 d, *_ = accelerated_dtw(

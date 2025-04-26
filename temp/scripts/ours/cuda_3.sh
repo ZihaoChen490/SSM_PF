@@ -1,6 +1,6 @@
 # 设置基础参数
 context_length=96
-pred_length=192
+pred_length=96
 device_id=3 # 使用GPU 5
 seed=24     # 设置随机种子
 
@@ -13,7 +13,7 @@ dataset="weather"  # 数据集名称
 
 # 运行预训练
 echo "Running pretraining with prediction_length=${pred_length}"
-OUTDIR=./temp/logs/god_dynamight/weather_feat0_lags0_pred${pred_length}_context${context_length}_pretrain
+OUTDIR=./temp/logs/god_dynamight/weather_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed}
 mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
@@ -22,8 +22,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
-    wandb.name=weather_feat0_lags0_pred${pred_length}_context${context_length}_pretrain \
-    data.batch_size=32 \
+    wandb.name=weather_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed} \
+    data.batch_size=128 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
     data.num_batches_per_epoch=100 \
@@ -32,15 +32,16 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_layers=3 \
     model.params.dropout=0.1 \
     train.max_epochs=1000 \
-    pretrain_epochs=1000 \
+    pretrain.epochs=1000 \
     train.learning_rate=1e-3 \
-    train.gradient_clip_val=1.0 \
+    train.gradient_clip_val=0.5 \
     train.use_validation_set=true \
+    model.params.use_features=true \
     data.root_path=${root_path} \
     data.data_path=${data_path} \
     data.target=${target} \
     data.features=${features} \
-    #> "$OUTDIR/train.log" 2>&1
+    > "$OUTDIR/train.log" 2>&1
 
 
 #CUDA_VISIBLE_DEVICES=5 python train_model.py --config-path config/uncond --config-name train_solar.yaml   wandb.name="m4_uncond_forecast"

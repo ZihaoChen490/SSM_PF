@@ -468,80 +468,82 @@ class EvalExpPretrainCallback(Callback):
         device = pl_module.device
         pl_module.eval()
 
-        # preserve & restore denoiser weights (if you use EMA)
-        orig_states = deepcopy(pl_module.denoiser.state_dict())
+        # 推理模式与 test 保持一致
+        mode = getattr(self, "mode", "pretrain")  # 或根据你的 callback 初始化传入
+        test_loader = self.test_loader
+        test_data = getattr(self, "test_data", None)
+        args = pl_module.args if hasattr(pl_module, "args") else self.args
 
-        all_preds, all_trues = [], []
+        preds, trues = [], []
         with torch.no_grad():
-            for batch in tqdm(self.test_loader, desc=f"[Eval] Epoch {epoch}"):
-                # move to GPU/CPU
-                batch = to_device(batch, device)
-
-                # ExpDynamight expects _extract_features to return (batch_x, batch_y, ... , features)
-                bx, by, bxm, bym, feats = pl_module._extract_features(batch)
-
-                # build full sequence x = [context ∥ future]
-                x_full = torch.cat([bx, by], dim=1)
-
-                # mask out future (since this is pure pretrain AE)
-                x_masked = x_full.clone()
-                x_masked[:, -self.prediction_length :, :] = 0.0
-
-                # encode & decode
-                t0 = torch.zeros(x_full.size(0), device=device, dtype=torch.long)
-                if pl_module.mode == "Gaussian":
-                    z, mu, log_var = pl_module.encoder(x_masked, t=t0, features=feats)
+            for batch in test_loader:
+                x, y, x_mark, y_mark = batch
+                x = x.float().to(device)
+                y = y.float().to(device)
+                x_mark = x_mark.float().to(device)
+                y_mark = y_mark.float().to(device)
+                dec_inp = torch.cat([
+                    y[:, : args.label_len, :],
+                    torch.zeros_like(y[:, -args.data.prediction_length :, :])
+                ], dim=1).to(device)
+                t = torch.randint(0, pl_module.model.timesteps, (x.size(0),), device=device)
+                if not getattr(args, "use_features", False):
+                    features = None
                 else:
-                    z, pi, mu, log_var, comp_idx = pl_module.encoder(
-                        x_masked, t=t0, features=feats
-                    )
+                    features = torch.cat([x_mark, y_mark], dim=1)
 
-                recon = pl_module.decoder(z, feats)
-                # extract just the forecast portion
-                pred = recon[:, -self.prediction_length :, :].detach().cpu().numpy()
+                if mode == "pretrain":
+                    z_start, *_ = pl_module.model.encoder(torch.cat([x, dec_inp], dim=1), t=t, features=features)
+                    outputs = pl_module.model.decoder(z_start)
+                    outputs = outputs[:, -args.data.prediction_length:, :].cpu().numpy()
+                    batch_y = y[:, -args.data.prediction_length:, :].cpu().numpy()
+                    outputs = outputs.detach().cpu().numpy()
+                    batch_y = batch_y.detach().cpu().numpy()
+                elif mode == "diffusion" or mode == "finetune":
+                    full_x = torch.cat([x, y], dim=1)
+                    x_mask = full_x.clone()
+                    x_mask[:, -args.data.prediction_length:, :] = 0.0
+                    t_rand = torch.randint(0, pl_module.model.timesteps, (x.size(0),), device=device)
+                    z_start, *_ = pl_module.model.encoder(x_mask, t=t_rand, features=None)
+                    outputs = pl_module.model.decoder(z_start)
+                    outputs = outputs[:, -args.data.prediction_length:, :].cpu().numpy()
+                    batch_y = y[:, -args.data.prediction_length:, :].cpu().numpy()
+                    outputs = outputs.detach().cpu().numpy()
+                    batch_y = batch_y.detach().cpu().numpy()
+                else:
+                    raise ValueError(f"Unknown mode: {mode}")
 
-                # ground truth future
-                true = by.detach().cpu().numpy()
+                if test_data is not None and hasattr(test_data, "scale") and getattr(args, "inverse", False):
+                    shape = batch_y.shape
+                    outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
+                    batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
 
-                all_preds.append(pred)
-                all_trues.append(true)
+                fdim = -1 if args.features == 'MS' else 0
+                pred = outputs[:, :, fdim:]
+                true = batch_y[:, :, fdim:]
+                preds.append(pred)
+                trues.append(true)
 
-        # restore denoiser
-        pl_module.denoiser.load_state_dict(orig_states)
-
-        # aggregate
-        preds = np.concatenate(all_preds, axis=0)
-        trues = np.concatenate(all_trues, axis=0)
-
-        # sanity check
-        assert preds.shape == trues.shape, f"{preds.shape} vs {trues.shape}"
+        preds = np.concatenate(preds, axis=0)
+        trues = np.concatenate(trues, axis=0)
+        preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
+        trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
 
         # compute metrics
         mae, mse, rmse, mape, mspe = metric(preds, trues)
-        print(f"[Epoch {epoch}]  PRETRAIN ⇒ MSE={mse:.4f}, MAE={mae:.4f}")
+        print(f"[Epoch {epoch}] {mode.upper()} ⇒ MSE={mse:.4f}, MAE={mae:.4f}")
 
-        # save results
-        results_dir = self.save_dir / "pretrain"
-        results_dir.mkdir(exist_ok=True)
-        np.save(results_dir / f"preds_epoch{epoch}.npy", preds)
-        np.save(results_dir / f"trues_epoch{epoch}.npy", trues)
-        with open(results_dir / "metrics.txt", "a") as f:
-            f.write(f"epoch {epoch}: MSE={mse:.4f}, MAE={mae:.4f}\n")
-
-        # optionally log worst sample plot
-        plot_worst_pretrain_sample(
-            preds, trues,
-            epoch=epoch,
-            save_dir=results_dir,
-            mode=pl_module.diffusion_mode,
-            sample_idx=0
-        )
+        # 保存模型
+        save_dir = self.save_dir / mode
+        save_dir.mkdir(exist_ok=True)
+        ckpt_path = save_dir / f"{mode}-epoch={epoch:02d}.ckpt"
+        trainer.save_checkpoint(str(ckpt_path))
 
         # log to WandB if available
         if isinstance(trainer.logger, WandbLogger):
             trainer.logger.experiment.log({
-                "pretrain_mse": mse,
-                "pretrain_mae": mae,
+                f"{mode}_mse": mse,
+                f"{mode}_mae": mae,
                 "epoch": epoch,
             })
 

@@ -88,14 +88,8 @@ class ExpDynamight(god_dynamight):
         batch_x = batch_x.float().to(self.device)
         batch_y = batch_y.float().to(self.device)
         batch_x_mark = batch_x_mark.float().to(self.device)
-        batch_y_mark = batch_y_mark.float().to(self.device)
-    
-        scale = torch.ones_like(batch_x)  # 实验模式下不使用缩放
-        # print("batch_x.shape:", batch_x.shape)
-        # print("batch_y.shape:", batch_y.shape)
-        # print("batch_x_mark.shape:", batch_x_mark.shape)
-        # print("batch_y_mark.shape:", batch_y_mark.shape)
-        #处理时间特征
+        batch_y_mark = batch_y_mark.float().to(self.device)    
+
         if batch_x_mark is not None:
             # 将时间特征转换为模型需要的格式
             features = torch.cat([batch_x_mark, batch_y_mark], dim=1)
@@ -120,21 +114,15 @@ class ExpDynamight(god_dynamight):
         # force one‐step diffusion t=0
         x = torch.cat([batch_x, batch_y], dim=1)
         t = torch.zeros(x.size(0), dtype=torch.long, device=self.device)
-        x_unmasked = x.clone()
-        mask_prob = self.mask_prob()
-        if torch.rand(1).item() < mask_prob:
-            x[:, -self.prediction_length:, :] = torch.zeros_like(x[:, -self.prediction_length:, :])
+        x_masked = x.clone()
+        if torch.rand(1).item() < self.mask_prob():
+            x_masked[:, -self.prediction_length:, :] = torch.zeros_like(x_masked[:, -self.prediction_length:, :])
         # forward & reconstruct
-        
-        z, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
+        z, pi, mu, log_var, comp_idx = self.encoder(x_masked, t=t, features=features)
         x_recon = self.decoder(z, features)
-        safe_check(z, "z after encoder")
-        safe_check(mu, "mu")
-        safe_check(log_var, "log_var")
-        # losses
-        recon_loss = F.mse_loss(x_recon, x_unmasked, reduction="mean")
-        eps = 1e-22
-        real_logits, D_real = self.discriminator(x_unmasked, t)
+        recon_loss = F.mse_loss(x_recon, x, reduction="mean")
+        eps = 1e-15
+        real_logits, D_real = self.discriminator(x, t)
         fake_logits, D_fake = self.discriminator(x_recon.detach(), t)
         adv_loss = -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
         safe_check(adv_loss, "adv_loss")
@@ -150,15 +138,15 @@ class ExpDynamight(god_dynamight):
             kl_loss = 0.0
         total_loss = recon_loss + self.adv_weight * adv_loss + 0.8 * kl_loss
         
-        if self.current_epoch % 10  == 1 and batch_idx==0:
+        if self.current_epoch % 20  == 1 and batch_idx==0:
             #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long)
-            meta_pretrain(self, x_unmasked, x_recon,recon_loss , batch, batch_idx, t, features=features)
-            Figure_2_plot_pretrain(self, x_unmasked, x_recon, batch, batch_idx, t, features=features)
-        safe_check(total_loss, "total_loss")
-        self.log("autoencoder_recon_loss", recon_loss)
-        self.log("autoencoder_adv_loss", adv_loss)
-        self.log("autoencoder_kl_loss", kl_loss)
+            meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
+            Figure_2_plot_pretrain(self, x, x_recon, batch, batch_idx, t, features=features)
+        #safe_check(total_loss, "total_loss")
+        self.log("ae_recon_loss", recon_loss)
+        self.log("ae_adv_loss", adv_loss)
+        self.log("ae_kl_loss", kl_loss)
         return total_loss
 
     def _diffusion_step(self, batch, batch_idx):
@@ -227,7 +215,6 @@ class ExpDynamight(god_dynamight):
         (1) a KL penalty D_KL[q(z_future|.) || N(0,I)]
         (2) an optional reconstruction loss in data space via x_true.
         """
-        import torch.nn.functional as F
 
         device = z_start.device
         B, T, C = z_start.shape
@@ -302,7 +289,6 @@ class ExpDynamight(god_dynamight):
             # mask out future
             x_mask = x.clone()
             x_mask[:, -self.prediction_length :, :] = 0.0
-
             t0 = torch.zeros(B, dtype=torch.long, device=device)
             if self.mode == "Gaussian":
                 z, mu, log_var = self.encoder(x_mask, t=t0, features=feats)
@@ -655,8 +641,8 @@ class ExpDynamight(god_dynamight):
         if self.pretrain_mode:
             mses = torch.tensor([o["val_pretrain_mse"] for o in outputs], device=self.device)
             maes = torch.tensor([o["val_pretrain_mae"] for o in outputs], device=self.device)
-            self.log("val_pretrain_mse_epoch", mses.mean(), prog_bar=True)
-            self.log("val_pretrain_mae_epoch", maes.mean(), prog_bar=True)
+            self.log("val_pretrain_mse_avg", mses.mean(), prog_bar=True)
+            self.log("val_pretrain_mae_avg", maes.mean(), prog_bar=True)
 
         elif not self.joint_finetune_mode:
             # pure diffusion: outputs keys "val_diffusion_mse", "val_diffusion_mae"
@@ -664,9 +650,9 @@ class ExpDynamight(god_dynamight):
             maes = torch.tensor([o["val_diffusion_mae"] for o in outputs], device=self.device)
             if "val_diffusion_elbo" in outputs[0]:
                 elbos = torch.tensor([o["val_diffusion_elbo"] for o in outputs], device=self.device)
-                self.log("val_diffusion_elbo_epoch", elbos.mean())
-            self.log("val_diffusion_mse_epoch", mses.mean(), prog_bar=True)
-            self.log("val_diffusion_mae_epoch", maes.mean(), prog_bar=True)
+                self.log("val_diffusion_elbo_avg", elbos.mean())
+            self.log("val_diffusion_mse_avg", mses.mean(), prog_bar=True)
+            self.log("val_diffusion_mae_avg", maes.mean(), prog_bar=True)
 
         else:
             # finetune: same four keys as above
@@ -674,7 +660,7 @@ class ExpDynamight(god_dynamight):
             mae_full = torch.tensor([o["val_finetune_mae_full"] for o in outputs], device=self.device).mean()
             mse_fut  = torch.tensor([o["val_finetune_mse_fut"]  for o in outputs], device=self.device).mean()
             mae_fut  = torch.tensor([o["val_finetune_mae_fut"]  for o in outputs], device=self.device).mean()
-            self.log("val_finetune_mse_full_epoch", mse_full)
-            self.log("val_finetune_mae_full_epoch", mae_full)
-            self.log("val_finetune_mse_fut_epoch",  mse_fut, prog_bar=True)
-            self.log("val_finetune_mae_fut_epoch",  mae_fut, prog_bar=True)
+            self.log("val_finetune_mse_full_avg", mse_full)
+            self.log("val_finetune_mae_full_avg", mae_full)
+            self.log("val_finetune_mse_fut_avg",  mse_fut, prog_bar=True)
+            self.log("val_finetune_mae_fut_avg",  mae_fut, prog_bar=True)

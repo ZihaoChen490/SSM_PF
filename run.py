@@ -308,7 +308,6 @@ def train_pretrain(cfg):
 
     elif cfg.model.type == "exp_dynamight":
         # Prepare TimesNet experiment
-        from exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
         exp = Exp_Long_Term_Forecast(cfg)
         model = exp.model
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -375,7 +374,6 @@ def train_pretrain(cfg):
 
     elif cfg.model.type == "exp_dynamight":
         # Prepare TimesNet experiment
-        from exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
         exp = Exp_Long_Term_Forecast(cfg)
         model = exp.model
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -416,8 +414,7 @@ def train_pretrain(cfg):
     # 3. Branch on model type
     if cfg.model.type == 'god_dynamight':
         # Prepare GluonTS dataloaders for training/validation
-        train_loader = prepare_train_dataloader(cfg)  # implement this to load train data
-        val_loader   = prepare_val_dataloader(cfg)    # and validation data
+        train_loader, val_loader = prepare_train_dataloader(cfg)  # implement this to load train data
 
         # Initialize the Lightning module in pretrain mode
         model = GodDynaLightningModule(
@@ -1116,10 +1113,6 @@ def main(cfg: DictConfig):
     run_experiment(cfg)
 
 if __name__ == '__main__':
-    fix_seed = 2023
-    random.seed(fix_seed)
-    torch.manual_seed(fix_seed)
-    np.random.seed(fix_seed)
     main()
 
 
