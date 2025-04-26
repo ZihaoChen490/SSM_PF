@@ -17,7 +17,7 @@ dataset="electricity"  # 数据集名称
 # 运行训练
 echo "Running training with prediction_length=${pred_length}"
 
-OUTDIR=./temp/logs/god_dynamight/electricity_feat1_lags0_pred${pred_length}_context${context_length}_pretrain
+OUTDIR=./temp/logs/god_dynamight/electricity_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed}
 mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
@@ -26,8 +26,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
-    wandb.name=electricity_feat1_lags0_pred${pred_length}_context${context_length} \
-    data.batch_size=32 \
+    wandb.name=electricity_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed} \
+    data.batch_size=128 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
     data.num_batches_per_epoch=100 \
@@ -37,12 +37,12 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     train.max_epochs=2000 \
     train.learning_rate=1e-3 \
-    train.gradient_clip_val=1.0 \
+    train.gradient_clip_val=0.5 \
     train.use_validation_set=true \
     pretrain.epochs=1000 \
     pretrain.load_pretrain_epochs=1000 \
     diffusion.epochs=200 \
-    diffusion.load_epochs=0 \
+    diffusion.load_epochs=1000 \
     diffusion.sampler=DDPM \
     diffusion.sampler_params.num_samples=100 \
     diffusion.mode=traditional \

@@ -496,8 +496,6 @@ class EvalExpPretrainCallback(Callback):
                     outputs = pl_module.decoder(z_start)
                     outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
                     batch_y = y[:, -self.prediction_length:, :].cpu().numpy()
-                    outputs = outputs.detach().cpu().numpy()
-                    batch_y = batch_y.detach().cpu().numpy()
                 elif mode == "diffusion" or mode == "finetune":
                     full_x = torch.cat([x, y], dim=1)
                     x_mask = full_x.clone()
@@ -507,8 +505,6 @@ class EvalExpPretrainCallback(Callback):
                     outputs = pl_module.decoder(z_start)
                     outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
                     batch_y = y[:, -self.prediction_length:, :].cpu().numpy()
-                    outputs = outputs.detach().cpu().numpy()
-                    batch_y = batch_y.detach().cpu().numpy()
                 else:
                     raise ValueError(f"Unknown mode: {mode}")
 
