@@ -6,7 +6,7 @@ export PYTHONPATH="$PWD"
 ROOT=./temp/datasets/electricity
 CSV=electricity.csv
 IN_DIM=1 #321
-PCT=0.2
+PCT=1.0
 STEPS=1000
 BETA_END=0.1
 
@@ -14,7 +14,7 @@ BETA_END=0.1
 CTX=96
 
 # list of prediction lengths you want to try:
-PREDS=(96)
+PREDS=(96 192)
 
 # Map task → config file (relative to repo root)
 for PRED in "${PREDS[@]}"; do
@@ -30,6 +30,7 @@ for PRED in "${PREDS[@]}"; do
     --percentage "$PCT" \
     --diff_steps "$STEPS" \
     --beta_end "$BETA_END" \
-    --features S
-    #> "$OUTDIR/train.log" 2>&1
+    --checkpoints "$OUTDIR" \
+    --features S \
+    > "$OUTDIR/train.log" 2>&1
 done
