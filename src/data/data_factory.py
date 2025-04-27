@@ -34,7 +34,7 @@ class CachedIterable:
             self._cached = True
             
 def data_provider(args, flag):
-    data = "custom" if args.data.dataset in {"traffic", "electricity", "weather"} else args.data.dataset        
+    data = "custom" if args.data.dataset in {"traffic", "electricity", "weather", "exchange_rate"} else args.data.dataset        
     Data = data_dict[data]
     timeenc = 0 if args.data.embed != 'timeF' else 1
 
