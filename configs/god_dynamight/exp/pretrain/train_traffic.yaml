@@ -33,7 +33,7 @@ data:
   label_length:           0
   prediction_length:      720
   batch_size:             32
-  num_workers:            4
+  num_workers:            8
   num_batches_per_epoch:  100
   embed: timeF
   augmentation_ratio:     0
