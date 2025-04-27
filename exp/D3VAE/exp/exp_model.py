@@ -30,7 +30,7 @@ import random
 import warnings
 import matplotlib.pyplot as plt
 import torch.nn.utils.clip_grad as clip_grad
-
+from pathlib import Path
 warnings.filterwarnings('ignore')
 
 
@@ -214,7 +214,7 @@ class Exp_Model(Exp_Basic):
         mae, mse, rmse, mape, mspe = metric(preds, trues)
         print('mse:{}, mae:{}'.format(mse, mae))
 
-        folder_path = './results/' + setting +'/'
+        folder_path = Path(self.args.checkpoints) / 'results' / setting
         if not os.path.exists(folder_path):
             os.makedirs(folder_path)
         np.save(folder_path + 'metrics.npy', np.array([mae, mse, rmse, mape, mspe]))
