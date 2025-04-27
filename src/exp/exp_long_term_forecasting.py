@@ -203,8 +203,30 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             )
             cbs =[eval_cb]
         elif mode == 'diffusion':
-            monitor, max_epochs = 'diffusion_loss', self.args.diffusion.get('epcohs', 100)
+            monitor, max_epochs = 'diffusion_loss', self.args.diffusion.get('epochs', 100)
+            eval_cb = EvalExpPretrainCallback(
+                test_loader=test_loader,
+                val_dataset=val_dataset,                # not used here
+                context_length=self.args.data.context_length,
+                prediction_length=self.args.data.prediction_length,
+                eval_every=50,
+                save_dir=self.save_dir,
+                mode =mode,
+                test_data = test_dataset,
+            )
+            cbs =[eval_cb]
         elif mode == 'finetune':
+            eval_cb = EvalExpPretrainCallback(
+                test_loader=test_loader,
+                val_dataset=val_dataset,                # not used here
+                context_length=self.args.data.context_length,
+                prediction_length=self.args.data.prediction_length,
+                eval_every=50,
+                save_dir=self.save_dir,
+                mode =mode,
+                test_data = test_dataset,
+            )
+            cbs =[eval_cb]
             monitor, max_epochs = 'joint_total', self.args.finetune.get('epochs', 100)
         else:
             raise ValueError(f"Unknown mode: {mode}")

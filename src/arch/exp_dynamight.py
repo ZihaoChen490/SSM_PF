@@ -73,17 +73,6 @@ class ExpDynamight(god_dynamight):
         )
         self.task_feat = task_feat
         self.inverse = inverse
-        # if num_features is not None:
-        #     num_features = num_features
-        # # self.input_dim = backbone_parameters["input_dim"]
-        # # print('self.input_dim', self.input_dim)
-        # self.encoder = DynamightEncoder(
-        #     **backbone_parameters,
-        #     num_features=num_features,
-        #     init_skip=True,
-        #     num_components = num_components,
-        # )
-
         
     def _extract_features(self, data):
         """重写特征提取方法，适配实验模式的数据结构"""

@@ -64,8 +64,8 @@ class Normal(object):
             self.sigma = self.sigma * temp
 
     def sample(self):
-        print('self.mu:', self.mu.device)
-        print('self.sigma:', self.sigma.device)
+        # print('self.mu:', self.mu.device)
+        # print('self.sigma:', self.sigma.device)
         return sample_normal_jit(self.mu, self.sigma)
 
     def sample_given_eps(self, eps):
@@ -76,12 +76,12 @@ class Normal(object):
         Compute log‐probability of `samples` under N(self.mu, self.sigma^2).
         Ensures the constant term lives on the same device & dtype as sigma.
         """
-        print(f"[DEBUG Normal.log_p] samples:{samples.device}, μ:{self.mu.device}, σ:{self.sigma.device}", flush=True)
-        if not (samples.device == self.mu.device == self.sigma.device):
-            raise RuntimeError(
-                    f"Device mismatch in Normal.log_p: "
-                    f"samples on {samples.device}, mu on {self.mu.device}, sigma on {self.sigma.device}"
-                )
+        # print(f"[DEBUG Normal.log_p] samples:{samples.device}, μ:{self.mu.device}, σ:{self.sigma.device}", flush=True)
+        # if not (samples.device == self.mu.device == self.sigma.device):
+        #     raise RuntimeError(
+        #             f"Device mismatch in Normal.log_p: "
+        #             f"samples on {samples.device}, mu on {self.mu.device}, sigma on {self.sigma.device}"
+        #         )
         # 1) create the normalization constant on the right device
         const = -0.5 * torch.log(    torch.tensor(2 * math.pi, device=self.sigma.device, dtype=self.sigma.dtype))
         # 2) standardize
@@ -89,7 +89,7 @@ class Normal(object):
         # 3) compute elementwise log‐prob
         #    −0.5 * normalized^2 + const − log(sigma)
         log_p = -0.5 * normalized.pow(2) + const - torch.log(self.sigma)
-        print('log_p:', log_p.device)
+        #print('log_p:', log_p.device)
         return log_p
 
     def kl(self, normal_dist):
@@ -135,12 +135,12 @@ def log_density_gaussian(sample, mu, logvar):
     logvar: Tensor or np.ndarray or float
         Log variance.
     """
-    print(f"[DEBUG log_density_gaussian] sample:{sample.device}, mu:{mu.device}, logvar:{logvar.device}", flush=True)
-    if not (sample.device == mu.device == logvar.device):
-        raise RuntimeError(
-            f"Device mismatch in log_density_gaussian: "
-            f"sample on {sample.device}, mu on {mu.device}, logvar on {logvar.device}"
-        )
+    # print(f"[DEBUG log_density_gaussian] sample:{sample.device}, mu:{mu.device}, logvar:{logvar.device}", flush=True)
+    # if not (sample.device == mu.device == logvar.device):
+    #     raise RuntimeError(
+    #         f"Device mismatch in log_density_gaussian: "
+    #         f"sample on {sample.device}, mu on {mu.device}, logvar on {logvar.device}"
+    #     )
     device = sample.device
     const = -0.5 * torch.log(
     torch.tensor(2 * math.pi, device=sample.device, dtype=sample.dtype))
@@ -333,7 +333,7 @@ class Encoder(nn.Module):
         s = s.expand((batch_size, -1, -1, -1))
         total_c = torch.tensor(0., device=z.device)
         for cell in self.dec_tower:
-            if cell.cell_type == 'combiner_dec':
+            if cell.cell_type == 'combiner_dec':  
                 if idx_dec > 0:
                     ftr = combiner_cells_enc[idx_dec - 1](combiner_cells_s[idx_dec - 1], s)
                     param = self.enc_sampler[idx_dec](ftr)

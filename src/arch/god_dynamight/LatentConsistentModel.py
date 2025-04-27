@@ -368,7 +368,7 @@ class god_dynamight(pl.LightningModule):
         mask, future_mask = self.mask_by_t(z_start, t)
         sqrt_alphas_cumprod_t = extract(self.sqrt_alphas_cumprod, t, z_start.shape )
         sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape )
-        return (sqrt_alphas_cumprod_t * z_start*mask + sqrt_one_minus_alphas_cumprod_t * noise )
+        return (sqrt_alphas_cumprod_t * z_start + sqrt_one_minus_alphas_cumprod_t * noise )
 
     def q_sample_dirchelet(self, z_start, t, pi, mu, log_var, noise=None):
         device = z_start.device
@@ -650,20 +650,13 @@ class god_dynamight(pl.LightningModule):
             feature_mask = None
         if noise is None:
             noise = torch.randn_like(z_start, device=device)
-
         # Sample noisy latent.
         z_noisy = self.q_sample_autoregressive(z_start=z_start, t=t, noise=noise)
-        #print("NaN count in z_noisy:", torch.isnan(z_noisy).sum().item())
-        # Predict noise.
         predicted_noise = self.denoiser(z_noisy, t, features)
         #print("NaN count in predicted_noise:", torch.isnan(predicted_noise).sum().item())
         sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z_start.shape)
         betas_t = extract(self.betas, t, z_start.shape)
         sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
-        #print("NaN count in sqrt_recip_alphas_t:", torch.isnan(sqrt_recip_alphas_t).sum().item())
-        #print("NaN count in betas_t:", torch.isnan(betas_t).sum().item())
-        #print("NaN count in sqrt_one_minus_alphas_cumprod_t:", torch.isnan(sqrt_one_minus_alphas_cumprod_t).sum().item())
-        # To avoid division by zero, add a small epsilon.
         z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / (sqrt_one_minus_alphas_cumprod_t)
         #print("NaN count in z_denoised after division:", torch.isnan(z_denoised).sum().item())
         # z_denoised = z_denoised * future_mask
@@ -805,13 +798,6 @@ class god_dynamight(pl.LightningModule):
             # Here L_state is the amount of forecast “unlocked” per diffusion step.
             L_float = (self.prediction_length+self.context_length) / (self.timesteps - 1)
             L_state = int(round(L_float))
-            # Compute the autoregressive mask.
-            # The idea: for each sample, from index mask_start to mask_end we allow updating.
-            # For example, let:
-            #   mask_start = t * L_state
-            #   mask_end   = context_length + (t * L_state)
-            # This means that when t is low, only a small block of the future is updated,
-            # and as t increases, a larger portion of the forecast is allowed to change.
             current_t = int(t[0])
             mask_end = current_t * L_state + L_state
             # Clamp mask_end so that it does not exceed the sequence length

@@ -46,9 +46,9 @@ class diffusion_generate(nn.Module):
         Output the generative results.
         """
         device = next(self.parameters()).device
-        print('past_time_feat', past_time_feat.device,device)
-        device_gen = next(self.generative.parameters()).device
-        print('generative',device_gen)
+        #print('past_time_feat', past_time_feat.device,device)
+        #device_gen = next(self.generative.parameters()).device
+        #print('generative',device_gen)
         assert past_time_feat.device   == device, f"past_time_feat on {past_time_feat.device}"
         assert future_time_feat.device == device, f"future_time_feat on {future_time_feat.device}"
         assert t.device                == device, f"t on {t.device}"

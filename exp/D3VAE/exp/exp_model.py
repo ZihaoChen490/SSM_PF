@@ -157,8 +157,8 @@ class Exp_Model(Exp_Basic):
                 # The bigger total correlation means better disentanglement.
                 #loss = total_c.mean() #+ total_c#mse_loss
                 loss = loss1*self.args.psi + loss2*self.args.lambda1 + mse_loss - self.args.gamma*total_c
-                #print(f"  [Loss] loss1:{loss1.device}, mse_loss:{mse_loss.device}, total loss:{loss.device}")
-                #loss.backward()
+                #print(f"  [Loss] loss1:{loss1}, mse_loss:{mse_loss}, total loss:{loss}")
+                loss.backward()
                 all_loss.append(loss.item())
                 clip_grad.clip_grad_norm_(self.denoise_net.parameters(), max_norm=1.0)
                 denoise_optim.step()

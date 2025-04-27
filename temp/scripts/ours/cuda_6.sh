@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
 pred_length=192
-device_id=6 # 使用GPU 5
+device_id=5 # 使用GPU 5
 seed=24     # 设置随机种子
 
 # 设置数据集参数
@@ -18,7 +18,7 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTh1 \
-    run_mode=pretrain \
+    run_mode=test_pretrain \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
@@ -34,7 +34,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     train.max_epochs=2000 \
     data.num_batches_per_epoch=100 \
     data.num_workers=16 \
-    pretrain.epochs=2000 \
+    pretrain.epochs=2200 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=0.5 \
     train.use_validation_set=true \
