@@ -193,6 +193,7 @@ def test_pretrain(cfg: DictConfig, test: bool = True):
         raise ValueError(f"Unsupported model type: {cfg.model.type}")
 
 
+
 def test_diffusion(cfg: DictConfig, test: bool = True):
     seed_everything(cfg.seed, workers=True)
     wandb_logger = WandbLogger(
@@ -508,50 +509,6 @@ def train_finetune(cfg):
     else:
         raise ValueError(f"Unknown model type: {cfg.model.type}")
 
-
-def test_pretrain(cfg, test=True):
-    pl.seed_everything(cfg.seed, workers=True)
-    wandb_logger = WandbLogger(
-        project=cfg.wandb.project,
-        name=f"{cfg.wandb.name}-test-pretrain",
-        entity=cfg.wandb.entity
-    )
-
-    if cfg.model.type == 'god_dynamight':
-        # Prepare test dataloader
-        test_loader = prepare_test_dataloader(cfg, mode='pretrain')
-
-        # Load the best pretrain checkpoint
-        pretrain_ckpt = os.path.join(cfg.checkpoint_dir, "best-pretrain.ckpt")
-        model = GodDynaLightningModule.load_from_checkpoint(
-            checkpoint_path=pretrain_ckpt,
-            cfg=cfg,
-            pretrain_mode=True,
-            diffusion_mode=cfg.diffusion_mode
-        )
-
-        trainer = pl.Trainer(logger=wandb_logger)
-        if test:
-            results = trainer.test(model, test_loader, ckpt_path=None)  # uses current weights (best loaded above)
-            # Log metrics to W&B
-            for metric_name, value in results[0].items():
-                wandb_logger.experiment.log({metric_name: value})
-        return results
-
-    elif cfg.model.type == 'exp_dynamight':
-        import wandb as _wandb
-        _wandb.init(
-            project=cfg.wandb.project,
-            name=f"{cfg.wandb.name}-test-pretrain",
-            entity=cfg.wandb.entity
-        )
-        exp = Exp_Long_Term_Forecast(cfg)
-        metrics = exp.test(setting=cfg.wandb.name, mode='pretrain')
-        _wandb.log(metrics)
-        _wandb.finish()
-        return metrics
-    else:
-        raise ValueError(f"Unknown model type: {cfg.model.type}")
 
 
 def test_diffusion(cfg, test=True):
@@ -924,32 +881,6 @@ def plot_performance(true_values, predicted_values, save_dir):
 
 
 
-
-def prepare_autots(cfg):
-    """
-    Turn the old argparse loader into exactly the same tuple
-    (train_loader, test_loader, model, device, save_dir)
-    that your GluonTS branch returns.
-    """
-    # 1) spin up the old Exp class
-    Exp = Exp_Long_Term_Forecast  # or dispatch on auto_cfg.task_name
-    exp = Exp(cfg)           # this will read auto_cfg.root_path, data_path, etc.
-
-    # 2) it will create its own internal train/test loaders
-    setting = cfg.model_id
-    # training
-    if cfg.is_training:
-        exp.train(setting)
-    # testing
-    exp.test(setting)
-
-
-    # 4) grab the model & device & a save_dir just like you're doing in the GluonTS branch
-    model   = exp.model
-    device  = exp.device
-    save_dir = Path(exp.save_dir)  # wherever that exp put its outputs
-
-    return model, device, save_dir
 
 def run_experiment(config: DictConfig):
     """根据配置文件运行不同的实验模式"""

@@ -13,7 +13,7 @@ dataset="ETTh2"  # 数据集名称
 
 # 运行预训练
 echo "Running pretraining with prediction_length=${pred_length}"
-OUTDIR=./temp/logs/god_dynamight/ETTh2_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed}
+OUTDIR=./temp/logs/exp_dynamight/ETTh2_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed}
 mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
@@ -32,11 +32,12 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
     model.params.use_features=true \
-    train.max_epochs=1000 \
-    pretrain.epochs=1000 \
+    model.params.num_components=5 \
+    train.max_epochs=2000 \
+    pretrain.epochs=1200 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=0.5 \
-    train.inverse=true \
+    train.inverse=false \
     train.use_validation_set=true \
     data.root_path=${root_path} \
     data.data_path=${data_path} \
