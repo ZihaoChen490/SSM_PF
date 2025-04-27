@@ -11,7 +11,7 @@ import pytorch_lightning as pl
 from pytorch_lightning.callbacks import ModelCheckpoint, RichProgressBar
 from pytorch_lightning.callbacks.early_stopping import EarlyStopping as PLEarlyStopping
 import lightning
-
+import pandas as pd
 from src.utils.metrics import metric
 from src.utils.tools import adjust_learning_rate, visual
 from src.data.data_factory import data_provider
@@ -102,9 +102,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         """
         self.model.eval()
         losses = []
-        self.args.label_len = 0
-        # criterion
-        criterion = self._select_criterion()
         # get preds/trues
         preds, trues = [], []
         with torch.no_grad():
@@ -115,11 +112,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 x_mark = x_mark.float().to(self.device)
                 y_mark = y_mark.float().to(self.device)
                 dec_inp = torch.cat([
-                        y[:, : self.args.label_len, :],
+                        y[:, : self.args.data.label_length, :],
                         torch.zeros_like(y[:, -self.args.data.prediction_length :, :])
                     ], dim=1).to(self.device)
                 t = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
-                if not self.use_features:
+                if not self.args.model.params.use_features:
                     features = None
                 else:
                     features = torch.cat([x_mark, y_mark], dim=1)
@@ -255,10 +252,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             )
 
         # run
-        ckpt_file = Path(self.save_dir) / f"{mode}-epoch={max_epochs-1:02d}.ckpt"
+        ckpt_file = Path(self.save_dir) /mode/ f"{mode}-epoch={max_epochs-1:02d}.ckpt"
         if ckpt_file.exists():
             print(f"Loading checkpoint for {mode}: {ckpt_file}")
-            self.model = type(self.model).load_from_checkpoint(str(ckpt_file))
+            self.model = self.model.load_from_checkpoint(str(ckpt_file))
             trainer.test(self.model, dataloaders=test_loader)
         else:
             print(f"Starting {mode} training for {max_epochs} epochs")
@@ -277,92 +274,115 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         """
         # load data
         test_data, test_loader = self._get_data('test')
-
+        cfg_section = getattr(self.args, mode)
+        if mode == "train":
+            num_epochs=cfg_section.max_epochs
+        else:
+            num_epochs = cfg_section.epochs
         # optionally load checkpoint
-        ckpt_file = Path(self.save_dir) / f"{mode}-epoch={self.args.get(f'{mode}_epochs',1)-1:02d}.ckpt"
+        ckpt_file = Path(self.save_dir) / mode / f"{mode}-epoch={num_epochs-1:02d}.ckpt"
         if ckpt_file.exists():
             print(f"Loading {mode} checkpoint: {ckpt_file}")
-            self.model = type(self.model).load_from_checkpoint(str(ckpt_file))
-
-        # criterion
-        criterion = self._select_criterion()
+            all_ckpts = [ckpt_file]
+        else:
+            all_ckpts = sorted((Path(self.save_dir)/ mode).glob(f"{mode}-epoch=*.ckpt"))
         # get preds/trues
-        preds, trues = [], []
-        self.model.eval()
-        with torch.no_grad():
-            for batch in test_loader:
-                x, y, x_mark, y_mark = batch
-                x = x.float().to(self.device)
-                y = y.float().to(self.device)
-                x_mark = x_mark.float().to(self.device)
-                y_mark = y_mark.float().to(self.device)
-                dec_inp = torch.cat([
-                        y[:, : self.args.label_len, :],
-                        torch.zeros_like(y[:, -self.args.data.prediction_length :, :])
-                    ], dim=1).to(self.device)
-                t = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
-                if not self.use_features:
-                    features = None
-                else:
-                    features = torch.cat([x_mark, y_mark], dim=1)
+        assert len(all_ckpts) > 0, f"No checkpoints found for {mode} in {self.save_dir}"
+        all_metrics = []
+        for ckpt_file in all_ckpts:
+            ckpt = torch.load(ckpt_file, map_location=self.device)
+            if "state_dict" in ckpt:
+                state_dict = ckpt["state_dict"]
+            else:
+                state_dict = ckpt
+            self.model.load_state_dict(state_dict, strict=True)
+            self.model.eval()
+            print('ckpt_file', ckpt_file)
+            preds, trues = [], []
+            with torch.no_grad():
+                for i, batch in enumerate(test_loader):
+                    x, y, x_mark, y_mark = batch
+                    x = x.float().to(self.device)
+                    y = y.float().to(self.device)
+                    x_mark = x_mark.float().to(self.device)
+                    y_mark = y_mark.float().to(self.device)
+                    dec_inp = torch.cat([
+                            y[:, : self.args.data.label_length, :],
+                            torch.zeros_like(y[:, -self.args.data.prediction_length :, :])
+                        ], dim=1).to(self.device)
+                    t = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
+                    if not self.args.model.params.use_features:
+                        features = None
+                    else:
+                        features = torch.cat([x_mark, y_mark], dim=1)
 
-                if mode == "pretrain":
-                    t0 = torch.zeros(x.shape[0], dtype=torch.long, device=self.device)
-                    z_start, *_ = self.model.encoder(torch.cat([x, dec_inp], dim=1), t=t0, features=features)
-                    outputs = self.model.decoder(z_start)
-                    outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
-                    batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
-                    outputs = outputs.detach().cpu().numpy()
-                    batch_y = batch_y.detach().cpu().numpy()
-                elif mode == "diffusion" or mode == "finetune":
-                    full_x = torch.cat([x, y], dim=1)
-                    x_mask = full_x.clone()
-                    x_mask[:, -self.args.data.prediction_length:, :] = 0.0
-                    t_rand = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
-                    z_start, *_ = self.model.encoder(x_mask, t=t_rand, features=None)
-                    outputs = self.model.decoder(z_start)
-                    outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
-                    batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
-                    outputs = outputs.detach().cpu().numpy()
-                    batch_y = batch_y.detach().cpu().numpy()
-                else:
-                    raise ValueError(f"Unknown mode: {mode}")
+                    if mode == "pretrain":
+                        t0 = torch.zeros(x.shape[0], dtype=torch.long, device=self.device)
+                        z_start, *_ = self.model.encoder(torch.cat([x, dec_inp], dim=1), t=t0, features=features)
+                        outputs = self.model.decoder(z_start,features)
+                        outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                        batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                    elif mode == "diffusion" or mode == "finetune":
+                        full_x = torch.cat([x, y], dim=1)
+                        x_mask = full_x.clone()
+                        x_mask[:, -self.args.data.prediction_length:, :] = 0.0
+                        t_rand = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
+                        z_start, *_ = self.model.encoder(x_mask, t=t_rand, features=None)
+                        outputs = self.model.decoder(z_start)
+                        outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                        batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                    else:
+                        raise ValueError(f"Unknown mode: {mode}")
 
-                if test_data.scale and self.args.inverse:
-                    shape = batch_y.shape
-                    outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
-                    batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
+                    if test_data.scale and self.args.train.inverse:
+                        shape = batch_y.shape
+                        outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
+                        batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
 
-                fdim = -1 if self.args.features == 'MS' else 0
+                    fdim = -1 if self.args.data.features == 'MS' else 0
 
-                pred = outputs[:, :, fdim:]
-                true = batch_y[:, :, fdim:]
-                preds.append(pred)
-                trues.append(true)
-                
-        preds = np.concatenate(preds, axis=0)
-        trues = np.concatenate(trues, axis=0)
-        preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
-        trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+                    pred = outputs[:, :, fdim:]
+                    true = batch_y[:, :, fdim:]
+                    preds.append(pred)
+                    trues.append(true)
+                    if i % 20 == 0:
+                        input = x.detach().cpu().numpy()
+                        if test_data.scale and self.args.train.inverse:
+                            shape = input.shape
+                            input = test_data.inverse_transform(input.reshape(shape[0] * shape[1], -1)).reshape(shape)
+                        gtr = np.concatenate((input[0, :, -1], true[0, :, -1]), axis=0)
+                        prd = np.concatenate((input[0, :, -1], pred[0, :, -1]), axis=0)
+                        folder_path = Path(self.save_dir) / mode / 'visual'
+                        os.makedirs(folder_path, exist_ok=True)
+                        visual(gtr, prd, os.path.join(folder_path, str(i) + '.pdf'))
+            preds = np.concatenate(preds, axis=0)
+            trues = np.concatenate(trues, axis=0)
+            preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
+            trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
 
-        # compute metrics
-        mae, mse, rmse, mape, mspe = metric(preds, trues)
-        results = { 'mae': mae, 'mse': mse, 'rmse': rmse, 'mape': mape, 'mspe': mspe }
-        print(f"Test results ({mode}): {results}")
+            # compute metrics
+            mae, mse, rmse, mape, mspe = metric(preds, trues)
+            results = { 'mae': mae, 'mse': mse, 'rmse': rmse, 'mape': mape, 'mspe': mspe }
+            print(f"Test results ({mode}): {results}")
 
-        # optional dtw
-        if self.args.use_dtw:
-            dtw_list = []
-            for i in range(preds.shape[0]):
-                d, *_ = accelerated_dtw(
-                    preds[i].reshape(-1,1),
-                    trues[i].reshape(-1,1),
-                    dist=lambda x,y: np.abs(x-y)
-                )
-                dtw_list.append(d)
-            results['dtw'] = float(np.mean(dtw_list))
-            print(f"DTW: {results['dtw']}")
-
+            # optional dtw
+            if self.args.train.use_dtw:
+                dtw_list = []
+                for i in range(preds.shape[0]):
+                    d, *_ = accelerated_dtw(
+                        preds[i].reshape(-1,1),
+                        trues[i].reshape(-1,1),
+                        dist=lambda x,y: np.abs(x-y)
+                    )
+                    dtw_list.append(d)
+                results['dtw'] = float(np.mean(dtw_list))
+                print(f"DTW: {results['dtw']}")
+            epoch = int(ckpt_file.stem.split("=")[-1])
+            all_metrics.append({"epoch": epoch, **results})
+        df = pd.DataFrame(all_metrics)
+        csv_path = Path(self.save_dir) / f"{mode}-metrics.csv"
+        df.to_csv(csv_path, index=False)
+        print(f"Saved aggregated metrics to {csv_path}")
         return results
 
 

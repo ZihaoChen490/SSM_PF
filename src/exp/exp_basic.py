@@ -6,14 +6,17 @@ import torch
 #    WPMixer, MultiPatchFormer
 
 from src.arch.god_dynamight import god_dynamight
+from src.arch.exp_dynamight import ExpDynamight
 from pathlib import Path
 class Exp_Basic(object):
     def __init__(self, args):
         self.args = args
-        self.save_dir = Path.cwd() / 'temp' / self.args.log_dir / self.args.wandb.project / self.args.wandb.name
-
+        print('Path:', Path.cwd())
+        self.save_dir = Path.cwd() / self.args.log_dir
+        print('Save dir:', self.save_dir)
         self.model_dict = {
             'god_dynamight':god_dynamight,
+            'exp_dynamight':ExpDynamight,
         }
         # if args.model == 'Mamba':
         #     print('Please make sure you have successfully installed mamba_ssm')
