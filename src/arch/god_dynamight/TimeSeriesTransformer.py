@@ -53,6 +53,46 @@ class TimeSeriesTransformer(nn.Module):
         # Final projection
         self.projection = nn.Linear(latent_dim, self.input_size)
 
+
+
+    def forward(self, past_values, past_time_features=None, past_observed_mask=None):
+        B, T, C = past_values.shape
+        chunk_size = 1  # or any number smaller than C to limit memory usage
+        outputs = []
+        for i in range(0, C, chunk_size):
+            # Slice a chunk of channels
+            past_values_chunk = past_values[:, :, i:i+chunk_size]
+            # Reshape: [B, T, chunk_size] --> [B * chunk_size, T, 1]
+            chunk = rearrange(past_values_chunk, 'b t c -> (b c) t 1')
+            
+            # Process embedding for past values
+            past_values_emb = self.past_values_embedding(chunk)
+            
+            # Process time features similarly if available.
+            if past_time_features is not None:
+                # Repeat time features for chunk_size channels.
+                past_time_features_chunk = past_time_features.unsqueeze(1).repeat(1, chunk_size, 1, 1)
+                past_time_features_chunk = rearrange(past_time_features_chunk, 'b c t f -> (b c) t f')
+                time_features_emb = self.time_embedding(past_time_features_chunk)
+                x = past_values_emb + time_features_emb
+            else:
+                x = past_values_emb
+            # print('x', x.shape)
+            # Pass through transformer and projection for this chunk.
+            x = self.transformer(x)
+            #print('transformer x', x.shape)
+            predictions_chunk = self.projection(x)
+            # Reshape back to [B, T, chunk_size]
+            #print('predictions_chunk', predictions_chunk.shape)
+            predictions_chunk = predictions_chunk.reshape(B, chunk_size, T, 1).permute(0, 2, 1, 3).reshape(B, T, chunk_size)
+            
+            outputs.append(predictions_chunk)
+        
+        # Concatenate along the channel dimension.
+        predictions = torch.cat(outputs, dim=-1)  # shape: [B, T, C]
+        return predictions
+    
+    
     # def forward(
     #     self,
     #     past_values,
@@ -136,42 +176,3 @@ class TimeSeriesTransformer(nn.Module):
     #     # predictions = predictions[:, -self.prediction_length:, :]
 
     #     return predictions
-
-
-
-    def forward(self, past_values, past_time_features=None, past_observed_mask=None):
-        B, T, C = past_values.shape
-        chunk_size = 1  # or any number smaller than C to limit memory usage
-        outputs = []
-        for i in range(0, C, chunk_size):
-            # Slice a chunk of channels
-            past_values_chunk = past_values[:, :, i:i+chunk_size]
-            # Reshape: [B, T, chunk_size] --> [B * chunk_size, T, 1]
-            chunk = rearrange(past_values_chunk, 'b t c -> (b c) t 1')
-            
-            # Process embedding for past values
-            past_values_emb = self.past_values_embedding(chunk)
-            
-            # Process time features similarly if available.
-            if past_time_features is not None:
-                # Repeat time features for chunk_size channels.
-                past_time_features_chunk = past_time_features.unsqueeze(1).repeat(1, chunk_size, 1, 1)
-                past_time_features_chunk = rearrange(past_time_features_chunk, 'b c t f -> (b c) t f')
-                time_features_emb = self.time_embedding(past_time_features_chunk)
-                x = past_values_emb + time_features_emb
-            else:
-                x = past_values_emb
-            # print('x', x.shape)
-            # Pass through transformer and projection for this chunk.
-            x = self.transformer(x)
-            #print('transformer x', x.shape)
-            predictions_chunk = self.projection(x)
-            # Reshape back to [B, T, chunk_size]
-            #print('predictions_chunk', predictions_chunk.shape)
-            predictions_chunk = predictions_chunk.reshape(B, chunk_size, T, 1).permute(0, 2, 1, 3).reshape(B, T, chunk_size)
-            
-            outputs.append(predictions_chunk)
-        
-        # Concatenate along the channel dimension.
-        predictions = torch.cat(outputs, dim=-1)  # shape: [B, T, C]
-        return predictions
