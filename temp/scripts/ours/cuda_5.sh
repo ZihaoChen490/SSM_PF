@@ -2,7 +2,7 @@
 
 # 设置基础参数
 context_length=96
-pred_length=192
+pred_length=720
 device_id=5 # 使用GPU 5
 seed=42     # 设置随机种子
 
@@ -51,6 +51,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     data.target=${target} \
     data.features=${features} \
     train.inverse=false \
+    model.params.num_components=5 \
+    model.params.use_features=true \
     > "$OUTDIR/train.log" 2>&1
 
 

@@ -1,6 +1,6 @@
 # 设置基础参数
 context_length=96
-pred_length=192
+pred_length=336
 device_id=3 # 使用GPU 5
 seed=24     # 设置随机种子
 

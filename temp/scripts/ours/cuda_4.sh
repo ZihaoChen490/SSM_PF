@@ -18,7 +18,7 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_traffic \
-    run_mode=pretrain \
+    run_mode=test_pretrain \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
@@ -32,7 +32,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
     train.max_epochs=2000 \
-    pretrain.epochs=2000 \
+    pretrain.epochs=2200 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=0.5 \
     train.use_validation_set=true \
