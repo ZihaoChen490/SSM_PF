@@ -193,7 +193,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # callbacks & epochs
         os.makedirs(self.save_dir, exist_ok=True)
         if mode == 'pretrain':
-            monitor, max_epochs = 'val_pretrain_mse', self.args.pretrain.get('epochs', 100)
+            monitor, max_epochs = 'val_pretrain_mse', self.args.pretrain.get('epochs', 1000)
+            print('epochs', max_epochs)
+            #print('max_epochs', max_epochs)
             eval_cb = EvalExpPretrainCallback(
                 test_loader=test_loader,
                 val_dataset=val_dataset,                # not used here
