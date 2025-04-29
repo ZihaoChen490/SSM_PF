@@ -328,31 +328,31 @@ class ExpDynamight(god_dynamight):
                 rec_weight=self.regularization_weight
             )
             # decode forecast
-            full_recon  = self.decoder(z_true, feats)
+            full_recon  = self.decoder(z_dn, feats)
             pred_future = full_recon[:, -self.prediction_length :, :]
 
-            # log the DSM / KL / rec pieces
-            # self.log_dict({
-            #     "val_dsm"         : stats["dsm"],
-            #     "val_rec_latent"  : stats["rec_latent"],
-            #     "val_kl"          : stats["kl"],
-            #     "val_rec_data"    : stats["rec_data"],
-            # }, on_epoch=True, prog_bar=False)
+            #log the DSM / KL / rec pieces
+            self.log_dict({
+                "val_dsm"         : stats["dsm"],
+                "val_rec_latent"  : stats["rec_latent"],
+                "val_kl"          : stats["kl"],
+                "val_rec_data"    : stats["rec_data"],
+            }, on_epoch=True, prog_bar=False)
 
         else:  # autoregressive
-            # simple many‐step loop
-            # z = z_start
-            # for i in reversed(range(self.timesteps)):
-            #     t_i = torch.full((B,), i, device=device, dtype=torch.long)
-            #     z = self.p_sample_autoregressive(z, t_i, t_index=i, features=feats)
-            # full_recon  = self.decoder(z, feats)
-            # pred_future = full_recon[:, -self.prediction_length :, :]
-            # loss = torch.tensor(0.0, device=device)
-            # # no extra stats in AR mode
-            # self.log("val_kl", torch.tensor(0.0, device=device), on_epoch=True)
-            # self.log("val_dsm", torch.tensor(0.0, device=device), on_epoch=True)
-            # self.log("val_rec_latent", torch.tensor(0.0, device=device), on_epoch=True)
-            # self.log("val_rec_data", torch.tensor(0.0, device=device), on_epoch=True)
+            #simple many‐step loop
+            z = z_start
+            for i in reversed(range(self.timesteps)):
+                t_i = torch.full((B,), i, device=device, dtype=torch.long)
+                z = self.p_sample_autoregressive(z, t_i, t_index=i, features=feats)
+            full_recon  = self.decoder(z, feats)
+            pred_future = full_recon[:, -self.prediction_length :, :]
+            loss = torch.tensor(0.0, device=device)
+            # no extra stats in AR mode
+            self.log("val_kl", torch.tensor(0.0, device=device), on_epoch=True)
+            self.log("val_dsm", torch.tensor(0.0, device=device), on_epoch=True)
+            self.log("val_rec_latent", torch.tensor(0.0, device=device), on_epoch=True)
+            self.log("val_rec_data", torch.tensor(0.0, device=device), on_epoch=True)
             x_full = torch.cat([bx, by], dim=1)
             loss = self.p_losses_forecast_autoreg_once(
                 x_full,
