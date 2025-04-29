@@ -30,7 +30,7 @@ import random
 import warnings
 import matplotlib.pyplot as plt
 import torch.nn.utils.clip_grad as clip_grad
-
+from pathlib import Path
 warnings.filterwarnings('ignore')
 
 
@@ -80,16 +80,17 @@ class Exp_Model(Exp_Basic):
         """
         Add the grad_clip to constraint the gradient of weight in the torch version.
         """
-        clip = lambda: clip_grad.clip_grad_norm_(self.denoise_net.parameters(), max_norm=1.0)
-        denoise_optim = optim.Adam(
-            params=self.denoise_net.parameters(),  # Corrected here
+        #clip = lambda: clip_grad.clip_grad_norm_(self.denoise_net.parameters(), max_norm=1.0)
+
+        denoise_optim = torch.optim.Adam(
+            self.denoise_net.parameters(),
             lr=self.args.learning_rate,
             weight_decay=self.args.weight_decay
         )
         return denoise_optim
     
     def _select_criterion(self):
-        criterion =  nn.MSELoss()
+        criterion =  nn.MSELoss(reduction='mean')
         return criterion
         
     def vali(self, vali_data, vali_loader, criterion):
@@ -119,22 +120,12 @@ class Exp_Model(Exp_Basic):
         criterion =  self._select_criterion()
         train = []
 
-
-        # right after loaders, before anything else:
-        #print(f"[Train] self.device = {self.device}")
-        # list every submodule & its first‐param device
-        # for name, module in self.denoise_net.named_modules():
-        #     params = list(module.parameters())
-        #     if params:
-        #         print(f"[Model] {name:<30} → device {params[0].device}")
-
         for epoch in range(self.args.train_epochs):
             all_loss1 = []
             all_loss2 = []
             all_loss = []
             mse = []
             self.denoise_net.train()
-            epoch_time = time.time()
             for i, (batch_x, batch_y, x_mark, y_mark) in enumerate(train_loader):
                 # t = torch.randint(low=0, high=self.diff_step, size=(self.args.batch_size,), dtype=torch.long)
                 batch_x = batch_x.float().to(self.device)
@@ -157,16 +148,17 @@ class Exp_Model(Exp_Basic):
                 # The bigger total correlation means better disentanglement.
                 #loss = total_c.mean() #+ total_c#mse_loss
                 loss = loss1*self.args.psi + loss2*self.args.lambda1 + mse_loss - self.args.gamma*total_c
-                #print(f"  [Loss] loss1:{loss1.device}, mse_loss:{mse_loss.device}, total loss:{loss.device}")
-                #loss.backward()
+                #print(f"  [Loss] loss1:{loss1}, loss2:{loss2}, mse_loss:{mse_loss}, total_c: {total_c}, total loss:{loss}")
                 all_loss.append(loss.item())
-                clip_grad.clip_grad_norm_(self.denoise_net.parameters(), max_norm=1.0)
+                nn.utils.clip_grad_norm_(self.denoise_net.parameters(), max_norm=1.0)
+                loss.backward()
+
                 denoise_optim.step()
                 denoise_optim.zero_grad()  # Zero out the gradients after the update
-                #all_loss1.append(loss1.item()*self.args.psi )
+                all_loss1.append(loss1.item()*self.args.psi )
                 all_loss2.append(loss2.item()*self.args.lambda1)
                 mse.append(mse_loss.item())
-                if i%40==0:
+                if i%200==0:
                     print(loss)
             all_loss = np.average(all_loss)
             train.append(all_loss)
@@ -209,10 +201,10 @@ class Exp_Model(Exp_Basic):
             preds = test_data.inverse_transform(preds)
             trues = test_data.inverse_transform(trues)
           
-        preds = np.array(preds)
-        trues = np.array(trues)
-        noisy = np.array(noisy)
-        input = np.array(input)
+        preds = np.concatenate(preds, axis=0)   # e.g. shape (N, pred_len*target_dim) or (N*pred_len*target_dim,)
+        trues = np.concatenate(trues, axis=0)
+        noisy = np.concatenate(noisy, axis=0) 
+        input = np.concatenate(input, axis=0)
         print('test shape:', preds.shape, trues.shape)
         preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
         trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
@@ -222,7 +214,7 @@ class Exp_Model(Exp_Basic):
         mae, mse, rmse, mape, mspe = metric(preds, trues)
         print('mse:{}, mae:{}'.format(mse, mae))
 
-        folder_path = './results/' + setting +'/'
+        folder_path = Path(self.args.checkpoints) / 'results' / setting
         if not os.path.exists(folder_path):
             os.makedirs(folder_path)
         np.save(folder_path + 'metrics.npy', np.array([mae, mse, rmse, mape, mspe]))

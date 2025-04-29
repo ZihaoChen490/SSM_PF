@@ -6,7 +6,7 @@ from src.arch.StateSpaceModel import DynamightEncoder
 from src.arch.god_dynamight.model_utils import update_ema, compute_sample_weights, select_interesting_sample, safe_check
 from src.utils import get_lags_for_freq, extract, meta_pretrain, animate_diffusion_evolution,Figure_3_plot_diffusion, Figure_2_plot_pretrain, compare_encoder_modes
 from torch.distributions import Dirichlet, kl_divergence
-
+from typing import Optional
 def kl_divergence_mixture(chosen_mu, chosen_log_var, pi, eps=1e-32):
     """
     chosen_mu, chosen_log_var: [B, T, latent_dim]，对应选中组件的参数
@@ -47,7 +47,9 @@ class ExpDynamight(god_dynamight):
         num_components=5,
         num_features=None,
         task_feat='S',
-        inverse =False
+        inverse =False,
+        encoder_type: str="mixture",
+        encoder_kwargs: Optional[dict]=None,
     ):
         super().__init__(
             backbone_parameters=backbone_parameters,
@@ -69,20 +71,14 @@ class ExpDynamight(god_dynamight):
             diffusion_mode=diffusion_mode,
             joint_finetune_mode=joint_finetune_mode,
             num_components=num_components,
-            num_features=num_features
+            num_features=num_features,
+            encoder_type = encoder_type,
+            encoder_kwargs = encoder_kwargs,
         )
         self.task_feat = task_feat
         self.inverse = inverse
-        # if num_features is not None:
-        #     num_features = num_features
-        # # self.input_dim = backbone_parameters["input_dim"]
-        # # print('self.input_dim', self.input_dim)
-        # self.encoder = DynamightEncoder(
-        #     **backbone_parameters,
-        #     num_features=num_features,
-        #     init_skip=True,
-        #     num_components = num_components,
-        # )
+
+
 
         
     def _extract_features(self, data):
@@ -103,9 +99,11 @@ class ExpDynamight(god_dynamight):
         return batch_x, batch_y, batch_x_mark, batch_y_mark, features 
 
     def training_step(self, batch, batch_idx):
+            #print('pretrain_mode:', self.pretrain_mode)
             if self.pretrain_mode:
                 return self._pretrain_step(batch, batch_idx)
             elif self.diffusion_mode:
+                self.freeze_encoder_decoder()
                 return self._diffusion_step(batch, batch_idx)
             elif self.joint_finetune_mode:
                 return self._finetune_step(batch, batch_idx)
@@ -135,6 +133,9 @@ class ExpDynamight(god_dynamight):
             if self.mode== 'Gaussian':
                 kl_loss = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp())
             else:
+                # print('comp_idx:', comp_idx.shape)
+                # print('pi:', pi.shape)
+                # print('mu:', mu.shape)
                 chosen_mu = torch.gather(mu, 1, comp_idx)       # [B, latent_dim]
                 chosen_log_var = torch.gather(log_var, 1, comp_idx)  # [B, latent_dim]
                 kl_loss = kl_divergence_mixture(chosen_mu, chosen_log_var, pi)
@@ -158,15 +159,11 @@ class ExpDynamight(god_dynamight):
         bx, by, bxm, bym, feats = self._extract_features(batch)
         x = torch.cat([bx, by], dim=1)
         B = x.shape[0]
-
         # pick random diffusion step
         t_rand = torch.randint(0, self.timesteps, (B,), device=self.device)
-
         # mask out future
         x_mask = x.clone()
         x_mask[:, -self.prediction_length:, :] = 0.0
-
-        # encode masked → z_start
         z_start, pi, mu, log_var, _ = self.encoder(x_mask, t=t_rand, features=feats)
 
         if self.diffusion_mode == "traditional":
@@ -255,7 +252,7 @@ class ExpDynamight(god_dynamight):
         # 7) KL penalty on the *predicted* future posterior
         #    assume encoder gave us mu, log_var (from last forward pass)
         #    we can recompute per‐component or single‐Gaussian; here single:
-        mu_f = z_true  .mean(dim=1, keepdim=True)  # or pass mu/log_var in as args
+        mu_f = z_true.mean(dim=1, keepdim=True)  # or pass mu/log_var in as args
         logv = ( (z_true - mu_f)**2 ).mean(dim=1).log()  # crude estimate
         # standard formula D_KL(N(mu,σ²)‖N(0,1))
         kl = 0.5 * torch.mean(mu_f**2 + torch.exp(logv) - 1 - logv, dim=[1,2])
@@ -276,9 +273,7 @@ class ExpDynamight(god_dynamight):
               + kl_weight * kl \
               + rec_weight * rec_data
 
-        return total, z_denoised, z_noisy, {
-            'dsm': dsm, 'rec_latent': rec_latent, 'kl': kl, 'rec_data': rec_data
-        }
+        return total, z_denoised, z_noisy, {'dsm': dsm, 'rec_latent': rec_latent, 'kl': kl, 'rec_data': rec_data}
         
     def validation_step(self, batch, batch_idx):
         device = next(self.denoiser.parameters()).device
@@ -307,20 +302,16 @@ class ExpDynamight(god_dynamight):
             return {"val_pretrain_mse": mse, "val_pretrain_mae": mae}
 
         # 2) DIFFUSION‐MODE
-        # mask input for diffusion
-        x_unmask = x.clone()
-        x_unmask[:, -self.prediction_length :, :] = 0.0
-
-        # random diffusion step
+        x_mask = x.clone()
+        x_mask[:, -self.prediction_length :, :] = 0.0
         t_rand = torch.randint(0, self.timesteps, (B,), device=device)
-
-        # encode masked → z_start
         if self.mode == "Gaussian":
-            z_start, mu, log_var = self.encoder(x_unmask, t=t_rand, features=feats)
+            z_start, mu, log_var = self.encoder(x_mask, t=t_rand, features=feats)
         else:
-            z_start, pi, mu, log_var, comp_idx = self.encoder(x_unmask, t=t_rand, features=feats)
-
+            z_start, pi, mu, log_var, comp_idx = self.encoder(x_mask, t=t_rand, features=feats)
+        #print('self.diffusion_mode:', self.diffusion_mode)
         if self.diffusion_mode == "traditional":
+            #print('we are in traditional mode')
             # need z_true (full‐seq encode) and x_true (future data) for full loss
             if self.mode == "Gaussian":
                 z_true, _, _ = self.encoder(x, t=t_rand, features=feats)
@@ -328,7 +319,6 @@ class ExpDynamight(god_dynamight):
                 z_true, pi2, mu2, log_var2, _ = self.encoder(x, t=t_rand, features=feats)
             # extract true future data
             x_true = x[:, -self.prediction_length :, :]
-
             # now get our losses + stats
             loss, z_dn, z_no, stats = self.p_losses_traditional_v2(
                 z_start, t_rand, z_true, feats,
@@ -341,7 +331,7 @@ class ExpDynamight(god_dynamight):
             full_recon  = self.decoder(z_dn, feats)
             pred_future = full_recon[:, -self.prediction_length :, :]
 
-            # log the DSM / KL / rec pieces
+            #log the DSM / KL / rec pieces
             self.log_dict({
                 "val_dsm"         : stats["dsm"],
                 "val_rec_latent"  : stats["rec_latent"],
@@ -350,19 +340,19 @@ class ExpDynamight(god_dynamight):
             }, on_epoch=True, prog_bar=False)
 
         else:  # autoregressive
-            # simple many‐step loop
-            # z = z_start
-            # for i in reversed(range(self.timesteps)):
-            #     t_i = torch.full((B,), i, device=device, dtype=torch.long)
-            #     z = self.p_sample_autoregressive(z, t_i, t_index=i, features=feats)
-            # full_recon  = self.decoder(z, feats)
-            # pred_future = full_recon[:, -self.prediction_length :, :]
-            # loss = torch.tensor(0.0, device=device)
-            # # no extra stats in AR mode
-            # self.log("val_kl", torch.tensor(0.0, device=device), on_epoch=True)
-            # self.log("val_dsm", torch.tensor(0.0, device=device), on_epoch=True)
-            # self.log("val_rec_latent", torch.tensor(0.0, device=device), on_epoch=True)
-            # self.log("val_rec_data", torch.tensor(0.0, device=device), on_epoch=True)
+            #simple many‐step loop
+            z = z_start
+            for i in reversed(range(self.timesteps)):
+                t_i = torch.full((B,), i, device=device, dtype=torch.long)
+                z = self.p_sample_autoregressive(z, t_i, t_index=i, features=feats)
+            full_recon  = self.decoder(z, feats)
+            pred_future = full_recon[:, -self.prediction_length :, :]
+            loss = torch.tensor(0.0, device=device)
+            # no extra stats in AR mode
+            self.log("val_kl", torch.tensor(0.0, device=device), on_epoch=True)
+            self.log("val_dsm", torch.tensor(0.0, device=device), on_epoch=True)
+            self.log("val_rec_latent", torch.tensor(0.0, device=device), on_epoch=True)
+            self.log("val_rec_data", torch.tensor(0.0, device=device), on_epoch=True)
             x_full = torch.cat([bx, by], dim=1)
             loss = self.p_losses_forecast_autoreg_once(
                 x_full,

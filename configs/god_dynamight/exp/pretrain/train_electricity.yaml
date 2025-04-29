@@ -5,6 +5,12 @@ diffusion_config: diffusion_small_config
 # === Model ===
 model:
   type: exp_dynamight
+  encoder_type: transformer
+  encoder_kwargs:
+    nhead:            4
+    dim_feedforward:  256
+    latent_dim:       1
+    dropout:          0.1
   params:
     hidden_size:       128       # number of hidden units in SSM blocks
     num_layers:        4         # number of residual/S4 blocks
@@ -12,7 +18,7 @@ model:
     enc_in:            1         # input channels (here 1 univariate)
     c_out:             1         # output channels
     diffusion_mode:    traditional  # traditional vs autoregressive
-    num_components:    7         # mixture components in encoder
+    num_components:    5         # mixture components in encoder
     use_features:      true     # whether to condition on extra features
     use_lags:          false     # whether to append lagged inputs
     normalization:     none      # “none” | “mean” | “zscore”

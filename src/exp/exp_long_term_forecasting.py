@@ -50,7 +50,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 init_skip=self.args.model.params.init_skip,
                 num_components=self.args.model.params.num_components,
                 diffusion_mode=self.args.model.params.diffusion_mode,
-            ).to(self.device)#.float()
+                encoder_type=self.args.model.encoder_type,
+                encoder_kwargs=self.args.model.encoder_kwargs).to(self.device).float()
         else:
             # fall back to the TimesNet code
                         # 1) grab the dict from diff_configs and make a shallow copy
@@ -75,7 +76,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 init_skip=self.args.model.params.init_skip,
                 num_components=self.args.model.params.num_components,
                 diffusion_mode=self.args.model.params.diffusion_mode,
-                task_feat=self.args.data.features).to(self.device).float()
+                task_feat=self.args.data.features,
+                encoder_type=self.args.model.encoder_type,
+                encoder_kwargs=self.args.model.encoder_kwargs).to(self.device).float()
 
         self.model.save_dir = self.save_dir
         return self.model
@@ -190,7 +193,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # callbacks & epochs
         os.makedirs(self.save_dir, exist_ok=True)
         if mode == 'pretrain':
-            monitor, max_epochs = 'val_pretrain_mse', self.args.pretrain.get('epochs', 100)
+            monitor, max_epochs = 'val_pretrain_mse', self.args.pretrain.get('epochs', 1000)
+            print('epochs', max_epochs)
+            #print('max_epochs', max_epochs)
             eval_cb = EvalExpPretrainCallback(
                 test_loader=test_loader,
                 val_dataset=val_dataset,                # not used here
@@ -203,8 +208,30 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             )
             cbs =[eval_cb]
         elif mode == 'diffusion':
-            monitor, max_epochs = 'diffusion_loss', self.args.diffusion.get('epcohs', 100)
+            monitor, max_epochs = 'diffusion_loss', self.args.diffusion.get('epochs', 100)
+            eval_cb = EvalExpPretrainCallback(
+                test_loader=test_loader,
+                val_dataset=val_dataset,                # not used here
+                context_length=self.args.data.context_length,
+                prediction_length=self.args.data.prediction_length,
+                eval_every=50,
+                save_dir=self.save_dir,
+                mode =mode,
+                test_data = test_dataset,
+            )
+            cbs =[eval_cb]
         elif mode == 'finetune':
+            eval_cb = EvalExpPretrainCallback(
+                test_loader=test_loader,
+                val_dataset=val_dataset,                # not used here
+                context_length=self.args.data.context_length,
+                prediction_length=self.args.data.prediction_length,
+                eval_every=50,
+                save_dir=self.save_dir,
+                mode =mode,
+                test_data = test_dataset,
+            )
+            cbs =[eval_cb]
             monitor, max_epochs = 'joint_total', self.args.finetune.get('epochs', 100)
         else:
             raise ValueError(f"Unknown mode: {mode}")
@@ -251,17 +278,70 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             check_val_every_n_epoch=20,
             )
 
-        # run
-        ckpt_file = Path(self.save_dir) /mode/ f"{mode}-epoch={max_epochs-1:02d}.ckpt"
-        if ckpt_file.exists():
-            print(f"Loading checkpoint for {mode}: {ckpt_file}")
-            self.model = self.model.load_from_checkpoint(str(ckpt_file))
-            trainer.test(self.model, dataloaders=test_loader)
-        else:
-            print(f"Starting {mode} training for {max_epochs} epochs")
-            trainer.fit(self.model, train_loader, val_loader)
-            trainer.test(self.model, dataloaders=test_loader)
 
+        pretrain_epochs = self.args.pretrain.epochs
+        pretrain_ckpt = Path(self.save_dir) / 'pretrain' / f"pretrain-epoch={pretrain_epochs-1:02d}.ckpt"
+
+        if mode == "pretrain":
+            # 1) PRETRAIN: exactly as before
+            self.model.pretrain_mode = True
+            if pretrain_ckpt.exists():
+                print(f"Loading pretrained checkpoint: {pretrain_ckpt}")
+                self.model = type(self.model).load_from_checkpoint(str(pretrain_ckpt))
+                trainer.test(self.model, dataloaders=test_loader)
+            else:
+                print(f"Starting pretraining for {max_epochs} epochs…")
+                trainer.fit(self.model, train_loader, val_loader)
+                trainer.test(self.model, dataloaders=test_loader)
+
+        elif mode == "diffusion":
+            # 2) DIFFUSION: first look for a diffusion checkpoint
+            max_epochs = getattr(self.args.diffusion, f"epochs")
+            ckpt_name = f"diffusion-epoch={max_epochs-1:02d}.ckpt"
+            ckpt_file = Path(self.save_dir) / ckpt_name
+            
+            if ckpt_file.exists():
+                print(f"Loading diffusion checkpoint: {ckpt_file}")
+                self.model = type(self.model).load_from_checkpoint(str(ckpt_file))
+                trainer.test(self.model, dataloaders=test_loader)
+            else:
+                # if none, fall back to pretrain weights
+
+                if not pretrain_ckpt.exists():
+                    raise FileNotFoundError(
+                        f"No diffusion ckpt found and no pretrain ckpt at {pretrain_ckpt}. "
+                        "Please run `pretrain` first."
+                    )
+                print(f"Initializing diffusion from pretrained weights: {pretrain_ckpt}")
+                self.model = type(self.model).load_from_checkpoint(str(pretrain_ckpt))
+                print(f"Starting diffusion training for {max_epochs} epochs…")
+                self.model.pretrain_mode = False
+                trainer.fit(self.model, train_loader, val_loader)
+                trainer.test(self.model, dataloaders=test_loader)
+
+        elif mode == "finetune":
+            # 3) FINETUNE: same pattern as diffusion
+            if ckpt_file.exists():
+                print(f"Loading finetune checkpoint: {ckpt_file}")
+                self.model = type(self.model).load_from_checkpoint(str(ckpt_file))
+                trainer.test(self.model, dataloaders=test_loader)
+            else:
+                # require a diffusion checkpoint (we assume diffusion has run)
+                diffusion_epochs = self.args.diffusion_epochs
+                diffusion_ckpt = Path(self.save_dir) / f"diffusion-epoch={diffusion_epochs-1:02d}.ckpt"
+                if not diffusion_ckpt.exists():
+                    raise FileNotFoundError(
+                        f"No finetune ckpt found and no diffusion ckpt at {diffusion_ckpt}. "
+                        "Please run `diffusion` first."
+                    )
+                print(f"Initializing finetune from diffusion weights: {diffusion_ckpt}")
+                self.model = type(self.model).load_from_checkpoint(str(diffusion_ckpt))
+                print(f"Starting finetuning for {max_epochs} epochs…")
+                trainer.fit(self.model, train_loader, val_loader)
+                trainer.test(self.model, dataloaders=test_loader)
+
+        else:
+            raise ValueError(f"Unknown mode: {mode}")
         return self.model, train_loader, test_loader, self.device, self.save_dir
 
     def test(

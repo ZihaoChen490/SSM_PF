@@ -1,6 +1,6 @@
 # 设置基础参数
 context_length=96
-pred_length=96
+pred_length=720
 device_id=2 # 使用GPU 5
 seed=24     # 设置随机种子
 
@@ -12,6 +12,7 @@ features="S"  # 多变量模式
 dataset="ETTm2"  # 数据集名称
 
 # 运行预训练
+for pred_length in 336 192 96; do
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/ETTm2_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed}
 mkdir -p "$OUTDIR"
@@ -41,9 +42,9 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     data.data_path=${data_path} \
     data.target=${target} \
     data.features=${features} \
-    train.inverse=false \
-    > "$OUTDIR/train.log" 2>&1
-
+    train.inverse=false
+    > "$OUTDIR/pretrain_${pred_length}.log" 2>&1
+done
 
 # for load_epochs in 200 300 400; do
 #       echo "Running with load_epochs=${load_epochs}"

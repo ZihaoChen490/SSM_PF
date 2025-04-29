@@ -46,9 +46,9 @@ class diffusion_generate(nn.Module):
         Output the generative results.
         """
         device = next(self.parameters()).device
-        print('past_time_feat', past_time_feat.device,device)
-        device_gen = next(self.generative.parameters()).device
-        print('generative',device_gen)
+        #print('past_time_feat', past_time_feat.device,device)
+        #device_gen = next(self.generative.parameters()).device
+        #print('generative',device_gen)
         assert past_time_feat.device   == device, f"past_time_feat on {past_time_feat.device}"
         assert future_time_feat.device == device, f"future_time_feat on {future_time_feat.device}"
         assert t.device                == device, f"t on {t.device}"
@@ -91,25 +91,6 @@ class denoise_net(nn.Module):
 
     def forward(self, past_time_feat, past_time_feat_mark, future_time_feat, t):
         """
-        Params:
-           past_time_feat: Tensor
-               the input time series.
-           mark: Tensor
-               the time feature mark.
-           future_time_feat: Tensor
-               the target time series.
-           t: Tensor
-             the diffusion step.
-        -------------
-        return:
-           output: Tensor
-               The gauaaian distribution of the generative results.
-           y_noisy: Tensor
-               The diffused target.
-           total_c: Float
-               Total correlation of all the latent variables in the BVAE, used for disentangling.
-           loss: Float
-               The loss of score matching.
         """
         device = next(self.parameters()).device
         past_time_feat      = past_time_feat.to(device)

@@ -53,6 +53,46 @@ class TimeSeriesTransformer(nn.Module):
         # Final projection
         self.projection = nn.Linear(latent_dim, self.input_size)
 
+
+
+    def forward(self, past_values, past_time_features=None, past_observed_mask=None):
+        B, T, C = past_values.shape
+        chunk_size = 1  # or any number smaller than C to limit memory usage
+        outputs = []
+        for i in range(0, C, chunk_size):
+            # Slice a chunk of channels
+            past_values_chunk = past_values[:, :, i:i+chunk_size]
+            # Reshape: [B, T, chunk_size] --> [B * chunk_size, T, 1]
+            chunk = rearrange(past_values_chunk, 'b t c -> (b c) t 1')
+            
+            # Process embedding for past values
+            past_values_emb = self.past_values_embedding(chunk)
+            
+            # Process time features similarly if available.
+            if past_time_features is not None:
+                # Repeat time features for chunk_size channels.
+                past_time_features_chunk = past_time_features.unsqueeze(1).repeat(1, chunk_size, 1, 1)
+                past_time_features_chunk = rearrange(past_time_features_chunk, 'b c t f -> (b c) t f')
+                time_features_emb = self.time_embedding(past_time_features_chunk)
+                x = past_values_emb + time_features_emb
+            else:
+                x = past_values_emb
+            # print('x', x.shape)
+            # Pass through transformer and projection for this chunk.
+            x = self.transformer(x)
+            #print('transformer x', x.shape)
+            predictions_chunk = self.projection(x)
+            # Reshape back to [B, T, chunk_size]
+            #print('predictions_chunk', predictions_chunk.shape)
+            predictions_chunk = predictions_chunk.reshape(B, chunk_size, T, 1).permute(0, 2, 1, 3).reshape(B, T, chunk_size)
+            
+            outputs.append(predictions_chunk)
+        
+        # Concatenate along the channel dimension.
+        predictions = torch.cat(outputs, dim=-1)  # shape: [B, T, C]
+        return predictions
+    
+    
     # def forward(
     #     self,
     #     past_values,
@@ -175,3 +215,105 @@ class TimeSeriesTransformer(nn.Module):
         # Concatenate along the channel dimension.
         predictions = torch.cat(outputs, dim=-1)  # shape: [B, T, C]
         return predictions
+
+
+
+import math
+class PositionalEncoding(nn.Module):
+    def __init__(self, d_model: int, dropout: float = 0.1, max_len: int = 5000):
+        super().__init__()
+        self.dropout = nn.Dropout(p=dropout)
+
+        pe = torch.zeros(max_len, d_model)
+        position = torch.arange(0, max_len, dtype=torch.float32).unsqueeze(1)
+        div_term = torch.exp(torch.arange(0, d_model, 2, dtype=torch.float32) *
+                             (-math.log(10000.0) / d_model))
+        pe[:, 0::2] = torch.sin(position * div_term)
+        pe[:, 1::2] = torch.cos(position * div_term)
+        pe = pe.unsqueeze(1)  # [max_len,1,d_model]
+        self.register_buffer('pe', pe)
+
+    def forward(self, x: torch.Tensor):
+        """
+        x: [seq_len, batch, d_model]
+        """
+        x = x + self.pe[:x.size(0)]
+        return self.dropout(x)
+
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.distributions import Categorical
+
+class TransformerEncoder(nn.Module):
+    def __init__(
+        self,
+        input_dim:           int,
+        d_model:             int,
+        num_layers:          int,
+        nhead:               int,
+        dim_feedforward:     int,
+        latent_dim:          int,
+        num_components:      int = 5,     # ← how many Gaussians in the mixture
+        dropout:             float = 0.1,
+    ):
+        super().__init__()
+        self.latent_dim     = latent_dim
+        self.num_components = num_components
+
+        # 1) project raw features → model dimension
+        self.input_proj = nn.Linear(input_dim, d_model)
+        # 2) positional encoding + transformer stack
+        self.pos_encoder = PositionalEncoding(d_model, dropout)
+        layer = nn.TransformerEncoderLayer(
+            d_model=d_model, nhead=nhead,
+            dim_feedforward=dim_feedforward,
+            dropout=dropout, activation="gelu"
+        )
+        self.transformer = nn.TransformerEncoder(layer, num_layers=num_layers)
+
+        # 3) per‐timestep Gaussian params for *each* component
+        self.mu_linear     = nn.Linear(d_model, latent_dim * num_components)
+        self.logvar_linear = nn.Linear(d_model, latent_dim * num_components)
+        # 4) mixture‐weight head
+        self.pi_linear     = nn.Linear(d_model, num_components)
+
+    def forward(
+        self,
+        x: torch.Tensor,          # [B, T, input_dim]
+        t: torch.Tensor,          # [B]  (ignored here)
+        features: torch.Tensor = None
+    ):
+        B, T, _ = x.size()
+        # —— embed + transformer —— 
+        h = self.input_proj(x)                # [B, T, d_model]
+        h = h.permute(1, 0, 2)                # [T, B, d_model]
+        h = self.pos_encoder(h)
+        h = self.transformer(h)               # [T, B, d_model]
+        h = h.permute(1, 0, 2)                # [B, T, d_model]
+
+        # —— mixture weights —— 
+        logits_pi = self.pi_linear(h)         # [B, T, K]
+        pi = F.softmax(logits_pi, dim=-1)     # [B, T, K]
+        cat = Categorical(probs=pi)
+        comp_idx = cat.sample().unsqueeze(-1).unsqueeze(-1)
+        # comp_idx: [B, T, 1, 1] with values in [0..K-1]
+
+        # —— all‐components μ & logvar —— 
+        mu_all     = self.mu_linear(h)        # [B, T, K*latent]
+        logvar_all = self.logvar_linear(h)    # same
+        # reshape into [B, T, K, latent_dim]
+        mu_all     = mu_all.view(B, T, self.num_components, self.latent_dim)
+        logvar_all = logvar_all.view(B, T, self.num_components, self.latent_dim)
+
+        # —— pick the chosen component’s stats & reparam —— 
+        # expand comp_idx to pick out the correct slice
+        idx_expand = comp_idx.expand(-1, -1, 1, self.latent_dim)  
+        mu_sel     = mu_all.gather(2, idx_expand).squeeze(2)       # [B, T, latent]
+        logvar_sel = logvar_all.gather(2, idx_expand).squeeze(2)   # [B, T, latent]
+        std_sel    = torch.exp(0.5 * logvar_sel)
+        eps        = torch.randn_like(std_sel)
+        z          = mu_sel + std_sel * eps                        # [B, T, latent]
+
+        return z, pi, mu_all, logvar_all, comp_idx

@@ -505,6 +505,10 @@ class EvalExpPretrainCallback(Callback):
                     x_mask[:, -self.prediction_length:, :] = 0.0
                     t_rand = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
                     z_start, *_ = pl_module.encoder(x_mask, t=t_rand, features=features)
+                    if pl_module.diffusion_mode == "autoregressive":
+                        outputs = autoregressive_stitching_reconstruction(pl_module, x_mask, z_start, features, device)
+                    else:
+                        outputs = pl_module.denoiser(z_start)                    
                     outputs = pl_module.decoder(z_start)
                     outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
                     batch_y = y[:, -self.prediction_length:, :].cpu().numpy()
