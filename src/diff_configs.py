@@ -110,3 +110,79 @@ diffusion_large_config = {
     "timesteps": 25,
     "diffusion_scheduler": linear_beta_schedule,
 }
+
+
+
+
+backbone_s4_default = {
+    "input_dim": 1,
+    "hidden_dim": 128,
+    "output_dim": 1,
+    "step_emb": 128,
+    "num_residual_blocks": 6,
+    "residual_block": "s4",
+    "dropout": 0.0,
+}
+
+backbone_s4_smallv2 = {
+    **backbone_s4_default,
+    "hidden_dim": 512,
+    "num_residual_blocks": 3,
+}
+
+backbone_s4_small = {
+    **backbone_s4_default,
+    "hidden_dim": 128,
+    "num_residual_blocks": 3,
+}
+
+backbone_s4_small_dropout01 = {
+    **backbone_s4_small,
+    "dropout": 0.1,
+}
+
+
+# ─── TRANSFORMER “BACKBONE” (i.e. your pure‐Transformer encoder) ────────────────
+
+backbone_transformer = {
+    # these keys match the __init__ signature of TransformerEncoder,
+    # not the S4‐backbone one:
+    "input_dim": 1,
+    "d_model": 128,
+    "num_layers": 3,
+    "nhead": 4,
+    "dim_feedforward": 256,
+    "latent_dim": 32,
+    "dropout": 0.1,
+}
+
+
+# ─── MAP `encoder_type` → WHICH BACKBONE TO USE ────────────────────────────────
+
+backbone_map = {
+    "mixture":     backbone_s4_default,
+    "dpvae":       backbone_s4_small,
+    "transformer": backbone_transformer,
+}
+
+# ─── DEFAULT `encoder_kwargs` BY TYPE───
+
+encoder_default_kwargs = {
+    "mixture": {
+        "num_components": 5,
+    },
+    "dpvae": {
+        "num_components": 7,
+        "stick_alpha":    1.0,
+    },
+    "transformer": {
+        # we duplicate the same keys as in backbone_transformer above,
+        # because TransformerEncoder.__init__ expects them:
+        "d_model":          128,
+        "num_layers":       3,
+        "nhead":            4,
+        "dim_feedforward":  256,
+        "latent_dim":       32,
+        "dropout":          0.1,
+    },
+}

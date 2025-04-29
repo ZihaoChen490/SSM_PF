@@ -20,12 +20,17 @@ from gluonts.torch.modules.feature import FeatureEmbedder
 from gluonts.torch.modules.scaler import MeanScaler, NOPScaler
 from gluonts.torch.model.predictor import PyTorchPredictor
 
-from .TimeSeriesTransformer import TimeSeriesTransformer
-from src.arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder, DynamightDenoiser, DynamightDecoder
+from .TimeSeriesTransformer import TimeSeriesTransformer,TransformerEncoder
+from src.arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder, DynamightDenoiser, DynamightDecoder, DPVAEEncoder
 from .model_utils import update_ema, compute_sample_weights, select_interesting_sample, safe_check
 from typing import Any, Dict
+from src.diff_configs import backbone_map, encoder_default_kwargs
 
-
+registry = {
+    "mixture":    DynamightEncoder,
+    "dpvae":      DPVAEEncoder,
+    "transformer": TransformerEncoder,
+}
 
 PREDICTION_INPUT_NAMES = [
     "past_target",
@@ -76,7 +81,9 @@ class god_dynamight(pl.LightningModule):
         diffusion_mode="traditional",
         joint_finetune_mode=False,
         num_components =5,
-        num_features = None
+        num_features = None,
+        encoder_type: str="mixture", 
+        encoder_kwargs: dict=None,
     ):
         super().__init__()
         self.pretrain_mode=pretrain_mode
@@ -134,6 +141,14 @@ class god_dynamight(pl.LightningModule):
         self.num_feat_static_real = max(num_feat_static_real, 1)
         self.use_features = use_features
         self.use_lags = use_lags
+
+        # # 1) pick the right backbone‐params dict
+        # bb = backbone_map.get(encoder_type)
+        # if bb is None:
+        #     raise ValueError(f"Unknown encoder_type={encoder_type!r}")
+        
+        # # these go to whatever your DynamightEncoder or TransformerEncoder expects
+        # backbone_parameters = bb  
         if use_lags:
             self.lags_seq = get_lags_for_freq(freq)
             backbone_parameters = backbone_parameters.copy()
@@ -156,12 +171,39 @@ class god_dynamight(pl.LightningModule):
                     + 1  
                 )
         print('num_features', num_features)
-        self.encoder = DynamightEncoder(
-            **backbone_parameters,
-            num_features=num_features,
-            init_skip=True,
-            num_components = num_components,
-        )
+
+       #Enc = registry[encoder_type]
+
+
+
+        # 2) pick default encoder kwargs
+        enc_kwargs = encoder_default_kwargs[encoder_type].copy()
+
+        # 3) allow YAML to override defaults:
+        enc_kwargs.update(encoder_kwargs or {})
+        enc_kwargs["input_dim"] = backbone_parameters["input_dim"]
+        # 4) choose the class
+        if encoder_type == "mixture":
+            Enc = DynamightEncoder
+            self.encoder = Enc(
+                **backbone_parameters,
+                num_features=num_features,
+                init_skip=True,
+                num_components = num_components,
+                **(encoder_kwargs or {}))
+        elif encoder_type == "dpvae":
+            Enc = DPVAEEncoder
+            self.encoder = Enc(
+                **backbone_parameters,
+                num_features=num_features,
+                init_skip=True,
+                num_components = num_components,)
+        else:  # transformer
+            Enc = TransformerEncoder
+            self.encoder = Enc(**enc_kwargs)
+
+
+        print('self.encoder is',encoder_type)
 
         self.decoder = TimeSeriesTransformer(
             input_size=backbone_parameters["input_dim"],                   # Dimension of the input
@@ -193,6 +235,11 @@ class god_dynamight(pl.LightningModule):
         self.visualization_frames = {}  # Initialize the dictionary for accumulating frames
         self.mode= ''
         self.freeze_epochs = 40
+
+
+
+
+
 
     def mask_by_t(self,z,t):
         device = next(self.denoiser.parameters()).device
