@@ -314,7 +314,6 @@ class god_dynamight(pl.LightningModule):
 
         # 3) joint‑finetune mode → combine all losses if you like
         else:
-            # you might want to report your joint_recon, joint_adv, joint_kl, joint_diff
             out = self.joint_training_step(batch, batch_idx)
             self.log("test_joint_total", out["loss"], prog_bar=True, on_epoch=True)
             return {"test_joint_total": out["loss"]}
@@ -1011,7 +1010,7 @@ class god_dynamight(pl.LightningModule):
             adv = torch.stack([x['joint_adv'] for x in outputs])
             kl = torch.stack([x['joint_kl'] for x in outputs])
             diff = torch.stack([x['joint_diff'] for x in outputs])
-            self.log('joint_total_epoch', total.mean())
+            self.log('finetune_loss_epoch', total.mean())
             self.log('joint_recon_epoch', recon.mean())
             self.log('joint_adv_epoch', adv.mean())
             self.log('joint_kl_epoch', kl.mean())
