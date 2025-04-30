@@ -24,7 +24,7 @@ from gluonts.torch.batchify import batchify
 from torch.utils.data import DataLoader
 from src.exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
 from src.data.data_factory import data_provider
-
+from src.arch.exp_dynamight import ExpDynamight
 def prepare_train_dataloader(cfg, mode: str = "pretrain"):
     """
     Return a training DataLoader for:
@@ -90,8 +90,7 @@ def create_dynamight_model(config):
 
     # 根据配置选择模型类型
     if config.model.type == "exp_dynamight":
-        # 实验模式：使用ExpDynamight
-        from src.arch.exp_dynamight import ExpDynamight
+
         model = ExpDynamight(
             **getattr(diff_configs, config["diffusion_config"]),
             freq=config.data.freq,
@@ -105,6 +104,7 @@ def create_dynamight_model(config):
             num_components=config.model.params.num_components,
             diffusion_mode=config.model.params.diffusion_mode
         )
+        print('diffusion_mode:',config.model.params.diffusion_mode)
     else:
         # GluonTS模式：使用原有的god_dynamight
         model = god_dynamight(
@@ -294,8 +294,6 @@ def prepare_test_dataloader(config, is_train=False):
         # --- custom ExpDynamight branch ---
         # data_provider returns (dataset, dataloader) for train/val/test
         _, test_loader = data_provider(config, flag="test")
-
-        # instantiate + move to device
         model = create_dynamight_model(config)
         model.to(device)
 

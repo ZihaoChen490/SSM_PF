@@ -141,7 +141,15 @@ backbone_s4_small_dropout01 = {
     "dropout": 0.1,
 }
 
-
+backbone_s4_gaussian = {
+    # reuse the small S4 config with dropout
+    **backbone_s4_small_dropout01,
+    # but override to use the same latent_dim name that GaussianEncoder expects:
+    "latent_dim": 128,           # size of μ, logvar, z
+    "step_emb": 32,             # time‐embedding dimension
+    "num_features": 10,         # e.g. number of time covariates
+    # you can leave residual_block/dropout/init_skip from backbone_s4_small_dropout01
+}
 # ─── TRANSFORMER “BACKBONE” (i.e. your pure‐Transformer encoder) ────────────────
 
 backbone_transformer = {
@@ -163,6 +171,8 @@ backbone_map = {
     "mixture":     backbone_s4_default,
     "dpvae":       backbone_s4_small,
     "transformer": backbone_transformer,
+    "gaussian":    backbone_s4_gaussian,    # ← new
+
 }
 
 # ─── DEFAULT `encoder_kwargs` BY TYPE───
@@ -184,5 +194,8 @@ encoder_default_kwargs = {
         "dim_feedforward":  256,
         "latent_dim":       32,
         "dropout":          0.1,
+    },
+    "gaussian": {
+        # no extra args: GaussianEncoder will only use its backbone args
     },
 }
