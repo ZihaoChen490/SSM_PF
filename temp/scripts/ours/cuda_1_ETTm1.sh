@@ -6,23 +6,23 @@ seed=24     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/ETT-small"
-data_path="ETTm1.csv"
+data_path="ETTm2.csv"
 target="OT"  # 目标变量
 features="S"  # 多变量模式
-dataset="ETTm1"  # 数据集名称
+dataset="ETTm2"  # 数据集名称
 
 # 运行预训练
 echo "Running pretraining with prediction_length=${pred_length}"
-OUTDIR=./temp/logs/exp_dynamight/ETTm1_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed}
+OUTDIR=./temp/logs/exp_dynamight/ETTm2_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed}
 mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
-    --config-name train_ETTm1 \
-    run_mode=test_pretrain \
+    --config-name train_ETTm2 \
+    run_mode=pretrain \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
-    wandb.name=ETTm1_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed} \
+    wandb.name=ETTm2_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed} \
     data.batch_size=128 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
@@ -32,10 +32,10 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     model.params.num_components=4 \
     model.params.use_features=true \
-    train.max_epochs=2000 \
+    train.max_epochs=1000 \
     data.num_batches_per_epoch=100 \
     data.num_workers=16 \
-    pretrain.epochs=20000 \
+    pretrain.epochs=1000 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=0.5 \
     train.use_validation_set=true \
@@ -55,11 +55,11 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
 # # Autoformer‐style pipeline
 #     CUDA_VISIBLE_DEVICES=0 python run.py \
 #     --config-path configs/uncond \
-#     --config-name train_ETTm1.yaml \
-#     wandb.name="ETTm1_feat0_lags0_4_pred${pred_length}_context${cont_length}" \
+#     --config-name train_ETTm2.yaml \
+#     wandb.name="ETTm2_feat0_lags0_4_pred${pred_length}_context${cont_length}" \
 #     loader=auto_ts_lib \
 #     root_path=./temp/datasets/ETT-small \
-#     data_path=ETTm1.csv \
+#     data_path=ETTm2.csv \
 #     pred_len=${pred_length}  \
 #     do_pretrain=true \
 #     pretrain_epochs=800 \

@@ -5,6 +5,10 @@ diffusion_config: diffusion_small_config
 # === Model ===
 model:
   type: exp_dynamight
+  encoder_type: mixtures
+  encoder_kwargs:
+    latent_dim:       1
+    dropout:          0.1
   params:
     hidden_size:       128       # number of hidden units in SSM blocks
     num_layers:        4         # number of residual/S4 blocks
@@ -53,7 +57,7 @@ train:
   use_dtw:                false
 
 pretrain:
-  epochs:  100
+  epochs:  1000
   load_pretrain_epochs: 100
 
 diffusion:
