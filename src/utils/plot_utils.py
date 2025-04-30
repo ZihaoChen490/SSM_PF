@@ -27,7 +27,7 @@ def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=N
         # 1) Get mixture latents at t=0
         B = x.shape[0]
         t0 = torch.zeros(B, device=device, dtype=torch.long)
-        if getattr(model, "mode", None) == 'Gaussian':
+        if getattr(model, "encoder_type", None) == 'gaussian':
             z, mu, log_var = model.encoder(x, t=t0, features=features)
             # wrap Gaussian as single‐component mixture
             mu = mu.unsqueeze(2)      # [B, T, 1, D]
@@ -141,370 +141,19 @@ def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=N
                     caption=f"Epoch {model.current_epoch} / {item_id}")})
 
 
-# def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=None, zt=None, x_noisy=None):
-#     sample_idx = 0
-#     with torch.no_grad():
-#         device = next(model.encoder.parameters()).device
-#         # Obtain latent representations at t=0 for pretraining.
-#         t0 = torch.zeros(x.shape[0], device=device, dtype=torch.long)
-#         if model.mode == 'Gaussian':
-#             z, mu, log_var = model.encoder(x, t=t0, features=features)
-#         else:
-#             z, pi, mu, log_var, comp_idx = model.encoder(x, t=t0, features=features)
-#         B, T, num_components, latent_dim = mu.shape
-#         if num_components == 0:
-#             print("No latent components found. Skipping meta_pretrain visualization.")
-#             return
-
-#         # Build a simple batch_sample dictionary.
-#         batch_sample = {}
-#         for key, value in batch.items():
-#             if torch.is_tensor(value):
-#                 batch_sample[key] = value[sample_idx].detach().cpu().numpy()
-#             elif isinstance(value, (list, tuple)):
-#                 try:
-#                     batch_sample[key] = value[sample_idx]
-#                 except Exception:
-#                     batch_sample[key] = value
-#             else:
-#                 batch_sample[key] = value
-
-#         # Get item_id and ensure it is a hashable string.
-#         item_id = batch_sample.get("item_id", f"item_{batch.get('start', 'unknown')}")
-#         #print('item_id', item_id)
-#         # Create save directory.
-#         save_dir = Path(model.save_dir) / "visualizations" / str(item_id)
-#         save_dir.mkdir(parents=True, exist_ok=True)
-
-
-#         #print('forecast length', future_end - future_start)
-#         #print('context length', past_end - past_start)
-#         full_series = model.full_series_dict.get(item_id)
-
-
-#         # Define time axes.
-#         time_axis_full = np.arange(len(full_series))   # For subplots 1 and 2.
-#         time_axis_signal = np.arange(x.shape[1])         # For subplot 3.
-
-#         # Pre-assign colors for each latent component.
-#         colors = plt.cm.Set2.colors[:num_components]  # Set2 provides distinct colors for categorical data
-
-
-
-#         # Create one figure with 5 vertical subplots.
-#         fig, axs = plt.subplots(1, 5, figsize=(24, 6))
-#         # Extract indices and full series.
-#         past_idx = batch_sample.get("past_indices")
-#         future_idx = batch_sample.get("future_indices")
-#         # — subplot 0: full series with windows (if we have them)
-#         if past_idx is not None and future_idx is not None and full_series is not None:
-#             ps, pe = past_idx["start"], past_idx["end"]
-#             fs, fe = future_idx["start"], future_idx["end"]
-#             time_full = np.arange(len(full_series))
-#             axs[0].plot(time_full, full_series, color="black", label="Full Series")
-#             axs[0].axvspan(ps, pe + 1,   color="blue", alpha=0.3, label="Past Window")
-#             axs[0].axvspan(fs, fe + 1,   color="red",  alpha=0.3, label="Future Window")
-#             axs[0].set_title("Full Series")
-#             axs[0].legend()
-#         else:
-#             axs[0].axis("off")
-#             axs[0].set_title("No full‐series data")
-
-#         # Subplot 2: Frequency Spectrum Comparison.
-#         # Original spectrum (gray background).
-#         x_sample = x[0, :, 0].detach().cpu().numpy()
-#         fft_input = np.fft.fft(x_sample)
-#         fft_input_shift = np.fft.fftshift(fft_input)
-#         magnitude_input = np.abs(fft_input_shift)
-#         # Plot the background (original) spectrum as a solid black line.
-#         axs[1].plot(np.log1p(magnitude_input), color="black", lw=0.8, linestyle='-', label="Original Spectrum")
-#         if features is not None:
-#             cur_feat = features[sample_idx].unsqueeze(0)
-#         else:
-#             cur_feat = None
-#         # Plot each component's reconstruction spectrum with thin dotted lines.
-#         for k in range(num_components):
-#             chosen_mu = mu[sample_idx, :, k, :]
-#             chosen_log_var = log_var[sample_idx, :, k, :]
-#             sigma = torch.exp(0.5 * chosen_log_var)
-#             eps = torch.randn_like(sigma)
-#             z_component = chosen_mu + sigma * eps
-#             x_recon_comp = model.decoder(z_component.unsqueeze(0), cur_feat)
-#             x_recon_comp = x_recon_comp[0, :, 0].detach().cpu().numpy()
-#             fft_recon = np.fft.fft(x_recon_comp)
-#             fft_recon_shift = np.fft.fftshift(fft_recon)
-#             magnitude_recon = np.abs(fft_recon_shift)
-#             axs[1].plot(np.log1p(magnitude_recon), 
-#                 color=colors[k], 
-#                 linestyle='--',  # Dashed line
-#                 lw=0.6, 
-#                 alpha=0.6,  # Shallow color by adjusting transparency
-#                 label=f"Recon comp {k}")
-#         axs[1].set_title("Frequency Spectrum Comparison")
-#         axs[1].legend(fontsize="small")
-
-#         # Subplot 3: Noisy vs. Denoised Latent Signal.
-#         # Use x as the noisy signal.
-#         noisy_signal = x[0, :, 0].detach().cpu().numpy()
-#         axs[2].plot(time_axis_signal, noisy_signal, color="gray", alpha=0.8,lw=0.8, label="original signal")
-#         for k in range(num_components):
-#             chosen_mu = mu[sample_idx, :, k, :]
-#             chosen_log_var = log_var[sample_idx, :, k, :]
-#             sigma = torch.exp(0.5 * chosen_log_var)
-#             eps = torch.randn_like(sigma)
-#             z_component = chosen_mu + sigma * eps
-#             x_recon_comp = model.decoder(z_component.unsqueeze(0), cur_feat)
-#             denoised_signal = x_recon_comp[0, :, 0].detach().cpu().numpy()
-#             axs[2].plot(time_axis_signal, denoised_signal, color=colors[k], linestyle='--',  # Dashed line
-#                 lw=0.6, 
-#                 alpha=0.6,  # Shallow color by adjusting transparency
-#                 label=f"Denoised comp {k}")
-#         axs[2].set_title("Noisy vs. Denoised Latent Signal")
-#         axs[2].legend()
-
-#         # Subplot 3: Latent Means Histogram
-#         for k in range(num_components):
-#             # Flatten data to plot histogram
-#             mean_comp = mu[sample_idx, :, k, :].flatten().detach().cpu().numpy()
-#             axs[3].hist(mean_comp, bins=10, color=colors[k], alpha=0.6, label=f"Mean comp {k}")
-#         axs[3].set_title("Latent Means Distribution")
-#         axs[3].legend()
-
-#         # Subplot 4: Latent Log Variances Histogram
-#         for k in range(num_components):
-#             logvar_comp = log_var[sample_idx, :, k, :].flatten().detach().cpu().numpy()
-#             axs[4].hist(logvar_comp, bins=10, color=colors[k], alpha=0.6, label=f"log_var comp {k}")
-#         axs[4].set_title("Latent Log Variances Distribution")
-#         axs[4].legend()
-
-#         fig.suptitle(f"Meta Pretrain for item {item_id} at epoch {model.current_epoch}", fontsize=16)
-#         fig.tight_layout(rect=[0, 0.03, 1, 0.95])
-#         combined_plot_path = save_dir / f"meta_pretrain_epoch_{model.current_epoch:04d}_{item_id}.png"
-#         fig.savefig(str(combined_plot_path))
-        
-
-#         wandb.log({f"meta_pretrain_{item_id}": wandb.Image(str(combined_plot_path),
-#                     caption=f"Meta Pretrain for {item_id} at epoch {model.current_epoch}")})
-#         plt.close(fig)
-#         #print(f"Saved meta pretrain plot for item {item_id} to {combined_plot_path}")
-
-# def Figure_2_plot_pretrain(model, x, x_recon, batch, batch_idx, t, features=None, zt=None, x_noisy=None):
-#     """
-#     Robust version of your Fig.2 meta-pretrain plot: if any of the original
-#     batch keys or full_series are missing, it will still run and produce
-#     blank or fallback plots rather than erroring out.
-#     """
-#     import pickle
-#     import numpy as np
-#     import matplotlib.pyplot as plt
-#     import matplotlib.gridspec as gridspec
-#     from pathlib import Path
-#     import torch
-#     import wandb
-
-#     sample_idx = 0
-#     with torch.no_grad():
-#         device = next(model.encoder.parameters()).device
-
-#         # 1) Encode at t=0
-#         B = x.shape[0]
-#         t0 = torch.zeros(B, device=device, dtype=torch.long)
-#         if getattr(model, "mode", None) == "Gaussian":
-#             z, mu, log_var = model.encoder(x, t=t0, features=features)
-#             K = 1
-#             # wrap Gaussian outputs into (B,T,1,D)
-#             mu = mu.unsqueeze(2)
-#             log_var = log_var.unsqueeze(2)
-#         else:
-#             z, pi, mu, log_var, comp_idx = model.encoder(x, t=t0, features=features)
-#             K = mu.shape[2]
-
-#         if K == 0:
-#             print("No latent components => skipping Figure_2_plot_pretrain.")
-#             return
-
-#         # 2) Build a simple batch_sample dict (works if batch is dict-like)
-#         batch_sample = {}
-#         if isinstance(batch, dict):
-#             for k, v in batch.items():
-#                 if torch.is_tensor(v):
-#                     batch_sample[k] = v[sample_idx].cpu().numpy()
-#                 else:
-#                     batch_sample[k] = v
-
-#         # 3) item_id & save_dir
-#         item_id = batch_sample.get("item_id", f"batch{batch_idx}")
-#         save_dir = Path(model.save_dir) / "visualizations" / str(item_id)
-#         save_dir.mkdir(parents=True, exist_ok=True)
-
-#         # 4) Extract or fallback the full_series
-#         full_series = None
-#         if hasattr(model, "full_series_dict"):
-#             full_series = model.full_series_dict.get(item_id)
-#         if full_series is None:
-#             full_series = x[sample_idx, :, 0].cpu().numpy()
-#         time_axis_full = np.arange(len(full_series))
-
-#         # 5) Attempt to get past/future indices
-#         past_idx   = batch_sample.get("past_indices", None)
-#         future_idx = batch_sample.get("future_indices", None)
-#         if past_idx and future_idx:
-#             ps, pe = past_idx["start"], past_idx["end"]
-#             fs, fe = future_idx["start"], future_idx["end"]
-#             total_past = pe - ps + 1
-#             ctx_len = getattr(model, "context_length", pe - ps + 1)
-#             lagged_end    = ps + total_past - ctx_len - 1
-#             context_start = lagged_end + 1
-#         else:
-#             ps = pe = fs = fe = lagged_end = context_start = None
-#             ctx_len = getattr(model, "context_length", x.shape[1]//2)
-
-#         # 6) Prepare signals & spectra
-#         orig_signal  = x[sample_idx, :, 0].cpu().numpy()
-#         recon_signal = x_recon[sample_idx, :, 0].cpu().numpy()
-#         time_signal  = np.arange(x.shape[1])
-
-#         fft_in        = np.fft.fft(orig_signal)
-#         fft_in_log    = np.log1p(np.abs(np.fft.fftshift(fft_in)))
-#         fft_recon     = np.fft.fft(recon_signal)
-#         fft_recon_log = np.log1p(np.abs(np.fft.fftshift(fft_recon)))
-
-#         # 7) Precompute per-component reconstructions
-#         if features is not None:
-#             feat_rep = features[sample_idx].unsqueeze(0).expand(K, -1, -1).to(device)
-#         else:
-#             feat_rep = None
-
-#         mu_s = mu[sample_idx]        # [T, K, D]
-#         lv_s = log_var[sample_idx]
-#         std_s = torch.exp(0.5 * lv_s)
-#         eps_s = torch.randn_like(std_s)
-#         lat_s = (mu_s + std_s * eps_s).permute(1,0,2).to(device)  # [K, T, D]
-#         recon_comps = model.decoder(lat_s, feat_rep)[:, :, 0].cpu().numpy()  # [K, T]
-
-#         colors = plt.cm.Set2.colors
-
-#         # 8) Build figure
-#         fig = plt.figure(figsize=(4*max(3,K), 30))
-#         # global: 1×3
-#         gs_g = gridspec.GridSpec(1, 3, top=0.96, bottom=0.78, left=0.04, right=0.96, wspace=0.3)
-
-#         # -- global #1: full + windows + recon
-#         ax1 = fig.add_subplot(gs_g[0])
-#         ax1.plot(time_axis_full, full_series,  'k-', label="Full Series")
-#         ax1.plot(time_axis_full, recon_signal, 'r--', label="Reconstruction")
-#         if ps is not None:
-#             ax1.axvspan(ps, lagged_end,    color="blue",  alpha=0.3, label="Lagged")
-#             ax1.axvspan(context_start, pe, color="green", alpha=0.3, label="Context")
-#             ax1.axvspan(fs, fe+1,          color="red",   alpha=0.3, label="Forecast")
-#         ax1.set_title("Full Series & Recon")
-#         ax1.legend(fontsize="small")
-
-#         # -- global #2: signal vs recon
-#         ax2 = fig.add_subplot(gs_g[1])
-#         ax2.plot(time_signal, orig_signal,  color="gray", lw=0.8, label="Orig")
-#         ax2.plot(time_signal, recon_signal, color="blue", lw=1.0, linestyle="--", label="Recon")
-#         ax2.axvline(x=ctx_len, color="purple", linestyle=":", label="Ctx--Fcst")
-#         ax2.set_title("Signal Comparison")
-#         ax2.legend(fontsize="small")
-
-#         # -- global #3: spectrum
-#         ax3 = fig.add_subplot(gs_g[2])
-#         ax3.plot(fft_in_log,    'k-', lw=0.8, label="Orig")
-#         ax3.plot(fft_recon_log,'b--', lw=1.0, label="Recon")
-#         ax3.set_title("Global Spectrum")
-#         ax3.legend(fontsize="small")
-
-#         # local: 4×K
-#         gs_l = gridspec.GridSpec(4, K, top=0.74, bottom=0.04, left=0.04, right=0.96, hspace=0.5)
-#         for k in range(K):
-#             # freq for comp k
-#             ax_f = fig.add_subplot(gs_l[0, k])
-#             ax_f.plot(fft_in_log, 'k-', lw=0.6, label="Orig")
-#             fft_c = np.fft.fft(recon_comps[k])
-#             fft_c_log = np.log1p(np.abs(np.fft.fftshift(fft_c)))
-#             ax_f.plot(fft_c_log, color=colors[k%len(colors)], lw=1.0, label=f"Comp{k}")
-#             ax_f.set_title(f"Freq (Comp {k})")
-#             ax_f.legend(fontsize="x-small")
-
-#             # signal for comp k
-#             ax_s = fig.add_subplot(gs_l[1, k])
-#             ax_s.plot(time_signal, orig_signal,  color="gray", lw=0.8)
-#             ax_s.plot(time_signal, recon_comps[k], color=colors[k%len(colors)], lw=1.0)
-#             ax_s.axvline(x=ctx_len, color="purple", linestyle=":")
-#             ax_s.set_title(f"Signal (Comp {k})")
-
-#             # means hist
-#             ax_m = fig.add_subplot(gs_l[2, k])
-#             mvals = mu_s[:, k, :].flatten().cpu().numpy()
-#             ax_m.hist(mvals, bins=10, color=colors[k%len(colors)], alpha=0.7)
-#             ax_m.set_title(f"Means (Comp {k})")
-
-#             # logvar hist
-#             ax_v = fig.add_subplot(gs_l[3, k])
-#             vvals = lv_s[:, k, :].flatten().cpu().numpy()
-#             ax_v.hist(vvals, bins=10, color=colors[k%len(colors)], alpha=0.7)
-#             ax_v.set_title(f"LogVar (Comp {k})")
-
-#         fig.suptitle(f"Figure_2 Pretrain — item {item_id} @ epoch {model.current_epoch}", fontsize=16)
-#         fig.tight_layout(rect=[0,0.01,1,0.97])
-
-#         # save & pickle
-#         out_png  = save_dir / f"Figure2_pretrain_e{model.current_epoch:03d}_{item_id}.png"
-#         out_pkl  = save_dir / f"Figure2_pretrain_data_e{model.current_epoch:03d}_{item_id}.pkl"
-#         fig.savefig(out_png, dpi=150)
-#         plt.close(fig)
-
-#         # dump data
-#         plot_data = dict(
-#             full_series=full_series,
-#             time_axis_full=time_axis_full,
-#             past_idx=past_idx,
-#             future_idx=future_idx,
-#             orig_signal=orig_signal,
-#             recon_signal=recon_signal,
-#             time_signal=time_signal,
-#             fft_in_log=fft_in_log,
-#             fft_recon_log=fft_recon_log,
-#             per_comp=[{
-#                 "recon": recon_comps[k],
-#                 "fft_log": np.log1p(np.abs(np.fft.fftshift(np.fft.fft(recon_comps[k])))),
-#                 "means": mu_s[:, k, :].flatten().cpu().numpy(),
-#                 "logvars": lv_s[:, k, :].flatten().cpu().numpy(),
-#             } for k in range(K)]
-#         )
-#         with open(out_pkl, "wb") as f:
-#             pickle.dump(plot_data, f)
-
-#         # log to WandB
-#         wandb.log({
-#             f"Figure2_pretrain/{item_id}":
-#                 wandb.Image(str(out_png),
-#                             caption=f"Fig2 Pretrain: {item_id} @ epoch {model.current_epoch}")
-#         })
-
-
 
 def Figure_2_plot_pretrain(
     model,
-    x,                # Tensor [B, T, C] of *unmasked* full series
-    x_recon,          # Tensor [B, T, C] of reconstructed series
-    batch,            # tuple (batch_x, batch_y, batch_x_mark, batch_y_mark)
-    batch_idx,
-    t,
+    x,               # Tensor [B, T, C]
+    x_recon,           # Tensor [B, T, C]
     features=None,
-    zt=None,
-    x_noisy=None,
 ):
     """
     Updated pretrain visualization for the new batch format.
     """
-    import numpy as np
     import matplotlib.pyplot as plt
     from pathlib import Path
-    import torch
     import wandb
-
     sample_idx = 0
 
     # device
@@ -522,14 +171,21 @@ def Figure_2_plot_pretrain(
     # get latent params at t=0
     with torch.no_grad():
         t0 = torch.zeros(B, dtype=torch.long, device=device)
-        if model.mode == "Gaussian":
-            _, mu, log_var = model.encoder(x, t=t0, features=features)
+        out = model.encoder(x, t=t0, features=features)
+
+        if model.encoder_type.lower() == "gaussian":
+            # encoder returned (z, mu, log_var)
+            _, mu, log_var = out
             num_components = 1
-            mu = mu.unsqueeze(2)         # [B, T, 1, latent_dim]
-            log_var = log_var.unsqueeze(2)
+            # bring them into “[B, T, K, D]” shape if needed
+            mu      = mu.unsqueeze(2)      # [B,T,1,D]
+            log_var = log_var.unsqueeze(2) # [B,T,1,D]
+            pi      = torch.ones(B, T, 1, device=device) / 1.0
         else:
-            _, pi, mu, log_var, _ = model.encoder(x, t=t0, features=features)
+            # encoder returned (z, pi, mu, log_var, comp_idx)
+            _, pi, mu, log_var, comp_idx = out
             num_components = pi.shape[-1]
+            # ensure mu/log_var already have shape [B,T,K,D]
         latent_dim = mu.shape[-1]
 
     # prepare save dir
@@ -538,17 +194,12 @@ def Figure_2_plot_pretrain(
 
     # time axes
     time_full = np.arange(T)
-    time_ctx  = time_full[:L_ctx]
-    time_pred = time_full[L_ctx : L_ctx + L_pred]
-
     # colors
     colors = plt.cm.Set2.colors
-
     # set up figure: 1 row global + 4 rows local per component
     fig = plt.figure(figsize=(4 * max(3, num_components), 4 * 5))
     import matplotlib.gridspec as gridspec
 
-    # global: 1 × 3
     gs0 = gridspec.GridSpec(1, 3, top=0.95, bottom=0.75, left=0.05, right=0.95, wspace=0.3)
 
     # (0,0) full series + windows
@@ -615,12 +266,22 @@ def Figure_2_plot_pretrain(
 
         # (row 2) latent means hist
         ax = fig.add_subplot(gs1[2, k])
-        ax.hist(m.flatten().cpu().numpy(), bins=15, color=colors[k], alpha=0.6)
+        means = m.flatten().cpu().numpy()
+        clean_means = means[np.isfinite(means)]
+        if clean_means.size > 0:
+            ax.hist(clean_means, bins=15, color=colors[k], alpha=0.6)
+        else:
+            ax.text(0.5, 0.5, "no finite data", ha="center")
         ax.set_title(f"Comp {k} Means")
-
+        
         # (row 3) latent logvar hist
         ax = fig.add_subplot(gs1[3, k])
-        ax.hist(v.flatten().cpu().numpy(), bins=15, color=colors[k], alpha=0.6)
+        logvars = v.flatten().cpu().numpy()
+        clean_logvars = logvars[np.isfinite(logvars)]
+        if clean_logvars.size > 0:
+            ax.hist(clean_logvars, bins=15, color=colors[k], alpha=0.6)
+        else:
+            ax.text(0.5, 0.5, "no finite data", ha="center")
         ax.set_title(f"Comp {k} LogVars")
 
     fig.suptitle(f"Pretrain Epoch {model.current_epoch}", fontsize=16)
@@ -632,390 +293,8 @@ def Figure_2_plot_pretrain(
     wandb.log({f"Figure_2_pretrain": wandb.Image(str(out_path))})
     plt.close(fig)
 
-# def Figure_2_plot_pretrain(model, x, x_recon, batch, batch_idx, t, features=None, zt=None, x_noisy=None):
-#     """
-#     Visualize meta pretraining in a composite figure using a GridSpec layout.
-    
-#     Global (first row) subplots (arranged horizontally):
-#       1. Full time series with three windows:
-#          • Lagged Window (earlier past)
-#          • Context Window (most recent past, length=model.context_length)
-#          • Forecast Window (future)
-#       2. Signal Comparison:
-#          • Original signal vs. Reconstruction signal,
-#          • With a vertical line marking the boundary between the context and forecasting windows.
-#       3. Frequency Spectrum Comparison:
-#          • Original signal spectrum vs. Reconstruction spectrum.
-    
-#     Remaining rows (per latent component):
-#       - Row 0: Frequency Spectrum for each component.
-#       - Row 1: Signal Comparison for each component.
-#       - Row 2: Latent Means Histogram for each component.
-#       - Row 3: Latent Log Variances Histogram for each component.
-    
-#     In addition to plotting, this function saves all the relevant data to disk so that you can
-#     later reload the data to replot the figures without running the model again.
-    
-#     The final figure is saved to disk (as PNG) and logged to WandB.
-#     """
-#     import os
-#     import pickle
-#     import numpy as np
-#     import matplotlib.pyplot as plt
-#     from pathlib import Path
-#     import matplotlib.gridspec as gridspec
-#     import wandb
-#     import torch
-
-#     sample_idx = 0
-#     with torch.no_grad():
-#         device = next(model.encoder.parameters()).device
-
-#         # Obtain latent representations at t=0 for pretraining.
-#         t0 = torch.zeros(x.shape[0], device=device, dtype=torch.long)
-#         if model.mode == 'Gaussian':
-#             z, mu, log_var = model.encoder(x, t=t0, features=features)
-#         else:
-#             z, pi, mu, log_var, comp_idx = model.encoder(x, t=t0, features=features)
-#         # Expecting mu shape: (B, T, num_components, latent_dim)
-#         B, T, num_components, latent_dim = mu.shape
-#         if num_components == 0:
-#             print("No latent components found. Skipping meta pretrain visualization.")
-#             return
-
-#         # Build a simple batch_sample dictionary.
-#         batch_sample = {}
-#         for key, value in batch.items():
-#             if torch.is_tensor(value):
-#                 batch_sample[key] = value[sample_idx].detach().cpu().numpy()
-#             elif isinstance(value, (list, tuple)):
-#                 try:
-#                     batch_sample[key] = value[sample_idx]
-#                 except Exception:
-#                     batch_sample[key] = value
-#             else:
-#                 batch_sample[key] = value
-
-#         # Get item_id and ensure it is a hashable string.
-#         item_id = batch_sample.get("item_id", f"item_{batch.get('start', 'unknown')}")
-#         # Create save directory.
-#         save_dir = Path(model.save_dir) / "visualizations" / str(item_id)
-#         save_dir.mkdir(parents=True, exist_ok=True)
-
-#         # Extract indices and full series.
-#         past_idx = batch_sample.get("past_indices")
-#         future_idx = batch_sample.get("future_indices")
-#         if past_idx is None or future_idx is None:
-#             print("Index fields are missing!")
-#             return
-#         past_start, past_end = past_idx["start"], past_idx["end"]
-#         future_start, future_end = future_idx["start"], future_idx["end"]
-#         full_series = model.full_series_dict.get(item_id)
-#         if full_series is None:
-#             print(f"Warning: No full series found for item_id: {item_id}")
-#             return
-
-#         # Define time axes.
-#         time_axis_full = np.arange(len(full_series))   # For full series plot.
-#         time_axis_signal = np.arange(x.shape[1])         # For signal plots.
-        
-#         # Determine the split between lagged and context windows.
-#         total_past_len = past_end - past_start + 1
-#         context_length = model.context_length  # Must be defined in your model.
-#         lagged_end = past_start + total_past_len - context_length - 1
-#         context_start = lagged_end + 1
-
-#         # Pre-assign colors for latent components (for per-component plots).
-#         colors = plt.cm.Set2.colors[:num_components]  # Distinct colors.
-
-#         # Compute global signals.
-#         orig_signal = x[0, :, 0].detach().cpu().numpy()
-#         recon_signal = x_recon[0, :, 0].detach().cpu().numpy()
-        
-#         # Compute global frequency data.
-#         fft_orig = np.fft.fft(orig_signal)
-#         fft_orig_shift = np.fft.fftshift(fft_orig)
-#         magnitude_orig = np.abs(fft_orig_shift)
-#         fft_recon = np.fft.fft(recon_signal)
-#         fft_recon_shift = np.fft.fftshift(fft_recon)
-#         magnitude_recon = np.abs(fft_recon_shift)
-#         fft_orig_log = np.log1p(magnitude_orig)
-#         fft_recon_log = np.log1p(magnitude_recon)
-        
-#         # Create a dictionary to store the global plotting data.
-#         global_data = {
-#             'full_series': full_series,
-#             'time_axis_full': time_axis_full,
-#             'past_start': past_start,
-#             'lagged_end': lagged_end,
-#             'context_start': context_start,
-#             'past_end': past_end,
-#             'future_start': future_start,
-#             'future_end': future_end,
-#             'orig_signal': orig_signal,
-#             'recon_signal': recon_signal,
-#             'time_axis_signal': time_axis_signal,
-#             'fft_orig_log': fft_orig_log,
-#             'fft_recon_log': fft_recon_log,
-#             'context_length': context_length
-#         }
-
-#         # Prepare container for per-component data.
-#         comp_data_list = []
-        
-#         # Create a figure.
-#         # We'll use two separate GridSpecs:
-#         #   - gs_global: for 1 row with 3 global subplots (first row)
-#         #   - gs_local: for the remaining rows (per-component plots)
-#         fig = plt.figure(figsize=(4 * max(3, num_components), 30))
-        
-#         # Global GridSpec: 1 row, 3 columns.
-#         gs_global = gridspec.GridSpec(1, 3, top=0.95, bottom=0.75, left=0.05, right=0.95, wspace=0.3)
-        
-#         # Global Subplot 1: Full series with windows.
-#         ax_global_full = fig.add_subplot(gs_global[0])
-#         ax_global_full.plot(time_axis_full, full_series, color="black", label="Full Series")
-#         ax_global_full.axvspan(past_start, lagged_end, color="blue", alpha=0.3, label="Lagged Window")
-#         ax_global_full.axvspan(context_start, past_end, color="green", alpha=0.3, label="Context Window")
-#         ax_global_full.axvspan(future_start, future_end + 1, color="red", alpha=0.3, label="Forecast Window")
-#         ax_global_full.set_title("Full Series with Windows")
-#         ax_global_full.set_xlabel("Time")
-#         ax_global_full.set_ylabel("Signal Value")
-#         ax_global_full.legend(fontsize="small")
-        
-#         # Global Subplot 2: Signal Comparison.
-#         ax_global_signal = fig.add_subplot(gs_global[1])
-#         ax_global_signal.plot(time_axis_signal, orig_signal, color="gray", lw=0.8, label="Original Signal")
-#         ax_global_signal.plot(time_axis_signal, recon_signal, color="blue", linestyle="--", lw=1.0, label="Reconstructed Signal")
-#         ax_global_signal.axvline(x=context_length, color="purple", linestyle="--", lw=1.0, label="Context-Forecast Boundary")
-#         ax_global_signal.set_title("Global Signal Comparison")
-#         ax_global_signal.set_xlabel("Time")
-#         ax_global_signal.set_ylabel("Signal")
-#         ax_global_signal.legend(fontsize="small")
-        
-#         # Global Subplot 3: Frequency Spectrum Comparison.
-#         ax_global_spec = fig.add_subplot(gs_global[2])
-#         ax_global_spec.plot(fft_orig_log, color="black", lw=0.8, label="Original Spectrum")
-#         ax_global_spec.plot(fft_recon_log, color="blue", linestyle="--", lw=1.0, label="Reconstructed Spectrum")
-#         ax_global_spec.set_title("Global Frequency Spectrum")
-#         ax_global_spec.set_xlabel("Freq Bin")
-#         ax_global_spec.set_ylabel("Log Magnitude")
-#         ax_global_spec.legend(fontsize="small")
-        
-#         # Now the remaining subplots (local): 4 rows, num_components columns.
-#         gs_local = gridspec.GridSpec(4, num_components, top=0.70, bottom=0.05, left=0.05, right=0.95, hspace=0.5)
-#         if features is not None:
-#             cur_feat = features[sample_idx].unsqueeze(0)
-#         else:
-#             cur_feat = None
-#         # Row 0 of gs_local: Frequency Spectrum for each component.
-#         for k in range(num_components):
-#             ax_freq = fig.add_subplot(gs_local[0, k])
-#             # Compute per-component reconstruction (generate once for consistency).
-#             chosen_mu = mu[sample_idx, :, k, :]
-#             chosen_log_var = log_var[sample_idx, :, k, :]
-#             sigma = torch.exp(0.5 * chosen_log_var)
-#             eps = torch.randn_like(sigma)
-#             z_component = chosen_mu + sigma * eps
-#             x_recon_comp = model.decoder(z_component.unsqueeze(0), cur_feat)
-#             x_recon_comp = x_recon_comp[0, :, 0].detach().cpu().numpy()
-#             # Also get original sample.
-#             x_sample = x[0, :, 0].detach().cpu().numpy()
-#             fft_input = np.fft.fft(x_sample)
-#             fft_input_shift = np.fft.fftshift(fft_input)
-#             magnitude_input = np.abs(fft_input_shift)
-#             fft_input_log = np.log1p(magnitude_input)
-#             ax_freq.plot(fft_input_log, color="black", lw=0.6, linestyle='-', label="Original Spectrum")
-#             fft_recon_comp = np.fft.fft(x_recon_comp)
-#             fft_recon_comp_shift = np.fft.fftshift(fft_recon_comp)
-#             magnitude_recon_comp = np.abs(fft_recon_comp_shift)
-#             fft_recon_comp_log = np.log1p(magnitude_recon_comp)
-#             ax_freq.plot(fft_recon_comp_log, color=colors[k], linestyle='-', lw=1.0, label=f"Recon Comp {k}")
-#             ax_freq.set_title(f"Freq Spectrum (Comp {k})")
-#             ax_freq.set_xlabel("Freq Bin")
-#             ax_freq.set_ylabel("Log Magnitude")
-#             ax_freq.legend(fontsize="x-small")
-            
-#             # Save per-component data.
-#             comp_data = {
-#                 'x_recon_comp': x_recon_comp,
-#                 'fft_recon_comp_log': fft_recon_comp_log,
-#                 'latent_means': chosen_mu.flatten().detach().cpu().numpy(),
-#                 'latent_log_vars': chosen_log_var.flatten().detach().cpu().numpy()
-#             }
-#             comp_data_list.append(comp_data)
-        
-#         # Row 1 of gs_local: Signal Comparison for each component.
-#         for k in range(num_components):
-#             ax_signal = fig.add_subplot(gs_local[1, k])
-#             noisy_signal = x[0, :, 0].detach().cpu().numpy()
-#             # Recompute per-component reconstruction (could also reuse saved data if consistent).
-#             chosen_mu = mu[sample_idx, :, k, :]
-#             chosen_log_var = log_var[sample_idx, :, k, :]
-#             sigma = torch.exp(0.5 * chosen_log_var)
-#             eps = torch.randn_like(sigma)
-#             z_component = chosen_mu + sigma * eps
-#             x_recon_comp = model.decoder(z_component.unsqueeze(0), cur_feat)
-#             x_recon_comp = x_recon_comp[0, :, 0].detach().cpu().numpy()
-            
-#             ax_signal.plot(time_axis_signal, noisy_signal, color="gray", alpha=0.8, lw=0.8, label="Original Signal")
-#             ax_signal.plot(time_axis_signal, x_recon_comp, color=colors[k], linestyle='-', lw=1.0, alpha=1.0, label=f"Recon Comp {k}")
-#             ax_signal.axvline(x=context_length, color="purple", linestyle="--", lw=1.0, label="Ctx-Fcst Boundary")
-#             ax_signal.set_title(f"Signal (Comp {k})")
-#             ax_signal.set_xlabel("Time")
-#             ax_signal.set_ylabel("Signal")
-#             ax_signal.legend(fontsize="x-small")
-        
-#         # Row 2 of gs_local: Latent Means Histogram for each component.
-#         for k in range(num_components):
-#             ax_means = fig.add_subplot(gs_local[2, k])
-#             chosen_mu = mu[sample_idx, :, k, :]
-#             mean_comp = chosen_mu.flatten().detach().cpu().numpy()
-#             ax_means.hist(mean_comp, bins=10, color=colors[k], alpha=0.7)
-#             ax_means.set_title(f"Latent Means (Comp {k})")
-#             ax_means.set_xlabel("Mean Value")
-#             ax_means.set_ylabel("Count")
-        
-#         # Row 3 of gs_local: Latent Log Variances Histogram for each component.
-#         for k in range(num_components):
-#             ax_logvar = fig.add_subplot(gs_local[3, k])
-#             chosen_log_var = log_var[sample_idx, :, k, :]
-#             logvar_comp = chosen_log_var.flatten().detach().cpu().numpy()
-#             ax_logvar.hist(logvar_comp, bins=10, color=colors[k], alpha=0.7)
-#             ax_logvar.set_title(f"Latent Log Vars (Comp {k})")
-#             ax_logvar.set_xlabel("Log Var")
-#             ax_logvar.set_ylabel("Count")
-        
-#         fig.suptitle(f"Meta Pretrain for item {item_id} at epoch {model.current_epoch}", fontsize=16)
-#         fig.tight_layout(rect=[0, 0.03, 1, 0.98])
-#         combined_plot_path = save_dir / f"Figure_2_pretrain_epoch_{model.current_epoch:04d}_{item_id}.png"
-#         fig.savefig(str(combined_plot_path))
-        
-#         # Save the plot data to a file so that you can replot later without rerunning the model.
-#         plot_data = {
-#             'global': global_data,
-#             'per_component': comp_data_list
-#         }
-#         data_save_path = save_dir / f"pretrain_plot_data_epoch_{model.current_epoch:04d}_{item_id}.pkl"
-#         with open(data_save_path, "wb") as f:
-#             pickle.dump(plot_data, f)
-        
-#         # Log the figure to WandB.
-#         wandb.log({f"meta_pretrain_{item_id}": wandb.Image(str(combined_plot_path),
-#                     caption=f"Meta Pretrain for {item_id} at epoch {model.current_epoch}")})
-#         plt.close(fig)
 
 
-# def meta_pretrain(model, x, x_recon,recon_loss, batch, batch_idx, t, features=None, zt=None, x_noisy=None):
-#     model.eval()
-#     sample_idx =0
-#     with torch.no_grad():
-#         z, pi, mu, log_var, comp_idx = model.encoder(x, t=t, features=features)
-#         B, T, num_components, latent_dim = mu.shape
-#         for k in range(num_components):
-#             pi_sample = pi[sample_idx]  # shape: [T, num_components]
-#             pi_masked = pi_sample.clone()
-#             pi_masked[:, k] = 0.0
-#             pi_masked = pi_masked / (pi_masked.sum(dim=-1, keepdim=True) + 1e-8)
-#             # chosen_mu_masked = torch.gather(mu_sample, 1, masked_comp_idx_exp).squeeze(1)       # [T, latent_dim]
-#             # chosen_log_var_masked = torch.gather(log_var_sample, 1, masked_comp_idx_exp).squeeze(1)  # [T, latent_dim]
-#             chosen_mu_masked = mu[sample_idx, :, k, :]  # use k directly
-#             chosen_log_var_masked = log_var[sample_idx, :, k, :]
-#             sigma_masked = torch.exp(0.5 * chosen_log_var_masked)
-#             eps = torch.randn_like(sigma_masked)
-#             z_masked = chosen_mu_masked + sigma_masked * eps  # [T, latent_dim]
-#             # Decode the masked latent sample
-#             x_recon_mask = model.decoder(z_masked.unsqueeze(0), features[sample_idx].unsqueeze(0))
-#             sample_idx = 0  # choose a sample from the batch
-#             batch_sample = {}
-#             for key, value in batch.items():
-#                 if torch.is_tensor(value):
-#                     batch_sample[key] = value[sample_idx].detach().cpu().numpy()
-#                 elif isinstance(value, (list, tuple)):
-#                     try:
-#                         batch_sample[key] = value[sample_idx]
-#                     except Exception:
-#                         batch_sample[key] = value
-#                 else:
-#                     batch_sample[key] = value
-#             # Get the item_id; if not provided, create one from the "start" key.
-#             item_id = batch_sample.get("item_id", f"item_{batch_sample.get('start', 'unknown')}")
-#             # Create a directory for this item_id under model.save_dir/visualizations/
-#             save_dir = Path(model.save_dir) / "visualizations" / str(item_id)
-#             save_dir.mkdir(parents=True, exist_ok=True)
-
-#             # ----------------------------
-#             # 2. Extract window indices and full series from the batch sample
-#             # ----------------------------
-#             past_idx_dict = batch_sample.get("past_indices")
-#             future_idx_dict = batch_sample.get("future_indices")
-#             if past_idx_dict is None or future_idx_dict is None:
-#                 print("Index fields are missing!")
-#                 return
-#             past_start, past_end = past_idx_dict["start"], past_idx_dict["end"]
-#             future_start, future_end = future_idx_dict["start"], future_idx_dict["end"]
-#             full_series = model.full_series_dict.get(item_id)
-#             if full_series is None:
-#                 print(f"Warning: No full series found for item_id: {item_id}")
-#                 return
-
-#             _, _, features = model._extract_features(batch)
-#             device = next(model.encoder.parameters()).device
-#             t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # use t=0 for pretraining
-#             #
-#             if model.mode== 'Gaussian':
-#                 z, mu, log_var = model.encoder(x, t=t, features=features)
-#             else:
-#                 z, pi, mu, log_var, comp_idx = model.encoder(x, t=t, features=features)   
-
-#             fig, axs = plt.subplots(2, 2, figsize=(14, 14))
-            
-#             # Subplot 1: Full time series with past/future windows
-#             time_axis = np.arange(len(full_series))
-#             axs[0, 0].plot(time_axis, full_series, color="black", label="Full Series")
-#             axs[0, 0].axvspan(past_start, past_end + 1, color="blue", alpha=0.3, label="Past Window")
-#             axs[0, 0].axvspan(future_start, future_end + 1, color="red", alpha=0.3, label="Future Window")
-#             axs[0, 0].set_title("Input Time Series with Windows")
-#             axs[0, 0].legend()
-#             # 假设 full_series 为输入信号，recon_series 为重构信号（均为1D数组）
-#             x_sample = x[0, :, 0].detach().cpu().numpy()       # 1D array, length T
-#             x_recon_sample = x_recon[0, :, 0].detach().cpu().numpy()
-
-#             # 对 x_sample 进行 FFT
-#             fft_input = np.fft.fft(x_sample)
-#             fft_input_shift = np.fft.fftshift(fft_input)
-#             magnitude_input = np.abs(fft_input_shift)
-
-#             # 对 x_recon_sample 进行 FFT
-#             fft_recon = np.fft.fft(x_recon_sample)
-#             fft_recon_shift = np.fft.fftshift(fft_recon)
-#             magnitude_recon = np.abs(fft_recon_shift)
-
-#             # 在 subplot2 中绘制对数幅度谱对比图
-#             axs[0, 1].plot(np.log1p(magnitude_input), color="purple", label="Input")
-#             axs[0, 1].plot(np.log1p(magnitude_recon), color="orange", label="Reconstruction")
-#             axs[0, 1].set_title("Frequency Spectrum")
-#             axs[0, 1].legend()
-#             debug_plot(x, x_recon, batch_idx=batch_idx, recon_loss=recon_loss.item(), sample_idx=sample_idx, ax=axs[1, 0], max_channels=1)
-
-#             # Subplot 4: Latent distribution histograms (mu and log_var)
-#             plot_latent_distributions(axs[1, 1], mu, log_var, sample_idx, [k])
-
-#             # (2,0): Time domain plot: Noisy vs Denoised latent signal
-#             # Here we assume that x_recon is the denoised latent signal and x (or x_noisy) is the original noisy latent signal.
-#             # For demonstration, we use x_recon[0, :, 0] and x[0, :, 0]. Adjust as needed.
-#             x_noisy_sample = x[0, :, 0].detach().cpu().numpy()
-#             x_denoised_sample = x_recon[0, :, 0].detach().cpu().numpy()
-#             x_indices = np.arange(len(x_denoised_sample))
-
-#             fig.suptitle(f"Meta Plot for item {item_id} at epoch {model.current_epoch}_component_{key}")
-#             fig.tight_layout(rect=[0, 0.03, 1, 0.95])
-
-#             meta_plot_path = save_dir / f"meta_plot_epoch_{model.current_epoch:04d}_component_{k}.png"
-#             fig.savefig(str(meta_plot_path))
-#             plt.close(fig)
-
-#             wandb.log({f"meta_plot_{item_id}": wandb.Image(str(meta_plot_path), caption=f"Meta Plot for {item_id} at epoch {model.current_epoch}_component_{k}" )})
 
 
 

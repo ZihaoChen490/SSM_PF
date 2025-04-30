@@ -5,8 +5,10 @@ diffusion_config: diffusion_small_config
 # === Model ===
 model:
   type: exp_dynamight
-  encoder_type: mixtures
+  encoder_type: transformer
   encoder_kwargs:
+    nhead:            4
+    dim_feedforward:  256
     latent_dim:       1
     dropout:          0.1
   params:

@@ -5,7 +5,7 @@ diffusion_config: diffusion_small_config
 # === Model ===
 model:
   type: exp_dynamight 
-  encoder_type: transformer      # “mixture”, “dpvae” or “transformer”
+  encoder_type: transformer      # “mixture”, “dpvae” or “transformer”, "gaussian"
   encoder_kwargs:
     # only the ones that encoder needs:
     nhead:            4
@@ -65,6 +65,7 @@ pretrain:
 
 diffusion:
   epochs: 1000
+  diffusion_submode: no_latent
   load_epochs: 0
   sampler: ddpm
   mode: traditional
@@ -72,7 +73,7 @@ diffusion:
     num_samples: 100
 
 finetune:
-  epochs: 100
+  epochs: 1000
 
 # === Optimizer & Scheduler ===
 optimizer:

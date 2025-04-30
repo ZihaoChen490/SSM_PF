@@ -21,7 +21,7 @@ from gluonts.torch.modules.scaler import MeanScaler, NOPScaler
 from gluonts.torch.model.predictor import PyTorchPredictor
 
 from .TimeSeriesTransformer import TimeSeriesTransformer,TransformerEncoder
-from src.arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder, DynamightDenoiser, DynamightDecoder, DPVAEEncoder
+from src.arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder, DynamightDenoiser, DynamightDecoder, DPVAEEncoder, DynamightGaussianEncoder
 from .model_utils import update_ema, compute_sample_weights, select_interesting_sample, safe_check
 from typing import Any, Dict
 from src.diff_configs import backbone_map, encoder_default_kwargs
@@ -84,6 +84,7 @@ class god_dynamight(pl.LightningModule):
         num_features = None,
         encoder_type: str="mixture", 
         encoder_kwargs: dict=None,
+        noise_observed: bool=True,
     ):
         super().__init__()
         self.pretrain_mode=pretrain_mode
@@ -92,7 +93,7 @@ class god_dynamight(pl.LightningModule):
         self.lr = 1e-3
         self.weight_decay = 1e-5
         self.betas = (0.9, 0.999)
-
+        self.noise_observed = noise_observed
         self.regularization = 'kl'
         self.kl_weight = 0.8
         self.adv_weight =0.4
@@ -141,7 +142,7 @@ class god_dynamight(pl.LightningModule):
         self.num_feat_static_real = max(num_feat_static_real, 1)
         self.use_features = use_features
         self.use_lags = use_lags
-
+        self.encoder_type=encoder_type
         # # 1) pick the right backbone‐params dict
         # bb = backbone_map.get(encoder_type)
         # if bb is None:
@@ -189,8 +190,13 @@ class god_dynamight(pl.LightningModule):
                 **backbone_parameters,
                 num_features=num_features,
                 init_skip=True,
-                num_components = num_components,
-                **(encoder_kwargs or {}))
+                num_components = num_components)
+        elif encoder_type == "gaussian":
+            Enc = DynamightGaussianEncoder
+            self.encoder = Enc(
+                **backbone_parameters,
+                num_features=num_features,
+                init_skip=True)
         elif encoder_type == "dpvae":
             Enc = DPVAEEncoder
             self.encoder = Enc(
@@ -340,7 +346,7 @@ class god_dynamight(pl.LightningModule):
             scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps)
             return [optimizer], {"scheduler": scheduler, "monitor": monitor}
         if self.joint_finetune_mode:
-            monitor = "joint_total"
+            monitor = "finetune_loss"
             params = (
                 list(self.denoiser.parameters()) +
                 list(self.encoder.parameters()) +
@@ -890,12 +896,14 @@ class god_dynamight(pl.LightningModule):
             return {"loss": pretrain_loss, "pretrain_loss": pretrain_loss}
         if not self.joint_finetune_mode:
             assert self.training is True
+            print('diffusion training step')
             out = self.diffusion_training_step(batch, batch_idx)
             return {"loss": out["loss"], "diffusion_loss": out["elbo_loss"]}
         # Stage 3: joint fine-tuning
         # both VAE and diffusion losses are optimized together
         # reuse existing steps to compute each loss
-        return self.joint_training_step(batch, batch_idx)
+        out = self.joint_training_step(batch, batch_idx)
+        return {"loss": out["loss"], "finetune_loss": out["elbo_loss"]}
 
 
     def mask_prob(self):
@@ -921,7 +929,7 @@ class god_dynamight(pl.LightningModule):
             x[:, -self.prediction_length:, :] = torch.zeros_like(x[:, -self.prediction_length:, :])
 
         # Encode to latent z
-        if self.mode == 'Gaussian':
+        if self.encoder_type== 'gaussian':
             z_start, mu, log_var = self.encoder(x, t=t_zero, features=features)
             comp_idx = None; pi = None
         else:
@@ -955,7 +963,7 @@ class god_dynamight(pl.LightningModule):
         adv_loss = -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
         # KL
         if self.regularization == 'kl':
-            if self.mode == 'Gaussian':
+            if self.encoder_type== 'gaussian':
                 kl_loss = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp()) / x.size(0)
             else:
                 chosen_mu = torch.gather(mu, 1, comp_idx)
@@ -980,10 +988,10 @@ class god_dynamight(pl.LightningModule):
             'joint_adv': adv_loss,
             'joint_kl': kl_loss,
             'joint_diff': diff_loss,
-            'joint_total': total_loss
+            'finetune_loss': total_loss
         }, on_step=True, on_epoch=True)
 
-        return {"loss": total_loss}
+        return {"loss": total_loss, "finetune_loss": total_loss}
 
     def training_epoch_end(self, outputs):
         # Stage 1 logging
@@ -997,7 +1005,7 @@ class god_dynamight(pl.LightningModule):
             self.log("diffusion_loss", diff)
 
         # Stage 3 logging (joint)
-        elif self.joint_finetune_mode and 'joint_total' in outputs[0]:
+        elif self.joint_finetune_mode and 'finetune_loss' in outputs[0]:
             total = torch.stack([x['loss'] for x in outputs])
             recon = torch.stack([x['joint_recon'] for x in outputs])
             adv = torch.stack([x['joint_adv'] for x in outputs])
@@ -1011,11 +1019,6 @@ class god_dynamight(pl.LightningModule):
 
 
     def diffusion_training_step(self, data, idx):
-        # (Optionally) freeze the encoder and decoder:
-        #self.on_train_batch_start(data, idx)
-        # else:
-        #     self.unfreeze_encoder_decoder()
-        # Extract features from the batch.
         x, _, features = self._extract_features(data)
 
         device = next(self.encoder.parameters()).device
@@ -1027,7 +1030,7 @@ class god_dynamight(pl.LightningModule):
         x_masked = x.clone()
         last_val = x_masked[:, self.context_length-1:self.context_length, :]
         x_masked[:, -self.prediction_length:, :] = torch.zeros_like(x_masked[:, -self.prediction_length:, :]) #+ last_val
-        if self.mode== 'Gaussian':
+        if  self.encoder_type== 'Gaussian':
             z_start, mu, log_var = self.encoder(x_masked, t=t, features=features)
         else:
             z_start, pi, mu, log_var, comp_idx = self.encoder(x_masked, t=t, features=features)      
@@ -1069,7 +1072,7 @@ class god_dynamight(pl.LightningModule):
             x[:, -self.prediction_length:, :] = torch.zeros_like(
                 x[:, -self.prediction_length:, :]
             )
-        if self.mode== 'Gaussian':
+        if  self.encoder_type== 'Gaussian':
             z, mu, log_var = self.encoder(x, t=t, features=features)
         else:
             z, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
@@ -1091,7 +1094,7 @@ class god_dynamight(pl.LightningModule):
         safe_check(adv_loss, "adv_loss")
         
         if self.regularization == 'kl':
-            if self.mode== 'Gaussian':
+            if  self.encoder_type== 'Gaussian':
                 kl_loss = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp())
             else:
                 chosen_mu = torch.gather(mu, 1, comp_idx)       # [B, latent_dim]
@@ -1122,7 +1125,7 @@ class god_dynamight(pl.LightningModule):
 
         # 2. encode
         t0 = torch.zeros(x.size(0), dtype=torch.long, device=x.device)
-        if self.mode == 'Gaussian':
+        if self.encoder_type== 'Gaussian':
             z_start, mu, log_var = self.encoder(x, t=t0, features=features)
         else:
             z_start, pi, mu, log_var, comp_idx = self.encoder(x, t=t0, features=features)
@@ -1182,7 +1185,7 @@ class god_dynamight(pl.LightningModule):
 
             # 2) encode masked → latent
             t_rand = torch.randint(0, self.timesteps, (batch_size,), device=device)
-            if self.mode == "Gaussian":
+            if self.encoder_type == "gaussian":
                 z_start, mu, log_var = self.encoder(x_mask, t=t_rand, features=features)
             else:
                 z_start, pi, mu, log_var, comp_idx = self.encoder(x_mask, t=t_rand, features=features)
@@ -1190,7 +1193,7 @@ class god_dynamight(pl.LightningModule):
             # 3a) traditional: one‐step ELBO + decode forecast
             if self.diffusion_mode == "traditional":
                 # need z_true to compute ELBO
-                if self.mode == "Gaussian":
+                if self.encoder_type == "gaussian":
                     z_true, _, _ = self.encoder(x, t=t_rand, features=features)
                 else:
                     z_true, pi2, mu2, log_var2, _ = self.encoder(x, t=t_rand, features=features)

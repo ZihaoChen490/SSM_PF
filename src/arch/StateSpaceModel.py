@@ -563,123 +563,48 @@ class DynamightDecoder(BackboneModel):
         #     expand=4,    # Block expansion factor
         # ).to("cuda")
 
-# class DynamightEncoder(nn.Module):
-#     def __init__(
-#         self,
-#         input_dim,         # Raw time series feature dimension
-#         hidden_dim,        # Hidden dimension for SSM backbone
-#         output_dim,        # Latent dimension (for mu, log_var)
-#         step_emb,          # Time embedding dimension (for diffusion, not necessarily Fourier)
-#         num_residual_blocks,
-#         num_features,
-#         residual_block="s4",
-#         dropout=0.0,
-#         init_skip=False,
-#         fourier_hidden_dim=32,   # New hyperparameter for Fourier branch
-#         fourier_output_dim=32    # New hyperparameter for Fourier branch output
-#     ):
-#         super().__init__()
-#         # Standard backbone using SSM or similar
-#         self.main_backbone = BackboneModel(
-#             input_dim, hidden_dim, output_dim,  # output_dim replaced by hidden_dim for encoder
-#             step_emb, num_residual_blocks, num_features,
-#             residual_block, dropout, init_skip=init_skip, )
-#         self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
-#         self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
-        
-#         # Finally, linear layers to produce mu and log_var:
-#         self.mu_linear = nn.Linear(output_dim, output_dim)
-#         self.log_var_linear = nn.Linear(output_dim, output_dim)
+class DynamightGaussianEncoder(nn.Module):
+    def __init__(
+        self,
+        input_dim,         # Raw time series feature dimension
+        hidden_dim,        # Hidden dimension for SSM backbone
+        output_dim,        # Latent dimension (for mu, log_var)
+        step_emb,          # Time embedding dimension (for diffusion, not necessarily Fourier)
+        num_residual_blocks,
+        num_features,
+        residual_block="s4",
+        dropout=0.0,
+        init_skip=False,
+    ):
+        super().__init__()
+        # Standard backbone using SSM or similar
+        self.main_backbone = BackboneModel(
+            input_dim, hidden_dim, output_dim,  # output_dim replaced by hidden_dim for encoder
+            step_emb, num_residual_blocks, num_features,
+            residual_block, dropout, init_skip=init_skip, )
+  
+        # Finally, linear layers to produce mu and log_var:
+        self.mu_linear = nn.Linear(output_dim, output_dim)
+        self.log_var_linear = nn.Linear(output_dim, output_dim)
     
-#     def forward(self, x, t, features=None):
-#         """
-#         x: [B, T, input_dim]
-#         t: [B] or similar.
-#         """
-#         # Get features from the SSM-based backbone.
-#         ssm_features = self.main_backbone(x ,t ,features)  # [B, T, hidden_dim]
-#         # print('ssm_features',ssm_features)
-#         # print('ssm_features',ssm_features.shape)
-#         # Use average pooling over the sequence dimension to get a global vector:
+    def forward(self, x, t, features=None):
+        """
+        x: [B, T, input_dim]
+        t: [B] or similar.
+        """
+        # Get features from the SSM-based backbone.
+        ssm_features = self.main_backbone(x ,t ,features)  # [B, T, hidden_dim]
+        mu = self.mu_linear(ssm_features)              
+        raw_log_var = self.log_var_linear(ssm_features)
+        log_var = torch.clamp(raw_log_var, min=-8, max=8)
         
-#         # Get Fourier branch features directly from the input x.
-#         #fourier_features = self.fourier_branch(x)  # [B, fourier_output_dim]
-#         #safety = torch.isnan(fourier_features).sum()
-#         # print('safety',safety)
-#         # Concatenate along the last dimension and fuse:
-#         #fused_features = torch.cat([ssm_features, fourier_features], dim=-1)
-#         #fused = self.fusion_fc(fused_features)  # [B, hidden_dim]
-        
-#         # Then produce mu and log_var:
-#         mu = self.mu_linear(ssm_features)              
-#         raw_log_var = self.log_var_linear(ssm_features)
-#         log_var = torch.clamp(raw_log_var, min=-8, max=8)
-        
-#         # Use a softplus-based trick for stability:
-#         #std = torch.sqrt(log_var)
-#         std = torch.exp(0.5 * log_var) 
-#         eps = torch.randn_like(std)
-#         z = mu + eps * std
-#         return z, mu, log_var
+        # Use a softplus-based trick for stability:
+        #std = torch.sqrt(log_var)
+        std = torch.exp(0.5 * log_var) 
+        eps = torch.randn_like(std)
+        z = mu + eps * std
+        return z, mu, log_var
 
-    # def forward(self, x, t, features=None):
-    #     """
-    #     x: [B, T, C]  where C is the number of channels.
-    #     t: [B] or similar.
-    #     features: (optional) additional features.
-    #     """
-    #     # Separate the channels: make each channel its own sample.
-    #     # New shape will be: [B * C, T, 1]
-    #     B, T, C = x.shape
-    #     # Using einops (or you can use standard PyTorch reshaping):
-    #     x_channel_sep = rearrange(x, 'b t c -> (b c) t 1')
-        
-    #     # If your time embedding 't' is not channel-specific,
-    #     # you need to repeat it for each channel.
-    #     t_channel_sep = t.unsqueeze(1).repeat(1, C).reshape(B * C)
-        
-    #     # Similarly, if features are provided and are per-sample, you should repeat them.
-    #     if features is not None:
-    #         # Assuming features originally have shape [B, T, F]
-    #         _, T_feat, F_feat = features.shape
-    #         features = rearrange(features, 'b t f -> (b f) t 1')  # This is only an example!
-    #         # Alternatively, if features should be repeated along the channel dimension:
-    #         features = features.unsqueeze(1).repeat(1, C, 1, 1).reshape(B * C, T_feat, -1)
-    #         # Adjust the above depending on the actual shape and meaning of your features.
-        
-    #     # Now feed the channel-separated input to the SSM backbone.
-    #     ssm_features = self.main_backbone(x_channel_sep, t_channel_sep, features)
-    #     # ssm_features is expected to be [B * C, T, hidden_dim]
-        
-    #     # Process the original channel-separated input through the Fourier branch.
-    #     fourier_features = self.fourier_branch(x_channel_sep)
-    #     # fourier_features is expected to be [B * C, fourier_output_dim]
-        
-    #     # Before fusion, you may need to pool the SSM features over time (if not done internally).
-    #     # For example, average pool over the time dimension:
-    #     # print('ssm_features',ssm_features.shape)
-    #     # print('fourier_features',fourier_features.shape)        
-    #     # Concatenate the pooled SSM features and Fourier features:
-    #     fused_features = torch.cat([ssm_features, fourier_features], dim=-1)
-    #     fused = self.fusion_fc(fused_features)  # [B * C, hidden_dim]
-        
-    #     # Then produce mu and log_var:
-    #     mu = self.mu_linear(fused)              
-    #     raw_log_var = self.log_var_linear(fused)
-    #     log_var = torch.clamp(raw_log_var, min=-10, max=20)
-        
-    #     # Use a softplus-based trick for stability:
-    #     std = torch.exp(0.5 * log_var) 
-    #     eps = torch.randn_like(std)
-    #     z = mu + eps * std
-        
-    #     # If needed, you might want to reassemble the per-channel latent codes back to the original batch shape.
-    #     # For example, you could reshape z from [B * C, output_dim] back to [B, C, output_dim]:
-    #     z = z.reshape(B, -1, C)
-    #     mu = mu.reshape(B, -1, C  )
-    #     log_var = log_var.reshape(B, -1, C)
-        
-    #     return z, mu, log_var
 
 class DynamightEncoder(nn.Module):
     def __init__(
@@ -769,6 +694,19 @@ class DynamightEncoder(nn.Module):
         return z, pi, mu, log_var, comp_idx_expanded
 
 
+EPS = 1e-6
+MAX_V = 1.0 - 1e-6
+MAX_AB = 1e3  # or some reasonable upper‐bound for a,b
+
+def safe(t: torch.Tensor, name: str) -> torch.Tensor:
+    if torch.isnan(t).any() or torch.isinf(t).any():
+        # you can replace print with logging.warning(...)
+        print(f"[DPVAE] {name} contains NaN/Inf → nan_to_num()", 
+              " nan=", torch.isnan(t).any().item(),
+              " inf=", torch.isinf(t).any().item())
+        t = torch.nan_to_num(t, nan=0.0, posinf=1e6, neginf=-1e-6)
+    return t
+
 class DPVAEEncoder(nn.Module):
     def __init__(self,
                  input_dim, hidden_dim, output_dim, step_emb,
@@ -798,13 +736,19 @@ class DPVAEEncoder(nn.Module):
         ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
 
         # --- 1) sample stick-breaking weights via Kumaraswamy ---
-        a = F.softplus(self.v_a(ssm)) + 1e-3      # ensure > 0
-        b = F.softplus(self.v_b(ssm)) + 1e-3
-
+        a = F.softplus(self.v_a(ssm)) + EPS      # ensure > 0
+        b = F.softplus(self.v_b(ssm)) + EPS
+        a = a.clamp(min=EPS, max=MAX_AB)
+        b = b.clamp(min=EPS, max=MAX_AB)
+        a = safe(a, "a")
+        b = safe(b, "b")
+        
         # reparam sampling: u ~ Uniform(0,1)
         u = torch.rand_like(a)
         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
 
+        v = v.clamp(min=EPS, max=MAX_V)
+        v = safe(v, "v")
         # compute pi via stick-breaking:
         # π₁ = v₁
         # π₂ = v₂ (1−v₁)
@@ -817,24 +761,26 @@ class DPVAEEncoder(nn.Module):
         # shift cumprod to right and insert ones for π₁ denominator:
         pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
         denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
-        pi = v * denom  # [B,T,K], sums approximately to 1
+        pi = (v * denom).clamp(min=0.0, max=1.0)  # [B,T,K], sums approximately to 1
+        pi = safe(pi, "pi")
 
         # --- 2) the Gaussian parameters as before ---
         latent_dim = ssm.size(-1)
         mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)
         logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
-        logvar     = torch.clamp(logvar_flat, -16, 8)
+        logvar     = torch.clamp(logvar_flat, -12, 8)
         std        = (0.5 * logvar).exp()
 
         # 3) draw a component index per time step
         comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
-        idx = comp_idx.unsqueeze(-1).unsqueeze(-1).expand(B, T, 1, latent_dim)
-
+        idx = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
+        
         # 4) gather and reparameterize
         chosen_mu  = torch.gather(mu_flat, 2, idx).squeeze(2)    # [B,T,latent_dim]
         chosen_std = torch.gather(std,   2, idx).squeeze(2)     # [B,T,latent_dim]
         eps        = torch.randn_like(chosen_std)
         z          = chosen_mu + chosen_std * eps
+        z   = safe(z, "z")
 
         return z, pi, mu_flat, logvar, idx
 

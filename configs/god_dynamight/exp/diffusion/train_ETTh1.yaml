@@ -60,7 +60,6 @@ diffusion:
   epochs: 1000
   load_epochs: 0
   sampler: ddpm
-  mode: traditional
   sampler_params:
     num_samples: 100
 
