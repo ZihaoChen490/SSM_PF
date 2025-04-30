@@ -50,6 +50,7 @@ class ExpDynamight(god_dynamight):
         inverse =False,
         encoder_type: str="mixture",
         encoder_kwargs: Optional[dict]=None,
+        noise_observed: bool=True,
     ):
         super().__init__(
             backbone_parameters=backbone_parameters,
@@ -74,6 +75,7 @@ class ExpDynamight(god_dynamight):
             num_features=num_features,
             encoder_type = encoder_type,
             encoder_kwargs = encoder_kwargs,
+            noise_observed=noise_observed,
         )
         self.task_feat = task_feat
         self.inverse = inverse
@@ -160,15 +162,23 @@ class ExpDynamight(god_dynamight):
         x = torch.cat([bx, by], dim=1)
         B = x.shape[0]
         # pick random diffusion step
-        t_rand = torch.randint(0, self.timesteps, (B,), device=self.device)
         # mask out future
         x_mask = x.clone()
         x_mask[:, -self.prediction_length:, :] = 0.0
-        z_start, pi, mu, log_var, _ = self.encoder(x_mask, t=t_rand, features=feats)
-
-        if self.diffusion_mode == "traditional":
+        t_rand = torch.randint(0, self.timesteps, (B,), device=self.device)
+        if self.diffusion_mode == "no_latent":
+            observation_mask = torch.zeros_like(x, device=self.device)
+            observation_mask[:, : -self.prediction_length,:] = 1.0
+            loss_mask = 1 - observation_mask
+            t = torch.randint(
+                0, self.timesteps, (B,), device=self.device
+            ).long()
+            loss = self.step(x, t, features=feats, loss_mask=loss_mask)
+        elif self.diffusion_mode == "traditional":
+            t0=torch.zeros(x.size(0), dtype=torch.long, device=x.device)
+            z_start, pi, mu, log_var, _ = self.encoder(x_mask, t=t0, features=feats)
             # we need z_true *and* x_true for rec_data, so run full‐sequence encoder
-            z_true, *_ = self.encoder(x, t=t_rand, features=feats)
+            z_true, *_ = self.encoder(x, t=t0, features=feats)
             x_true = x[:, -self.prediction_length:, :]
             loss, z_dn, z_no, stats = self.p_losses_traditional_v2(
                 z_start, t_rand, z_true, feats,
@@ -179,6 +189,7 @@ class ExpDynamight(god_dynamight):
             )
             self.log_dict(stats, on_step=True, prog_bar=False)
         elif self.diffusion_mode=="autoregressive":
+            z_start, pi, mu, log_var, _ = self.encoder(x_mask, t=t_rand, features=feats)
             # ---- single‐encode autoregressive loss ----
             # build the full sequence [context ∥ future]
             x_full = torch.cat([bx, by], dim=1)
@@ -189,6 +200,59 @@ class ExpDynamight(god_dynamight):
             raise ValueError("Unknown diffusion mode: %s" % self.diffusion_mode)
         self.log("diffusion_loss", loss, prog_bar=True)
         return loss
+
+    def step(self, x, t, features, loss_mask):
+        noise = torch.randn_like(x)
+        if not self.noise_observed:
+            noise = (1 - loss_mask) * x + noise * loss_mask
+
+        num_eval = loss_mask.sum()
+        sq_err, _, _ = self.p_losses(
+            x,
+            t,
+            features,
+            loss_type="l2",
+            reduction="none",
+            noise=noise,
+        )
+
+        if self.noise_observed:
+            elbo_loss = sq_err.mean()
+        else:
+            sq_err = sq_err * loss_mask
+            elbo_loss = sq_err.sum() / (num_eval if num_eval else 1)
+        return elbo_loss
+    
+    
+    def p_losses(
+        self,
+        x_start,
+        t,
+        features=None,
+        noise=None,
+        loss_type="l2",
+        reduction="mean",
+    ):
+        device = next(self.denoiser.parameters()).device
+        if noise is None:
+            noise = torch.randn_like(x_start, device=device)
+
+        x_noisy = self.q_sample(z_start=x_start, t=t, noise=noise)
+        predicted_noise = self.denoiser(x_noisy, t, features)
+
+        if loss_type == "l1":
+            loss = F.l1_loss(noise, predicted_noise, reduction=reduction)
+        elif loss_type == "l2":
+            loss = F.mse_loss(noise, predicted_noise, reduction=reduction)
+        elif loss_type == "huber":
+            loss = F.smooth_l1_loss(
+                noise, predicted_noise, reduction=reduction
+            )
+        else:
+            raise NotImplementedError()
+
+        return loss, x_noisy, predicted_noise
+
 
     def _finetune_step(self, batch, batch_idx):
         # joint VAE + diffusion losses
@@ -310,7 +374,50 @@ class ExpDynamight(god_dynamight):
         else:
             z_start, pi, mu, log_var, comp_idx = self.encoder(x_mask, t=t_rand, features=feats)
         #print('self.diffusion_mode:', self.diffusion_mode)
-        if self.diffusion_mode == "traditional":
+        if self.diffusion_mode == "no_latent":
+            # 1) mask input’s future
+            x_mask = x.clone()
+            x_mask[:, -self.prediction_length:, :] = 0.0
+
+            # 2) random timestep (if your denoiser uses t)
+            t0 = torch.zeros(B, dtype=torch.long, device=device)
+
+            device = next(self.denoiser.parameters()).device
+            batch_size, length, ch = x.shape
+            seq = torch.randn_like(x)
+            for i in reversed(range(0, self.timesteps)):
+                observation_mask = torch.zeros_like(x, device=self.device)
+                observation_mask[:, : -self.prediction_length,:] = 1.0
+                if not self.noise_observed:
+                    seq = observation_mask * x + seq * (
+                        1 - observation_mask
+                    )
+
+                seq = self.p_sample(
+                    seq,
+                    torch.full((batch_size,), i, device=device, dtype=torch.long),
+                    i,
+                    feats,
+            )
+            pred_fut = seq[:, -self.prediction_length :, :]
+            true_future = by
+            mse = F.mse_loss(pred_fut, true_future)
+            mae = F.l1_loss(pred_fut, true_future)
+            loss_mask = 1 - observation_mask
+            t = torch.randint(
+                0, self.timesteps, (B,), device=self.device
+            ).long()
+            loss = self.step(x, t, features=feats, loss_mask=loss_mask)
+            # log under a distinct name
+            self.log("val_diffusion_mse", mse, prog_bar=True)
+            self.log("val_diffusion_mae", mae, prog_bar=True)
+
+            return {
+                "val_diffusion_elbo": loss,
+                "val_diffusion_mse":  mse,
+                "val_diffusion_mae":  mae,
+            }
+        elif self.diffusion_mode == "traditional":
             #print('we are in traditional mode')
             # need z_true (full‐seq encode) and x_true (future data) for full loss
             if self.mode == "Gaussian":
@@ -509,25 +616,37 @@ class ExpDynamight(god_dynamight):
 
         # 2) PURE-DIFFUSION-MODE
         if not self.joint_finetune_mode:
-            # mask out future for input
-            x_unmask = x.clone()
-            x_unmask[:, -self.prediction_length:, :] = 0.0
+            if self.diffusion_mode == "no_latent":
+                device = next(self.denoiser.parameters()).device
+                observation = x
+                observation_mask = torch.zeros_like(x, device=self.device)
+                observation_mask[:, : -self.prediction_length,:] = 1.0
+                batch_size, length, ch = observation.shape
 
-            # random t
-            t_rand = torch.randint(0, self.timesteps, (B,), device=device)
+                seq = torch.randn_like(observation)
 
-            # encode
-            if self.mode == "Gaussian":
-                z_start, mu, log_var = self.encoder(x_unmask, t=t_rand, features=feats)
-            else:
-                z_start, pi, mu, log_var, comp_idx = self.encoder(x_unmask, t=t_rand, features=feats)
+                for i in reversed(range(0, self.timesteps)):
+                    if not self.noise_observed:
+                        seq = observation_mask * observation + seq * (1 - observation_mask)
+                    seq = self.p_sample(seq, torch.full((batch_size,), i, device=device, dtype=torch.long),
+                        i,feats,)            
+                t = torch.randint(0, self.timesteps, (x.shape[0],), device=device).long()
+                loss_mask = 1 - observation_mask
+                loss = self.step(x, t, feats, loss_mask)
+                pred_future = seq[:, -self.prediction_length :, :]
 
-            if self.diffusion_mode == "traditional":
+            elif self.diffusion_mode == "traditional":
+                x_unmask = x.clone()
+                x_unmask[:, -self.prediction_length:, :] = 0.0
+                # random t
+                t_rand = torch.randint(0, self.timesteps, (B,), device=device)
                 # get z_true
                 if self.mode == "Gaussian":
                     z_true, _, _ = self.encoder(x, t=t_rand, features=feats)
+                    z_start, mu, log_var = self.encoder(x_unmask, t=t_rand, features=feats)
                 else:
                     z_true, pi2, mu2, log_var2, _ = self.encoder(x, t=t_rand, features=feats)
+                    z_start, pi, mu, log_var, comp_idx = self.encoder(x_unmask, t=t_rand, features=feats)
                 # true future data
                 x_true = x[:, -self.prediction_length:, :]
 
@@ -551,21 +670,19 @@ class ExpDynamight(god_dynamight):
                     "test_rec_data"   : stats["rec_data"],
                 }, on_epoch=True, prog_bar=False)
 
-            else:  # autoregressive
-                # z = z_start
-                # for i in reversed(range(self.timesteps)):
-                #     t_i = torch.full((B,), i, device=device, dtype=torch.long)
-                #     z = self.p_sample_autoregressive(z, t_i, t_index=i, features=feats)
-                # full_recon  = self.decoder(z, feats)
-                # pred_future = full_recon[:, -self.prediction_length:, :]
-                # loss = torch.tensor(0.0, device=device)
-                # # zero out stats
-                # self.log_dict({
-                #     "test_dsm": 0.0,
-                #     "test_rec_latent": 0.0,
-                #     "test_kl": 0.0,
-                #     "test_rec_data": 0.0,
-                # }, on_epoch=True, prog_bar=False)
+            elif self.diffusion_mode== "autoregressive":
+                x_unmask = x.clone()
+                x_unmask[:, -self.prediction_length:, :] = 0.0
+
+                # random t
+                t_rand = torch.randint(0, self.timesteps, (B,), device=device)
+
+                # encode
+                if self.mode == "Gaussian":
+                    z_start, mu, log_var = self.encoder(x_unmask, t=t_rand, features=feats)
+                else:
+                    z_start, pi, mu, log_var, comp_idx = self.encoder(x_unmask, t=t_rand, features=feats)
+
                 x_full = torch.cat([bx, by], dim=1)
                 loss = self.p_losses_forecast_autoreg_once(
                     x_full,
@@ -579,6 +696,8 @@ class ExpDynamight(god_dynamight):
                     "test_rec_latent":  0.0,
                     "test_kl":          0.0,
                     "test_rec_data":    0.0,                }, on_epoch=True, prog_bar=False)
+            else:
+                raise ValueError("Unknown diffusion mode: %s" % self.diffusion_mode)
             # forecast metrics
             true_future = by
             mse = F.mse_loss(pred_future, true_future)

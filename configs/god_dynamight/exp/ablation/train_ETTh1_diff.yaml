@@ -65,6 +65,7 @@ pretrain:
 
 diffusion:
   epochs: 1000
+  diffusion_submode: no_latent
   load_epochs: 0
   sampler: ddpm
   mode: traditional

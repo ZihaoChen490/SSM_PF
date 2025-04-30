@@ -84,6 +84,7 @@ class god_dynamight(pl.LightningModule):
         num_features = None,
         encoder_type: str="mixture", 
         encoder_kwargs: dict=None,
+        noise_observed: bool=True,
     ):
         super().__init__()
         self.pretrain_mode=pretrain_mode
@@ -92,7 +93,7 @@ class god_dynamight(pl.LightningModule):
         self.lr = 1e-3
         self.weight_decay = 1e-5
         self.betas = (0.9, 0.999)
-
+        self.noise_observed = noise_observed
         self.regularization = 'kl'
         self.kl_weight = 0.8
         self.adv_weight =0.4
@@ -189,8 +190,7 @@ class god_dynamight(pl.LightningModule):
                 **backbone_parameters,
                 num_features=num_features,
                 init_skip=True,
-                num_components = num_components,
-                **(encoder_kwargs or {}))
+                num_components = num_components)
         elif encoder_type == "dpvae":
             Enc = DPVAEEncoder
             self.encoder = Enc(

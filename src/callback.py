@@ -472,7 +472,7 @@ class EvalExpPretrainCallback(Callback):
         pl_module.eval()
 
         # 推理模式与 test 保持一致
-        mode = getattr(self, "mode", "pretrain")  # 或根据你的 callback 初始化传入
+        mode = getattr(self, "run_mode", "pretrain")  # 或根据你的 callback 初始化传入
         test_loader = self.test_loader
         test_data = getattr(self, "test_data", None)
 
@@ -500,16 +500,36 @@ class EvalExpPretrainCallback(Callback):
                     outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
                     batch_y = y[:, -self.prediction_length:, :].cpu().numpy()
                 elif mode == "diffusion" or mode == "finetune":
-                    full_x = torch.cat([x, y], dim=1)
-                    x_mask = full_x.clone()
-                    x_mask[:, -self.prediction_length:, :] = 0.0
-                    t_rand = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
-                    z_start, *_ = pl_module.encoder(x_mask, t=t_rand, features=features)
-                    if pl_module.diffusion_mode == "autoregressive":
+                    diffusion_mode = pl_module.diffusion_mode
+                    if self.diffusion_mode == "no_latent":
+                        observation =torch.cat([x, dec_inp], dim=1)
+                        observation_mask = torch.zeros_like(x, device=self.device)
+                        observation_mask[:, : -self.prediction_length,:] = 1.0
+                        loss_mask = 1 - observation_mask
+                        batch_size = observation.shape[0]
+                        t = torch.randint(
+                            0, self.timesteps, (x.shape[0],), device=self.device
+                        ).long()
+                        for i in reversed(range(0, self.timesteps)):
+                            if not self.noise_observed:
+                                seq = observation_mask * observation + seq * (1 - observation_mask)
+                            seq = self.p_sample(seq, torch.full((batch_size,), i, device=device, dtype=torch.long),
+                                i,features,)            
+                        outputs = seq[:, -self.prediction_length :, :]
+
+                    elif diffusion_mode == "traditional":
+                        full_x = torch.cat([x, y], dim=1)
+                        x_mask = full_x.clone()
+                        x_mask[:, -self.prediction_length:, :] = 0.0
+                        t_rand = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
+                        z_start, *_ = pl_module.encoder(x_mask, t=t_rand, features=features)
+                        outputs = pl_module.denoiser(z_start)                    
+                        outputs = pl_module.decoder(outputs)
+
+                    elif pl_module.diffusion_mode == "autoregressive":
                         outputs = autoregressive_stitching_reconstruction(pl_module, x_mask, z_start, features, device)
                     else:
-                        outputs = pl_module.denoiser(z_start)                    
-                    outputs = pl_module.decoder(z_start)
+                        raise ValueError(f"Unknown diffusion mode: {diffusion_mode}")
                     outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
                     batch_y = y[:, -self.prediction_length:, :].cpu().numpy()
                 else:

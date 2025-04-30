@@ -136,9 +136,12 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     full_x = torch.cat([x, y], dim=1)
                     x_mask = full_x.clone()
                     x_mask[:, -self.args.data.prediction_length:, :] = 0.0
+
+
+                    z_start, *_ = self.model.encoder(x_mask, t=t0, features=None)
+
                     t_rand = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
-                    z_start, *_ = self.model.encoder(x_mask, t=t_rand, features=None)
-                    outputs = self.model.decoder(z_start)
+                    outputs = self.model.decoder(z_start,features)
                     outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
                     batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
                     outputs = outputs.detach().cpu().numpy()
@@ -294,49 +297,30 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 trainer.fit(self.model, train_loader, val_loader)
                 trainer.test(self.model, dataloaders=test_loader)
 
-        elif mode == "diffusion":
+        elif mode == "diffusion" or mode == "finetune":
             # 2) DIFFUSION: first look for a diffusion checkpoint
             max_epochs = getattr(self.args.diffusion, f"epochs")
             ckpt_name = f"diffusion-epoch={max_epochs-1:02d}.ckpt"
             ckpt_file = Path(self.save_dir) / ckpt_name
-            
             if ckpt_file.exists():
                 print(f"Loading diffusion checkpoint: {ckpt_file}")
                 self.model = type(self.model).load_from_checkpoint(str(ckpt_file))
                 trainer.test(self.model, dataloaders=test_loader)
             else:
                 # if none, fall back to pretrain weights
-
-                if not pretrain_ckpt.exists():
+                if not pretrain_ckpt.exists() and mode=="diffusion" and self.model.diffusion_mode!="no_latent":
                     raise FileNotFoundError(
                         f"No diffusion ckpt found and no pretrain ckpt at {pretrain_ckpt}. "
                         "Please run `pretrain` first."
                     )
-                print(f"Initializing diffusion from pretrained weights: {pretrain_ckpt}")
-                self.model = type(self.model).load_from_checkpoint(str(pretrain_ckpt))
-                print(f"Starting diffusion training for {max_epochs} epochs…")
-                self.model.pretrain_mode = False
-                trainer.fit(self.model, train_loader, val_loader)
-                trainer.test(self.model, dataloaders=test_loader)
-
-        elif mode == "finetune":
-            # 3) FINETUNE: same pattern as diffusion
-            if ckpt_file.exists():
-                print(f"Loading finetune checkpoint: {ckpt_file}")
-                self.model = type(self.model).load_from_checkpoint(str(ckpt_file))
-                trainer.test(self.model, dataloaders=test_loader)
-            else:
-                # require a diffusion checkpoint (we assume diffusion has run)
-                diffusion_epochs = self.args.diffusion_epochs
-                diffusion_ckpt = Path(self.save_dir) / f"diffusion-epoch={diffusion_epochs-1:02d}.ckpt"
-                if not diffusion_ckpt.exists():
-                    raise FileNotFoundError(
-                        f"No finetune ckpt found and no diffusion ckpt at {diffusion_ckpt}. "
-                        "Please run `diffusion` first."
-                    )
-                print(f"Initializing finetune from diffusion weights: {diffusion_ckpt}")
-                self.model = type(self.model).load_from_checkpoint(str(diffusion_ckpt))
-                print(f"Starting finetuning for {max_epochs} epochs…")
+                elif pretrain_ckpt.exists():
+                    print(f"Initializing diffusion from pretrained weights: {pretrain_ckpt}")
+                    self.model = type(self.model).load_from_checkpoint(str(pretrain_ckpt))
+                    print(f"Starting diffusion training for {max_epochs} epochs…")
+                else:
+                    self.model.pretrain_mode = False
+                    if mode == "finetune":
+                        self.model.joint_finetune_mode = True
                 trainer.fit(self.model, train_loader, val_loader)
                 trainer.test(self.model, dataloaders=test_loader)
 
