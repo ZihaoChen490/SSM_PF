@@ -21,6 +21,8 @@ from src.exp.exp_basic import Exp_Basic
 from src.arch.exp_dynamight import ExpDynamight
 from src.callback import EvaluateCallback, EvalDiffusionCallback, EvalAutoregressiveDiffusionCallback, EvalPretrainCallback, EvalExpPretrainCallback
 from src.utils.dtw_metric import accelerated_dtw
+from src.exp.diff_validation import no_latent_vali, traditional_vali
+
 
 class Exp_Long_Term_Forecast(Exp_Basic):
     def __init__(self, args):
@@ -109,41 +111,40 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         preds, trues = [], []
         with torch.no_grad():
             for batch in loader:
-                x, y, x_mark, y_mark = batch
-                x = x.float().to(self.device)
-                y = y.float().to(self.device)
-                x_mark = x_mark.float().to(self.device)
-                y_mark = y_mark.float().to(self.device)
+                bx, by, x_mark, y_mark = [a.float().to(self.device) for a in batch]
                 dec_inp = torch.cat([
-                        y[:, : self.args.data.label_length, :],
-                        torch.zeros_like(y[:, -self.args.data.prediction_length :, :])
+                        by[:, : self.args.data.label_length, :],
+                        torch.zeros_like(by[:, -self.args.data.prediction_length :, :])
                     ], dim=1).to(self.device)
+                x = torch.cat([bx, dec_inp], dim=1)
                 t = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
                 if not self.args.model.params.use_features:
                     features = None
                 else:
                     features = torch.cat([x_mark, y_mark], dim=1)
-
                 if mode == "pretrain":
-                    t0 = torch.zeros(x.shape[0], dtype=torch.long, device=self.device)
-                    z_start, *_ = self.model.encoder(torch.cat([x, dec_inp], dim=1), t=t0, features=features)
-                    outputs = self.model.decoder(z_start)
-                    outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
-                    batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                    #t0 = torch.zeros(x.shape[0], dtype=torch.long, device=self.device)
+                    z_start, *_ = self.model.encoder(x, t=t, features=features)
+                    outputs = self.model.decoder(z_start,features)
+                    outputs = outputs[:, -self.args.data.prediction_length:, :]
+                    batch_y = by[:, -self.args.data.prediction_length:, :]
                     outputs = outputs.detach().cpu().numpy()
                     batch_y = batch_y.detach().cpu().numpy()
                 elif mode == "diffusion" or mode == "finetune":
-                    full_x = torch.cat([x, y], dim=1)
-                    x_mask = full_x.clone()
-                    x_mask[:, -self.args.data.prediction_length:, :] = 0.0
-
-
-                    z_start, *_ = self.model.encoder(x_mask, t=t0, features=None)
-
-                    t_rand = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
-                    outputs = self.model.decoder(z_start,features)
-                    outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
-                    batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                    diffusion_mode = self.model.diffusion_mode
+                    if diffusion_mode == "no_latent":
+                        outputs =no_latent_vali(self.model, x, features) 
+                    elif self.diffusion_mode == "no_latent_auto":
+                        pass
+                    elif self.diffusion_mode == "traditional":
+                        outputs = traditional_vali(self.model, x, features)
+                    elif self.diffusion_mode == "autoregressive":
+                        t = torch.randint(0, self.timesteps, (x.size(0),), device=self.device)
+                        z_start, *_ = self.model.encoder(x, t=t, features=features)
+                        outputs = self.model.decoder(z_start,features)
+                    
+                    outputs = outputs[:, -self.args.data.prediction_length:, :]
+                    batch_y = by[:, -self.args.data.prediction_length:, :]
                     outputs = outputs.detach().cpu().numpy()
                     batch_y = batch_y.detach().cpu().numpy()
                 else:
@@ -215,10 +216,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         cbs =[eval_cb]
         ckpt_cb = ModelCheckpoint(
             dirpath=self.save_dir,
-            filename=f"{mode}-{{epoch:02d}}",
+            filename=f"{mode}-best",
             monitor=monitor, mode='min', save_top_k=1,
-            every_n_epochs=50,        # only save every 5 epochs
-        )
+            verbose=True, )
         prog_cb = RichProgressBar()
 
         cbs = cbs+[ckpt_cb, prog_cb]
@@ -253,9 +253,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             gradient_clip_val=self.args.get("gradient_clip_val", None),
             log_every_n_steps=100,
             precision=32,
-            check_val_every_n_epoch=20,
+            check_val_every_n_epoch=10,
             )
-
+        # 5) at this point `self.model` already has the best weights loaded; if you want the path:
+        best_path = ckpt_cb.best_model_path
+        print("🎉 best model saved at:", best_path)
 
         pretrain_epochs = self.args.pretrain.epochs
         pretrain_ckpt = Path(self.save_dir) / 'pretrain' / f"pretrain-epoch={pretrain_epochs-1:02d}.ckpt"
@@ -352,6 +354,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # load data
         test_data, test_loader = self._get_data('test')
         cfg_section = getattr(self.args, mode)
+        print("test_data", )
         if mode == "train":
             num_epochs=cfg_section.max_epochs
         else:
@@ -388,6 +391,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                             torch.zeros_like(y[:, -self.args.data.prediction_length :, :])
                         ], dim=1).to(self.device)
                     t = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
+                    full_x = torch.cat([x, dec_inp], dim=1)
                     if not self.args.model.params.use_features:
                         features = None
                     else:
@@ -395,19 +399,31 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
                     if mode == "pretrain":
                         t0 = torch.zeros(x.shape[0], dtype=torch.long, device=self.device)
-                        z_start, *_ = self.model.encoder(torch.cat([x, dec_inp], dim=1), t=t0, features=features)
+                        z_start, *_ = self.model.encoder(full_x, t=t0, features=features)
                         outputs = self.model.decoder(z_start,features)
-                        outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
-                        batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                        outputs = outputs[:, -self.args.data.prediction_length:, :]
+                        batch_y = y[:, -self.args.data.prediction_length:, :]
                     elif mode == "diffusion" or mode == "finetune":
-                        full_x = torch.cat([x, y], dim=1)
-                        x_mask = full_x.clone()
-                        x_mask[:, -self.args.data.prediction_length:, :] = 0.0
-                        t_rand = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
-                        z_start, *_ = self.model.encoder(x_mask, t=t_rand, features=None)
-                        outputs = self.model.decoder(z_start)
-                        outputs = outputs[:, -self.args.data.prediction_length:, :].cpu().numpy()
-                        batch_y = y[:, -self.args.data.prediction_length:, :].cpu().numpy()
+                        if self.model.diffusion_mode == "no_latent":
+                            observation_mask = torch.zeros_like(x, device=self.device)
+                            observation_mask[:, : -self.prediction_length,:] = 1.0
+                            loss_mask = 1 - observation_mask
+                            for i in reversed(range(0, self.timesteps)):
+                                if not self.noise_observed:
+                                    seq = observation_mask * full_x + seq * loss_mask
+                                seq = self.p_sample(seq, torch.full((observation_mask.shape[0],), i, device=self.device, dtype=torch.long),i,features,)
+                            outputs = seq[:, -self.prediction_length :, :]
+                        elif self.model.diffusion_mode == "no_latent_auto":
+                            pass
+                        elif self.model.diffusion_mode == "traditional":
+                            full_x = torch.cat([x, y], dim=1)
+                            x_mask = full_x.clone()
+                            x_mask[:, -self.args.data.prediction_length:, :] = 0.0
+                            t_rand = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
+                            z_start, *_ = self.model.encoder(x_mask, t=t_rand, features=None)
+                            outputs = self.model.decoder(z_start)
+                            outputs = outputs[:, -self.args.data.prediction_length:, :]
+                            batch_y = y[:, -self.args.data.prediction_length:, :]
                     else:
                         raise ValueError(f"Unknown mode: {mode}")
 
@@ -418,17 +434,23 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
                     fdim = -1 if self.args.data.features == 'MS' else 0
 
-                    pred = outputs[:, :, fdim:]
-                    true = batch_y[:, :, fdim:]
+                    pred = outputs[:, :, fdim:].detach().cpu().numpy()  # [B, S, C]
+                    true = batch_y[:, :, fdim:].detach().cpu().numpy()   # [B, S, C]
                     preds.append(pred)
                     trues.append(true)
                     if i % 20 == 0:
                         input = x.detach().cpu().numpy()
+                        # move everything to numpy
+                        tru  = true   # [B, S, C]
+                        prd  = pred   # [B, S, C]
+
                         if test_data.scale and self.args.train.inverse:
                             shape = input.shape
-                            input = test_data.inverse_transform(input.reshape(shape[0] * shape[1], -1)).reshape(shape)
-                        gtr = np.concatenate((input[0, :, -1], true[0, :, -1]), axis=0)
-                        prd = np.concatenate((input[0, :, -1], pred[0, :, -1]), axis=0)
+                            input = test_data.inverse_transform(input.reshape(shape[0] * shape[1], -1)).reshape(shape)                        
+                        seq_errors = np.mean( (prd[:, :, -1] - tru[:, :, -1])**2, axis=1 ) 
+                        worst_idx = int(np.argmax(seq_errors))                       
+                        gtr = np.concatenate((input[worst_idx, :, -1], tru[worst_idx, :, -1]), axis=0)
+                        prd = np.concatenate((input[worst_idx, :, -1], prd[worst_idx, :, -1]), axis=0)
                         folder_path = Path(self.save_dir) / mode / 'visual'
                         os.makedirs(folder_path, exist_ok=True)
                         visual(gtr, prd, os.path.join(folder_path, str(i) + '.pdf'))

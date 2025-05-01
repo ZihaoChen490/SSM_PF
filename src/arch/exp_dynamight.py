@@ -10,6 +10,7 @@ from typing import Optional
 
 from src.utils.metrics import RSE, CORR, MAE, MSE, RMSE, MAPE, MSPE
 import math
+from src.exp.diff_validation import no_latent_vali, traditional_vali, autoregressive_vali
 
 def kl_divergence_mixture(chosen_mu, chosen_log_var, pi, eps=1e-32):
     """
@@ -173,7 +174,7 @@ class ExpDynamight(god_dynamight):
                 torch.randint(0, self.timesteps, (B,), device=self.device),
                 z_true,
                 feats,
-                x_true=x[:, -self.prediction_length:, :]
+                x,
             )
             self.log_dict(stats, on_step=True, prog_bar=False)
 
@@ -323,7 +324,7 @@ class ExpDynamight(god_dynamight):
         """
 
         L = self.context_length
-        mask =self._mask(z_start)
+        mask= self._mask(z_start)
 
         noise = torch.randn_like(z_start)
         z_noisy = self.q_sample(z_start=z_start, t=t, noise=noise)
@@ -332,6 +333,7 @@ class ExpDynamight(god_dynamight):
         # print('pred',pred.shape)
         # print('z_noisy',z_noisy.shape)
         # print('noise',noise.shape)
+        # print('mask',mask.shape)
         dsm = F.mse_loss(pred * mask, noise * mask, reduction='mean')
 
         alpha = extract(self.sqrt_recip_alphas, t, z_noisy.shape)
@@ -350,9 +352,9 @@ class ExpDynamight(god_dynamight):
         rec_data = torch.tensor(0., device=z_start.device)
         if x_true is not None:
             # decode only the future portion of z_denoised
-            rec_pred = self.decoder(z_denoised, features)[:, L:]
+            rec_pred = self.decoder(z_denoised, features)
             rec_data = F.mse_loss(rec_pred, x_true, reduction="mean")
-        self.guidance_scale = 0.6
+        self.guidance_scale = 0.001
         # 9) total
         total = dsm + self.guidance_scale * rec_latent + kwargs.get('kl_weight',0)*0 + kwargs.get('rec_weight',1)*rec_data
 
@@ -390,38 +392,58 @@ class ExpDynamight(god_dynamight):
             preds = seq[:, -self.prediction_length:]
 
         elif self.diffusion_mode == "traditional":
-            # one-step evaluation
-            B = x.size(0)
-            t0 = torch.zeros(B, dtype=torch.long, device=self.device)
-            t = torch.randint(0, self.timesteps, (B,), device=self.device)
-            z_start, *_ = self.encoder(self._mask(x)*x, t0, features=feats)
-            z_true, *_  = self.encoder(x, t0, features=feats)
-            loss_tr, z_dn, _, stats = self.p_losses_traditional_v2(
-                z_start, t, z_true, feats,
-                x_true=x[:, -self.prediction_length:]
-            )
-            self.log_dict({f"val_{k}":v for k,v in stats.items()})
-            preds = self.decoder(z_dn, feats)[:, -self.prediction_length:]
 
+            # preds = self.decoder(z_dn, feats)[:, -self.prediction_length:]
+            # self.log_dict({f"val_{k}":v for k,v in stats.items()})
+            preds = traditional_vali(self, x, feats)
+            preds = preds[:, -self.prediction_length:, :]
+            true  = by
+            # 4) compute all metrics in torch
+            mae   = F.l1_loss(preds, true)
+            mse   = F.mse_loss(preds, true)
+            rmse  = torch.sqrt(mse)
+            mape  = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
+            mspe  = torch.mean(((true - preds) / (true + 1e-6))**2)
+
+            metrics = {
+                "val_mae":  mae,
+                "val_mse":  mse,
+                "val_rmse": rmse,
+                "val_mape": mape,
+                "val_mspe": mspe,
+            }
+
+            # 5) log them all
+            self.log_dict(metrics, on_epoch=True, prog_bar=True)
+            return metrics
+            # compute metrics
         elif self.diffusion_mode == "autoregressive":
             mask = torch.zeros_like(x)
             mask[:, :-self.prediction_length, :] = 1.0
             val_loss = self._autoregressive_step(x * mask, feats, batch_idx)
-            # if you want to track full-sequence metrics (MAE/MSE) you can
-            # run an AR *inference* here and then compare to x[:,T:]:
-            preds = self.ar_inference(x, feats)
-            true  = x[:, self.context_length:, :]
+            preds = autoregressive_vali(self, x, feats)
+
+            preds = preds[:, -self.prediction_length:, :]
+            true  = by
+            # print('preds',preds.shape)
+            # print('by',by.shape)
+            # 4) compute all metrics in torch
+            mae   = F.l1_loss(preds, true)
+            mse   = F.mse_loss(preds, true)
+            rmse  = torch.sqrt(mse)
+            mape  = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
+            mspe  = torch.mean(((true - preds) / (true + 1e-6))**2)
+
             metrics = {
-            'val_mae': MAE(preds, true),
-            'val_mse': MSE(preds, true),
-            'val_rmse': RMSE(preds, true),
-            'val_rse': RSE(preds, true),
-            #'val_corr': CORR(preds, true),
-            'val_mape': MAPE(preds, true),
-            'val_mspe': MSPE(preds, true),
+                "val_mae":  mae,
+                "val_mse":  mse,
+                "val_rmse": rmse,
+                "val_mape": mape,
+                "val_mspe": mspe,
             }
-            for name, val in metrics.items():
-                self.log(name, val, prog_bar=True)
+
+            # 5) log them all
+            self.log_dict(metrics, on_epoch=True, prog_bar=True)
             return {"val_loss": val_loss, "val_mae": mae, "val_mse": mse}
 
         else:  # no_latent
@@ -433,26 +455,29 @@ class ExpDynamight(god_dynamight):
             z = self.encoder(self._mask(x)*x, torch.zeros(B, dtype=torch.long, device=self.device), features=feats)[0]
             full_pred = self.decoder(z, feats)
             preds = full_pred[:, -self.prediction_length:]
-        true = by.detach().cpu().numpy()
-        preds = preds.detach().cpu().numpy()
 
-        # compute metrics
-        mse = F.mse_loss(preds, by)
-        mae = F.l1_loss(preds, by)
-        self.log_dict({"val_mse": mse, "val_mae": mae})
-        # compute metrics
-        metrics = {
-            'val_mae': MAE(preds, true),
-            'val_mse': MSE(preds, true),
-            'val_rmse': RMSE(preds, true),
-            'val_rse': RSE(preds, true),
-            #'val_corr': CORR(preds, true),
-            'val_mape': MAPE(preds, true),
-            'val_mspe': MSPE(preds, true),
-        }
-        for name, val in metrics.items():
-            self.log(name, val, prog_bar=True)
-        return metrics
+            true = by.detach().cpu().numpy()
+            preds = preds.detach().cpu().numpy()
+
+
+            # 4) compute all metrics in torch
+            mae   = F.l1_loss(preds, true)
+            mse   = F.mse_loss(preds, true)
+            rmse  = torch.sqrt(mse)
+            mape  = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
+            mspe  = torch.mean(((true - preds) / (true + 1e-6))**2)
+
+            metrics = {
+                "val_mae":  mae,
+                "val_mse":  mse,
+                "val_rmse": rmse,
+                "val_mape": mape,
+                "val_mspe": mspe,
+            }
+
+            # 5) log them all
+            self.log_dict(metrics, on_epoch=True, prog_bar=True)
+            return metrics
 
 
     def _autoregressive_step(
@@ -469,30 +494,21 @@ class ExpDynamight(god_dynamight):
         S = self.prediction_length
         K = self.timesteps
         device = x.device
-
         # how many future tokens per chunk (last chunk may be smaller)
         chunk_len = math.ceil(S / K)
-
-        # buffer for latent states: first T come from context encoding,
         # the rest we will fill chunk by chunk
         z_buf = torch.zeros(B, T + S, D, device=device)
 
         # 1) encode the context portion at t=0
         t0 = torch.zeros(B, dtype=torch.long, device=device)
-        z0 = self.encoder(
-            x[:, :T, :], t0,
-            features=(feats[:, :T, :] if feats is not None else None)
-        )[0]
-        z_buf[:, :T, :] = z0
-
+        z0 = self.encoder(x, t0,  features=(feats if feats is not None else None) )[0]
+        z_buf = z0
         total_loss = 0.0
 
         # 2) iterate over chunks
         for k in range(K):
             # choose a diffusion time for this chunk: decreasing from K−1→0
             t_k = torch.full((B,), K-1-k, dtype=torch.long, device=device)
-
-            # slice out the next future chunk in the latent buffer
             start = k * chunk_len
             end   = min(start + T, T + k*chunk_len)   # sliding window of length T
             window = z_buf[:, start : start + T, :]
@@ -508,12 +524,10 @@ class ExpDynamight(god_dynamight):
             noise  = torch.randn_like(target)
             
             noisy  = self.q_sample(target, t_k, noise)
-
             # model predicts noise conditioned on context window + noisy chunk
             # we concatenate window and noisy chunk in latent space:
             # print('noisy,',noisy.shape)
             # print('feat_chunk',feat_chunk.shape)
-            
             inp = torch.cat([window, self.encoder(noisy, t_k, features=feat_chunk)[0]], dim=1)
             feat_concat = torch.cat([feat_win, feat_chunk], dim=1)  # [B, T+L, F]
 
@@ -542,65 +556,6 @@ class ExpDynamight(god_dynamight):
         return total_loss / K
 
 
-    def ar_inference(self, context, feats):
-        """
-        Simple autoregressive inference: generate S time‐steps in chunks of size `chunk_len`.
-        """
-        B, T, D = context.shape
-        S = self.prediction_length
-        K = self.timesteps
-        chunk_len = math.ceil(S / K)
-        device = context.device
-
-        # encode context to latent buffer
-        z_buf = torch.zeros(B, T+S, D, device=device)
-        t0 = torch.zeros(B, dtype=torch.long, device=device)
-        z0 = self.encoder(context, t0, features=feats)[0]
-        z_buf[:, :T, :] = z0
-
-        # 2) reverse‐diffuse chunk by chunk
-        for k in range(K):
-            start = k * chunk_len
-            Lk = min(chunk_len, S - start)
-            if Lk <= 0:
-                break
-
-            # starting noise for this chunk
-            z_chunk = torch.randn(B, Lk, D, device=device)
-
-            # progressively denoise from timestep t_k down to 0
-            t_k = K - 1 - k
-            for tau in reversed(range(t_k + 1)):
-                t_cur = torch.full((B,), tau, device=device, dtype=torch.long)
-
-                # assemble the DDPM input:
-                window     = z_buf[:, start : start + T, :]             # [B, T, D]
-                noisy_chunk= z_chunk                                                 # [B, Lk, D]
-                inp = torch.cat([window, noisy_chunk], dim=1)                 # [B, T+Lk, D]
-
-                # build the feature input of the *same* length
-                if feats is not None:
-                    # feats is assumed to be of shape [B, T+S, F]
-                    feat_inp = feats[:, start : start + T + Lk, :]   # [B, T+Lk, F]
-                else:
-                    feat_inp = None          # [B, T+Lk, F]
-
-                # predict the noise
-                eps = self.denoiser(inp, t_cur, feat_inp)                           # [B, T+Lk, D]
-
-                # compute the DDPM step for the **last Lk** positions
-                alpha = extract(self.alphas,                  t_cur, z_chunk.shape)  # [B, Lk, D]
-                sigma = torch.sqrt(1 - extract(self.alphas_cumprod, t_cur, z_chunk.shape))
-                pred_noise = eps[:, -Lk:, :]                                        # [B, Lk, D]
-                z_chunk = (z_chunk - sigma * pred_noise) / torch.sqrt(alpha)
-
-            # write back the denoised chunk
-            z_buf[:, T + start : T + start + Lk, :] = z_chunk
-
-        # 3) decode the **entire** latent buffer and return only the future
-        full_latents = z_buf[:, : T + S, :]
-        full_out = self.decoder(full_latents, feats)   # [B, T+S, D]
-        return full_out[:, T:, :]
     
     def test_step(self, batch, batch_idx):
         """

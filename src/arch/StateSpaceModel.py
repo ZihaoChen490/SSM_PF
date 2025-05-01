@@ -596,7 +596,7 @@ class DynamightGaussianEncoder(nn.Module):
         ssm_features = self.main_backbone(x ,t ,features)  # [B, T, hidden_dim]
         mu = self.mu_linear(ssm_features)              
         raw_log_var = self.log_var_linear(ssm_features)
-        log_var = torch.clamp(raw_log_var, min=-8, max=8)
+        log_var = torch.clamp(raw_log_var, min=-16, max=8)
         
         # Use a softplus-based trick for stability:
         #std = torch.sqrt(log_var)
@@ -713,7 +713,7 @@ class DPVAEEncoder(nn.Module):
                  num_residual_blocks, num_features,  residual_block="s4",        dropout=0.0,  init_skip=False, num_components=5,
                  stick_alpha=1.0):
         super().__init__()
-        self.K = num_components #truncation_K
+        self.K = num_components+5 #truncation_K
         self.alpha = stick_alpha
 
         # 1) SSM backbone as before
@@ -740,11 +740,8 @@ class DPVAEEncoder(nn.Module):
         b = F.softplus(self.v_b(ssm)) + EPS
         a = a.clamp(min=EPS, max=MAX_AB)
         b = b.clamp(min=EPS, max=MAX_AB)
-        a = safe(a, "a")
-        b = safe(b, "b")
-        
         # reparam sampling: u ~ Uniform(0,1)
-        u = torch.rand_like(a)
+        u = torch.rand_like(a).clamp(EPS, 1 - EPS)
         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
 
         v = v.clamp(min=EPS, max=MAX_V)

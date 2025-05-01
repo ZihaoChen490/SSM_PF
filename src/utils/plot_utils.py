@@ -233,7 +233,8 @@ def Figure_2_plot_pretrain(
 
     # local: 4 rows × num_components cols
     gs1 = gridspec.GridSpec(4, num_components, top=0.70, bottom=0.05, left=0.05, right=0.95, hspace=0.6)
-
+    cmap   = plt.cm.get_cmap("tab20", num_components)
+    colors = [cmap(i) for i in range(num_components)]
     # for each component
     for k in range(num_components):
         # sample latent z_k

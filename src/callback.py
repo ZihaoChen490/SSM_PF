@@ -22,6 +22,7 @@ import wandb
 from pytorch_lightning.loggers import WandbLogger
 import random
 from tqdm import tqdm
+from src.exp.diff_validation import no_latent_vali, traditional_vali, autoregressive_vali
 
 from src.utils.plot_utils import plot_diffusion_outputs, autoregressive_stitching_reconstruction,plot_worst_pretrain_sample
 class GradNormCallback(Callback):
@@ -462,6 +463,7 @@ class EvalExpPretrainCallback(Callback):
         self.prediction_length = prediction_length
         self.label_len = 0
         self.save_dir.mkdir(parents=True, exist_ok=True)
+        self.mode = mode
 
     def on_train_epoch_end(self, trainer, pl_module):
         epoch = pl_module.current_epoch
@@ -472,68 +474,42 @@ class EvalExpPretrainCallback(Callback):
         pl_module.eval()
 
         # 推理模式与 test 保持一致
-        mode = getattr(self, "run_mode", "pretrain")  # 或根据你的 callback 初始化传入
         test_loader = self.test_loader
         test_data = getattr(self, "test_data", None)
 
         preds, trues = [], []
         with torch.no_grad():
             for batch in test_loader:
-                x, y, x_mark, y_mark = batch
-                x = x.float().to(device)
-                y = y.float().to(device)
-                x_mark = x_mark.float().to(device)
-                y_mark = y_mark.float().to(device)
-                dec_inp = torch.cat([
-                    y[:, : self.label_len, :],
-                    torch.zeros_like(y[:, -self.prediction_length :, :])
-                ], dim=1).to(device)
+                bx, by, x_mark, y_mark = [a.float().to(device) for a in batch]
+                dec_inp = torch.cat([by[:, : self.label_len, :], torch.zeros_like(by[:, -self.prediction_length :, :])], dim=1).to(device)
+                x = torch.cat([bx, dec_inp], dim=1)
                 t = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
                 if not pl_module.use_features:
                     features = None
                 else:
                     features = torch.cat([x_mark, y_mark], dim=1)
 
-                if mode == "pretrain":
-                    z_start, *_ = pl_module.encoder(torch.cat([x, dec_inp], dim=1), t=t, features=features)
-                    outputs = pl_module.decoder(z_start)
-                    outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
-                    batch_y = y[:, -self.prediction_length:, :].cpu().numpy()
-                elif mode == "diffusion" or mode == "finetune":
+                if self.mode == "pretrain":
+                    z_start, *_ = pl_module.encoder(x, t=t, features=features)
+                    outputs = pl_module.decoder(z_start, features)
+                    outputs = outputs[:, -self.prediction_length:, :]
+                    batch_y = by[:, -self.prediction_length:, :]
+                    outputs = outputs.detach().cpu().numpy()
+                    batch_y = batch_y.detach().cpu().numpy()
+                elif self.mode == "diffusion" or self.mode == "finetune":
                     diffusion_mode = pl_module.diffusion_mode
-                    if self.diffusion_mode == "no_latent":
-                        observation =torch.cat([x, dec_inp], dim=1)
-                        observation_mask = torch.zeros_like(x, device=self.device)
-                        observation_mask[:, : -self.prediction_length,:] = 1.0
-                        loss_mask = 1 - observation_mask
-                        batch_size = observation.shape[0]
-                        t = torch.randint(
-                            0, self.timesteps, (x.shape[0],), device=self.device
-                        ).long()
-                        for i in reversed(range(0, self.timesteps)):
-                            if not self.noise_observed:
-                                seq = observation_mask * observation + seq * (1 - observation_mask)
-                            seq = self.p_sample(seq, torch.full((batch_size,), i, device=device, dtype=torch.long),
-                                i,features,)            
-                        outputs = seq[:, -self.prediction_length :, :]
-
+                    if diffusion_mode == "no_latent":
+                        outputs = no_latent_vali(pl_module, x, features)
                     elif diffusion_mode == "traditional":
-                        full_x = torch.cat([x, y], dim=1)
-                        x_mask = full_x.clone()
-                        x_mask[:, -self.prediction_length:, :] = 0.0
-                        t_rand = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
-                        z_start, *_ = pl_module.encoder(x_mask, t=t_rand, features=features)
-                        outputs = pl_module.denoiser(z_start)                    
-                        outputs = pl_module.decoder(outputs)
-
+                        outputs =traditional_vali(pl_module, x, features)
                     elif pl_module.diffusion_mode == "autoregressive":
-                        outputs = autoregressive_stitching_reconstruction(pl_module, x_mask, z_start, features, device)
+                        outputs = autoregressive_vali(pl_module, x, features)
                     else:
                         raise ValueError(f"Unknown diffusion mode: {diffusion_mode}")
                     outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
-                    batch_y = y[:, -self.prediction_length:, :].cpu().numpy()
+                    batch_y = by[:, -self.prediction_length:, :].cpu().numpy()
                 else:
-                    raise ValueError(f"Unknown mode: {mode}")
+                    raise ValueError(f"Unknown mode: {self.mode}")
 
                 if test_data is not None and test_data.scale and pl_module.inverse:
                     shape = batch_y.shape
@@ -553,19 +529,19 @@ class EvalExpPretrainCallback(Callback):
 
         # compute metrics
         mae, mse, rmse, mape, mspe = metric(preds, trues)
-        print(f"[Epoch {epoch}] {mode.upper()} ⇒ MSE={mse:.4f}, MAE={mae:.4f}")
+        print(f"[Epoch {epoch}] {self.mode.upper()} ⇒ MSE={mse:.4f}, MAE={mae:.4f}")
 
         # 保存模型
-        save_dir = self.save_dir / mode
+        save_dir = self.save_dir / self.mode
         save_dir.mkdir(exist_ok=True)
-        ckpt_path = save_dir / f"{mode}-epoch={epoch:02d}.ckpt"
+        ckpt_path = save_dir / f"{self.mode}-epoch={epoch:02d}.ckpt"
         trainer.save_checkpoint(str(ckpt_path))
 
         # log to WandB if available
         if isinstance(trainer.logger, WandbLogger):
             trainer.logger.experiment.log({
-                f"{mode}_mse": mse,
-                f"{mode}_mae": mae,
+                f"{self.mode}_mse": mse,
+                f"{self.mode}_mae": mae,
                 "epoch": epoch,
             })
 
