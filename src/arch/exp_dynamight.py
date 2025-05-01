@@ -323,15 +323,15 @@ class ExpDynamight(god_dynamight):
         """
 
         L = self.context_length
-        mask = torch.arange(z_start.size(1), device=z_start.device)[:, None] >= L
-        mask = mask.unsqueeze(-1).float()
+        mask =self._mask(z_start)
 
         noise = torch.randn_like(z_start)
         z_noisy = self.q_sample(z_start=z_start, t=t, noise=noise)
         pred = self.denoiser(z_noisy, t, features)
 
-        print('pred',pred.shape)
-        print('z_noisy',z_noisy.shape)
+        # print('pred',pred.shape)
+        # print('z_noisy',z_noisy.shape)
+        # print('noise',noise.shape)
         dsm = F.mse_loss(pred * mask, noise * mask, reduction='mean')
 
         alpha = extract(self.sqrt_recip_alphas, t, z_noisy.shape)
