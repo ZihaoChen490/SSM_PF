@@ -344,7 +344,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
     def test(
         self, 
-        setting: str, 
         mode: str = 'pretrain'
     ) -> Dict[str, float]:
         """
