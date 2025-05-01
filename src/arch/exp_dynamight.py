@@ -119,7 +119,7 @@ class ExpDynamight(god_dynamight):
         z, *enc = outputs
         mu, log_var = enc[-2], enc[-1]
         x_recon = self.decoder(z, feats)
-        recon = F.mse_loss(x_recon, x)
+        recon = F.mse_loss(x_recon, x) + F.l1_loss(x_recon, x)
         adv = self._adv_loss(x, x_recon, t)
         kl = self._kl_loss(enc, mu, log_var)
         loss = recon + self.adv_weight * adv + 0.8 * kl
