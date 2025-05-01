@@ -694,9 +694,9 @@ class DynamightEncoder(nn.Module):
         return z, pi, mu, log_var, comp_idx_expanded
 
 
-EPS = 1e-6
-MAX_V = 1.0 - 1e-6
-MAX_AB = 1e3  # or some reasonable upper‐bound for a,b
+EPS = 1e-3
+MAX_V = 1.0 - 1e-3
+MAX_AB = 1e2  # or some reasonable upper‐bound for a,b
 
 def safe(t: torch.Tensor, name: str) -> torch.Tensor:
     if torch.isnan(t).any() or torch.isinf(t).any():
@@ -748,6 +748,7 @@ class DPVAEEncoder(nn.Module):
         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
 
         v = v.clamp(min=EPS, max=MAX_V)
+        v = torch.nan_to_num(v, nan=0.0, posinf=1.0, neginf=0.0)
         v = safe(v, "v")
         # compute pi via stick-breaking:
         # π₁ = v₁

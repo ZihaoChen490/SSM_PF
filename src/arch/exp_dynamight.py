@@ -409,7 +409,7 @@ class ExpDynamight(god_dynamight):
             val_loss = self._autoregressive_step(x * mask, feats, batch_idx)
             # if you want to track full-sequence metrics (MAE/MSE) you can
             # run an AR *inference* here and then compare to x[:,T:]:
-            preds = self.ar_inference(x[:, : self.context_length, :],feats[:, : self.context_length, :])
+            preds = self.ar_inference(x, feats)
             true  = x[:, self.context_length:, :]
             metrics = {
             'val_mae': MAE(preds, true),
@@ -542,7 +542,7 @@ class ExpDynamight(god_dynamight):
         return total_loss / K
 
 
-    def ar_inference(self, context, feats_context):
+    def ar_inference(self, context, feats):
         """
         Simple autoregressive inference: generate S time‐steps in chunks of size `chunk_len`.
         """
@@ -555,30 +555,51 @@ class ExpDynamight(god_dynamight):
         # encode context to latent buffer
         z_buf = torch.zeros(B, T+S, D, device=device)
         t0 = torch.zeros(B, dtype=torch.long, device=device)
-        z0 = self.encoder(context, t0, features=feats_context)[0]
+        z0 = self.encoder(context, t0, features=feats)[0]
         z_buf[:, :T, :] = z0
 
-        # generate chunk by chunk
+        # 2) reverse‐diffuse chunk by chunk
         for k in range(K):
-            # choose the *starting* diffusion time for denoising
-            t_k = K-1-k
-            # sample initial noise for this chunk
-            z_chunk = torch.randn(B, chunk_len, D, device=device)
-            # reverse diffusion from t_k → 0
-            for tau in reversed(range(t_k+1)):
-                t_cur = torch.full((B,), tau, dtype=torch.long, device=device)
-                inp = torch.cat([z_buf[:, k*chunk_len : k*chunk_len + T, :], z_chunk], dim=1)
-                eps = self.denoiser(inp, t_cur,
-                                    feats_context[:, k*chunk_len : k*chunk_len+T] if feats_context is not None else None)
-                alpha = self.alphas[t_cur].view(-1,1,1)
-                sigma = torch.sqrt(1 - self.alphas_cumprod[t_cur].view(-1,1,1))
-                z_chunk = (z_chunk - sigma*eps) / torch.sqrt(alpha)
-            # write back denoised chunk
-            z_buf[:, T + k*chunk_len : T + (k+1)*chunk_len, :] = z_chunk
+            start = k * chunk_len
+            Lk = min(chunk_len, S - start)
+            if Lk <= 0:
+                break
 
-        # finally decode *the whole* future
-        full_out = self.decoder(z_buf[:, :T+S, :],
-                                feats_context if feats_context is not None else None)
+            # starting noise for this chunk
+            z_chunk = torch.randn(B, Lk, D, device=device)
+
+            # progressively denoise from timestep t_k down to 0
+            t_k = K - 1 - k
+            for tau in reversed(range(t_k + 1)):
+                t_cur = torch.full((B,), tau, device=device, dtype=torch.long)
+
+                # assemble the DDPM input:
+                window     = z_buf[:, start : start + T, :]             # [B, T, D]
+                noisy_chunk= z_chunk                                                 # [B, Lk, D]
+                inp = torch.cat([window, noisy_chunk], dim=1)                 # [B, T+Lk, D]
+
+                # build the feature input of the *same* length
+                if feats is not None:
+                    # feats is assumed to be of shape [B, T+S, F]
+                    feat_inp = feats[:, start : start + T + Lk, :]   # [B, T+Lk, F]
+                else:
+                    feat_inp = None          # [B, T+Lk, F]
+
+                # predict the noise
+                eps = self.denoiser(inp, t_cur, feat_inp)                           # [B, T+Lk, D]
+
+                # compute the DDPM step for the **last Lk** positions
+                alpha = extract(self.alphas,                  t_cur, z_chunk.shape)  # [B, Lk, D]
+                sigma = torch.sqrt(1 - extract(self.alphas_cumprod, t_cur, z_chunk.shape))
+                pred_noise = eps[:, -Lk:, :]                                        # [B, Lk, D]
+                z_chunk = (z_chunk - sigma * pred_noise) / torch.sqrt(alpha)
+
+            # write back the denoised chunk
+            z_buf[:, T + start : T + start + Lk, :] = z_chunk
+
+        # 3) decode the **entire** latent buffer and return only the future
+        full_latents = z_buf[:, : T + S, :]
+        full_out = self.decoder(full_latents, feats)   # [B, T+S, D]
         return full_out[:, T:, :]
     
     def test_step(self, batch, batch_idx):
@@ -600,7 +621,7 @@ class ExpDynamight(god_dynamight):
             # use joint reconstruction
             output = self._finetune_step(x, feats, batch_idx)
             # no direct preds available, skip metrics
-            return output
+            return { 'test_finetune_loss': output }
         else:
             # diffusion modes: mask then decode
             mask = torch.zeros_like(x)
