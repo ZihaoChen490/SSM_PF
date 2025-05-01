@@ -560,7 +560,8 @@ class ExpDynamight(god_dynamight):
 
         # 2) reverse‐diffuse chunk by chunk
         for k in range(K):
-            Lk = min(chunk_len, S - k * chunk_len)
+            start = k * chunk_len
+            Lk = min(chunk_len, S - start)
             if Lk <= 0:
                 break
 
@@ -573,14 +574,16 @@ class ExpDynamight(god_dynamight):
                 t_cur = torch.full((B,), tau, device=device, dtype=torch.long)
 
                 # assemble the DDPM input:
-                window     = z_buf[:, k*chunk_len : k*chunk_len + T, :]             # [B, T, D]
+                window     = z_buf[:, start : start + T, :]             # [B, T, D]
                 noisy_chunk= z_chunk                                                 # [B, Lk, D]
-                inp        = torch.cat([window, noisy_chunk], dim=1)                 # [B, T+Lk, D]
+                inp = torch.cat([window, noisy_chunk], dim=1)                 # [B, T+Lk, D]
 
-                # slice your features to exactly the same length
-                feat_win   = feats[:, k*chunk_len : k*chunk_len + T, :]             # [B, T, F]
-                feat_chunk = feats[:, T + k*chunk_len : T + k*chunk_len + Lk, :]    # [B, Lk, F]
-                feat_inp   = torch.cat([feat_win, feat_chunk], dim=1)               # [B, T+Lk, F]
+                # build the feature input of the *same* length
+                if feats is not None:
+                    # feats is assumed to be of shape [B, T+S, F]
+                    feat_inp = feats[:, start : start + T + Lk, :]   # [B, T+Lk, F]
+                else:
+                    feat_inp = None          # [B, T+Lk, F]
 
                 # predict the noise
                 eps = self.denoiser(inp, t_cur, feat_inp)                           # [B, T+Lk, D]
@@ -592,7 +595,7 @@ class ExpDynamight(god_dynamight):
                 z_chunk = (z_chunk - sigma * pred_noise) / torch.sqrt(alpha)
 
             # write back the denoised chunk
-            z_buf[:, T + k*chunk_len : T + k*chunk_len + Lk, :] = z_chunk
+            z_buf[:, T + start : T + start + Lk, :] = z_chunk
 
         # 3) decode the **entire** latent buffer and return only the future
         full_latents = z_buf[:, : T + S, :]
@@ -618,7 +621,7 @@ class ExpDynamight(god_dynamight):
             # use joint reconstruction
             output = self._finetune_step(x, feats, batch_idx)
             # no direct preds available, skip metrics
-            return output
+            return { 'test_finetune_loss': output }
         else:
             # diffusion modes: mask then decode
             mask = torch.zeros_like(x)
