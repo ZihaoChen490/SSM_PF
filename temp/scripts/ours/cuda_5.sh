@@ -4,7 +4,7 @@
 context_length=96
 pred_length=192
 device_id=5 # 使用GPU 5
-seed=42     # 设置随机种子
+seed=31     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/electricity"
