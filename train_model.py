@@ -18,7 +18,7 @@ from src.utils.data_utils import  prepare_dataset_and_transforms
 from src.utils import create_splitter
 from src.callback import EvaluateCallback, EvalDiffusionCallback, EvalAutoregressiveDiffusionCallback, EvalPretrainCallback
 from src.sampler import DDPMGuidance, DDIMGuidance,latentDDPMGuidance, latentDDIMGuidance,ConsistencyGuidance   
-from run import test_pretrain_model, prepare_test_dataloader
+from run import prepare_test_dataloader
 
 
 import torch
