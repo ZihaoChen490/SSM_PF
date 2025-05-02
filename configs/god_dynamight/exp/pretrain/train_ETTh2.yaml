@@ -4,9 +4,14 @@ diffusion_config: diffusion_small_config
 
 # === Model ===
 model:
-  type: exp_dynamight
-  encoder_type: mixture
-  encoder_kwargs: 
+  type: exp_dynamight 
+  encoder_type: transformer      # “mixture”, “dpvae” or “transformer”, "gaussian"
+  encoder_kwargs:
+    # only the ones that encoder needs:
+    nhead:            4
+    dim_feedforward:  256
+    latent_dim:       1
+    dropout:          0.1
   params:
     hidden_size:       128       # number of hidden units in SSM blocks
     num_layers:        4         # number of residual/S4 blocks
@@ -14,8 +19,8 @@ model:
     enc_in:            1         # input channels (here 1 univariate)
     c_out:             1         # output channels
     diffusion_mode:    traditional  # traditional vs autoregressive
-    num_components:    7         # mixture components in encoder
-    use_features:      true     # whether to condition on extra features
+    num_components:    5         # mixture components in encoder
+    use_features:      false     # whether to condition on extra features
     use_lags:          false     # whether to append lagged inputs
     normalization:     none      # “none” | “mean” | “zscore”
     init_skip:         false     # whether to add skip‐connection at decoder init
@@ -24,7 +29,7 @@ num_features: 4
 
 # === Data ===
 data:
-  root_path:              ./temp/datasets/ETT-small
+  root_path:              ./temp/datasets/ETTh2
   data_path:              ETTh2.csv
   setup:                  forecasting   # forecasting | anomaly_detection | classification
   dataset:                ETTh2
@@ -33,7 +38,7 @@ data:
   freq:                   H              # hourly data
   context_length:         96
   label_length:           0
-  prediction_length:      720
+  prediction_length:      96
   batch_size:             32
   num_workers:            4
   num_batches_per_epoch:  100
@@ -59,7 +64,8 @@ pretrain:
   load_pretrain_epochs: 100
 
 diffusion:
-  epochs: 100
+  epochs: 1000
+  diffusion_submode: no_latent
   load_epochs: 0
   sampler: ddpm
   mode: traditional
@@ -67,7 +73,7 @@ diffusion:
     num_samples: 100
 
 finetune:
-  epochs: 100
+  epochs: 1000
 
 # === Optimizer & Scheduler ===
 optimizer:
@@ -123,8 +129,8 @@ hydra:
     dir: ${log_dir}
 
 # === Runtime ===
-run_mode:       pretrain
-stage:          pretrain
+run_mode:       diffusion
+stage:          diffusion
 task_name:      long_term_forecast
 model_id:       ETTh2_96_720
 is_training:    1
