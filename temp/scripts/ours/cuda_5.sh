@@ -22,7 +22,7 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_electricity\
-    run_mode=pretrain \
+    run_mode=test_pretrain \
     model.encoder_type=dpvae \
     device_config.device=cuda:0 \
     seed=${seed} \
@@ -40,8 +40,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=0.8 \
     train.use_validation_set=true \
-    pretrain.epochs=1000 \
-    pretrain.load_pretrain_epochs=1000 \
+    pretrain.epochs=1200 \
+    pretrain.load_pretrain_epochs=1200 \
     diffusion.epochs=200 \
     diffusion.load_epochs=1000 \
     diffusion.sampler=DDPM \
@@ -55,101 +55,3 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_components=4 \
     model.params.use_features=true 
     #> "$OUTDIR/pretrain_${pred_length}.log" 2>&1
-
-
-#CUDA_VISIBLE_DEVICES=5 python train_model.py --config-path config/uncond --config-name train_solar.yaml   wandb.name="m4_uncond_forecast"
-
-#CUDA_VISIBLE_DEVICES=5 python train_model.py  --config-path config/uncond --config-name train_exchange.yaml wandb.name="exchange_ud1_pred336"  pretrain_epochs=300 max_epochs=300 load_pretrain_epochs=300 num_components=4 prediction_length=336
-#sampler_params.scale=1.2
-#CUDA_VISIBLE_DEVICES=5 python train_cond_model.py --config-path config/cond --config-name wiki2000_nips.yaml  wandb.name="wiki_cd0"  pretrain_epochs=200 max_epochs=400 do_pretrain=true
-
-#for load_epochs in 300 400 500 600 700 800 900 1000; do
-#     echo "Running with load_epochs=${load_epochs}"
-# for pred_length in 96; do
-#   echo "Running with prediction_length=${pred_length}"
-#     CUDA_VISIBLE_DEVICES=5 python train_model.py \
-#     --config-path config/uncond \
-#     --config-name train_solar.yaml \
-#     wandb.name="solar_ud0_pred${pred_length}" \
-#     pretrain_epochs=1000 \
-#     max_epochs=20 \
-#     load_pretrain_epochs=1000 \
-#     num_samples=25 \
-#     prediction_length=${pred_length}
-# done
-#done
-
-
-#for load_epochs in 100 200 300 400 500 600 700 800 900 1000; do
-#      echo "Running with load_epochs=${load_epochs}"
-# for pred_length in 192; do
-#   echo "Running with prediction_length=${pred_length}"
-#    CUDA_VISIBLE_DEVICES=5 python train_model.py \
-#     --config-path config/uncond \
-#     --config-name train_exchange.yaml \
-#     wandb.name="exchange_ud3_pred${pred_length}" \
-#     pretrain_epochs=2000 \
-#     max_epochs=1000 \
-#     load_pretrain_epochs=1000 \
-#     num_samples=100 \
-#     prediction_length=${pred_length} \
-#     diffusion_mode="autoregressive"
-# done
-#done
-# CUDA_VISIBLE_DEVICES=5 python refinement_experiment.py --config-path config/refinement/ --config-name wiki2000_nips-linear.yaml  wandb.name="wiki_ud8"  ckpt="diffbyol/diffbyol/wiki_ud8/diff_epoch_199.ckpt"
-
-
-# CUDA_VISIBLE_DEVICES=5 python tstr_experiment.py --config-path config/tstr/ --config-name wiki2000_nips.yaml ckpt="diffbyol/diffbyol/wiki_ud8/diff_epoch_199.ckpt"
-
-# CUDA_VISIBLE_DEVICES=5 # python train_model.py --config-path config/uncond --config-name train_kdd_cup.yaml   wandb.name="kddcup_ud3" pretrain_epochs=400 load_pretrain_epochs=400 max_epochs=420 num_samples=100 #sampler_params.scale=80
-
-# # Run the train_rl_model.py script with the desired command line arguments
-# python train_rl_model.py \
-#     --config-path config/cond \
-#     --config-name electricity_nips.yaml \
-#     wandb.name="_rl0" \
-#     pretrain_epochs=400 \
-#     load_pretrain_epochs=400 \
-#     max_epochs=420 \
-#     num_samples=100 \
-#     # Optionally, uncomment and adjust the next line if you want to use sampler_params.scale
-#     # sampler_params.scale=80
-
-
-
-# cont_length=96
-
-
-# for pred_length in 720; do
-#   echo "Running with prediction_length=${pred_length}"
-#     CUDA_VISIBLE_DEVICES=5 python train_model.py \
-#     --config-path config/uncond \
-#     --config-name train_ETTh2.yaml \
-#     wandb.name="ETTh2_feat0_lags0_3_pred${pred_length}_context${cont_length}" \
-#     pretrain_epochs=5000 \
-#     max_epochs=100 \
-#     load_pretrain_epochs=5000 \
-#     num_samples=100 \
-#     prediction_length=${pred_length} \
-#     diffusion_mode=autoregressive \
-#     use_lags=false \
-#     use_features=false \
-#     context_length=${cont_length} 
-
-# for load_epochs in $(seq 100 100 5000); do
-#   echo "Running with prediction_length=${pred_length}"
-#     CUDA_VISIBLE_DEVICES=5 python run.py \
-#     --config-path config/uncond \
-#     --config-name train_ETTh2.yaml \
-#     wandb.name="ETTh2_feat0_lags0_3_pred${pred_length}_context${cont_length}" \
-#     pretrain_epochs=5000 \
-#     max_epochs=100 \
-#     load_pretrain_epochs=${load_epochs} \
-#     num_samples=100 \
-#     prediction_length=${pred_length} \
-#     diffusion_mode=autoregressive \
-#     use_lags=false \
-#     use_features=false \
-#     context_length=${cont_length} 
-# done
-# done

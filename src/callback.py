@@ -535,7 +535,7 @@ class EvalExpPretrainCallback(Callback):
         save_dir = self.save_dir / self.mode
         save_dir.mkdir(exist_ok=True)
         if self.mode == "diffusion":
-            ckpt_path = save_dir / f"{self.mode}_{pl_module.diffusion.mode}-epoch={epoch:02d}.ckpt"
+            ckpt_path = save_dir / f"{self.mode}_{pl_module.diffusion_mode}-epoch={epoch:02d}.ckpt"
         else:
             ckpt_path = save_dir / f"{self.mode}-epoch={epoch:02d}.ckpt"
         trainer.save_checkpoint(str(ckpt_path))

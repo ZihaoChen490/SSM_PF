@@ -14,7 +14,7 @@ features="S"  # 多变量模式
 dataset="traffic"  # 数据集名称
 
 
-for pred_length in 96 192; do
+for pred_length in 96; do
 echo "Running training with prediction_length=${pred_length}"
 
 OUTDIR=./temp/logs/exp_dynamight/traffic_mixture_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed}
@@ -52,6 +52,6 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     data.data_path=${data_path} \
     data.target=${target} \
     data.features=${features} \
-    train.inverse=false \
+    train.inverse=false
     > "$OUTDIR/train.log" 2>&1
 done
