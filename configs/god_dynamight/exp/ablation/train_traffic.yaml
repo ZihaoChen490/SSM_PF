@@ -5,6 +5,8 @@ diffusion_config: diffusion_small_config
 # === Model ===
 model:
   type: exp_dynamight
+  encoder_type: dpvae
+  encoder_kwargs:
   params:
     hidden_size:       128       # number of hidden units in SSM blocks
     num_layers:        4         # number of residual/S4 blocks
@@ -52,9 +54,20 @@ train:
   inverse:                false
   use_dtw:                false
 
-pretrain_epochs:  1000
-diffusion_epochs: 100
-finetune_epochs: 100
+pretrain:
+  epochs:  100
+  load_pretrain_epochs: 100
+
+diffusion:
+  epochs: 1000
+  load_epochs: 0
+  sampler: ddpm
+  mode: traditional
+  sampler_params:
+    num_samples: 100
+
+finetune:
+  epochs: 1000
 
 # === Optimizer & Scheduler ===
 optimizer:
@@ -100,7 +113,7 @@ wandb:
   name:         chen_experiment_3
 
 # where to write logs / checkpoints
-log_dir:        temp/${wandb.project}/${wandb.name}
+log_dir:        temp/logs/${model.type}/${wandb.name}
 
 # === Hydra Settings ===
 hydra:

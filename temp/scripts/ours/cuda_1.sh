@@ -12,10 +12,16 @@ data_path="traffic.csv"
 target="OT"  # 目标变量
 features="S"  # 多变量模式
 dataset="traffic"  # 数据集名称
+<<<<<<< HEAD
 encoder_type="mixture" # 编码器类型
 run_mode="pretrain" # 运行模式
 diffusion_mode="no_latent" # 扩散模式
 for pred_length in 96 192; do
+=======
+
+
+for pred_length in 96; do
+>>>>>>> 418f29e54712b2d36f700aa1165d3a199b356327
 echo "Running training with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/traffic_${encoder_type}_pred${pred_length}_cont${context_length}_pretrain_feat1_lags0_s${seed}
 mkdir -p "$OUTDIR"
@@ -52,6 +58,11 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     data.data_path=${data_path} \
     data.target=${target} \
     data.features=${features} \
+<<<<<<< HEAD
     train.inverse=false \
     > "$OUTDIR/${run_mode}_${encoder_type}_${pred_length}_${diffusion_mode}.log" 2>&1
+=======
+    train.inverse=false
+    > "$OUTDIR/train.log" 2>&1
+>>>>>>> 418f29e54712b2d36f700aa1165d3a199b356327
 done
