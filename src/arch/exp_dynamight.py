@@ -356,7 +356,7 @@ class ExpDynamight(god_dynamight):
             rec_data = F.mse_loss(rec_pred, x_true, reduction="mean")
         self.guidance_scale = 0.001
         # 9) total
-        total = dsm + self.guidance_scale * rec_latent + kwargs.get('kl_weight',0)*0 + kwargs.get('rec_weight',1)*rec_data
+        total = dsm + self.guidance_scale * rec_latent + kwargs.get('kl_weight',0)*kl + kwargs.get('rec_weight',1)*rec_data
 
         return total, z_denoised, z_noisy, {'dsm': dsm, 'rec_latent': rec_latent, 'kl': kl, 'rec_data': rec_data}
         
@@ -455,11 +455,7 @@ class ExpDynamight(god_dynamight):
             z = self.encoder(self._mask(x)*x, torch.zeros(B, dtype=torch.long, device=self.device), features=feats)[0]
             full_pred = self.decoder(z, feats)
             preds = full_pred[:, -self.prediction_length:]
-
-            true = by.detach().cpu().numpy()
-            preds = preds.detach().cpu().numpy()
-
-
+            true  = by
             # 4) compute all metrics in torch
             mae   = F.l1_loss(preds, true)
             mse   = F.mse_loss(preds, true)

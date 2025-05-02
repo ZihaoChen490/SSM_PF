@@ -18,7 +18,7 @@ def traditional_vali(model, x, features):
     observation_mask = torch.zeros_like(x, device=model.device)
     observation_mask[:, : -model.prediction_length,:] = 1.0
     loss_mask = 1 - observation_mask
-    t = torch.randint( 0, model.timesteps, (x.shape[0],), device=model.device).long()
+    t = torch.zeros(x.shape[0], device=model.device).long()
     z_start, *_ = model.encoder(x, t=t, features=features)
     for i in reversed(range(0, model.timesteps)):
         if not model.noise_observed:

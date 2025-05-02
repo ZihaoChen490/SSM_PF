@@ -1,172 +1,77 @@
-#python train_model.py -c configs/train_tsdiff/train_uber_tlc.yaml
+# 设置基础参数
+context_length=96
+pred_length=96
+device_id=7 # 使用GPU 5
+seed=42     # 设置随机种子
 
-
-#CUDA_VISIBLE_DEVICES=5 python train_model.py --config-path config/uncond --config-name train_solar.yaml   wandb.name="m4_uncond_forecast"
-
-#CUDA_VISIBLE_DEVICES=3 python train_model.py  --config-path config/uncond --config-name train_uber_tlc.yaml wandb.name="uber_uncond_nn1" do_pretrain=true  pretrain_epochs=300 max_epochs=600 num_samples=20 #sampler_params.scale=1.2
-
-
-#CUDA_VISIBLE_DEVICES=7 python train_model.py --config-path config/uncond --config-name train_wiki.yaml  wandb.name="wiki_uncond_flow1"  pretrain_epochs=250 max_epochs=500 num_samples=20 do_pretrain=true
-
-#CUDA_VISIBLE_DEVICES=7 python refinement_experiment.py --config-path config/refinement --config-name  electricity_nips-linear.yaml ckpt=/nethome/zchen959/great-explosion-murder-god-dynamight/diffbyol/diffbyol/m4_uncond_forecast/best_checkpoint.ckpt
-
-
-#CUDA_VISIBLE_DEVICES=7 python train_model.py --config-path config/uncond --config-name train_electricity.yaml  wandb.name="electricity_ud0"  pretrain_epochs=400 max_epochs=400 
-
-#CUDA_VISIBLE_DEVICES=2 python train_model.py --config-path config/uncond --config-name train_kdd_cup.yaml   wandb.name="kddcup_ud911" pretrain_epochs=400 max_epochs=300 sampler=ddpm num_samples=30
-
-
-# python train_model.py --config-path config/uncond --config-name train_kdd_cup.yaml   wandb.name="kddcup_ud3" pretrain_epochs=400 load_pretrain_epochs=400 max_epochs=420 num_samples=100 #sampler_params.scale=80
-
-# Set CUDA device
-
-# for pred_length in 192; do
-#   echo "Running with prediction_length=${pred_length}"
-#   CUDA_VISIBLE_DEVICES=7 python train_model.py \
-#     --config-path config/uncond \
-#     --config-name train_electricity.yaml \
-#     wandb.name="electricity_ud0_pred${pred_length}" \
-#     pretrain_epochs=400 \
-#     max_epochs=400 \
-#     load_pretrain_epochs=400 \
-#     num_samples=20 \
-#     prediction_length=${pred_length}
-# done
-
-# for load_epochs in 400 500 600 700 800 900 1000 1100 1200 1300 1400 1500 1600 1700 1800 1900; do
-#      echo "Running with load_epochs=${load_epochs}"
-# for pred_length in 192; do
-#   echo "Running with prediction_length=${pred_length}"
-#     CUDA_VISIBLE_DEVICES=3 python train_model.py \
-#     --config-path config/uncond \
-#     --config-name train_traffic.yaml \
-#     wandb.name="traffic_ud5_pred${pred_length}" \
-#     pretrain_epochs=400 \
-#     max_epochs=2000 \
-#     load_pretrain_epochs=400 \
-#     num_samples=25 \
-#     prediction_length=${pred_length}
-# done
-#done
-    #CUDA_VISIBLE_DEVICES=7 python train_model.py \
-    #CUDA_VISIBLE_DEVICES=7 python run.py \
-
-# Run the train_rl_model.py script with the desired command line arguments
-# CUDA_VISIBLE_DEVICES=7 python train_rl_model.py \
-#     --config-path config/cond \
-#     --config-name traffic_nips.yaml \
-#     wandb.name="traffic_rl0" \
-#     pretrain_epochs=400 \
-#     load_pretrain_epochs=400 \
-#     max_epochs=420 \
-#     num_samples=100 \
-    # Optionally, uncomment and adjust the next line if you want to use sampler_params.scale
-    # sampler_params.scale=80
-
-
-  
-
-
-
-#for load_epochs in 400 500 600 700 800 900 1000 1100 1200 1300 1400 1500 1600 1700 1800 1900 2000; do
-#      echo "Running with load_epochs=${load_epochs}"
-# for pred_length in 336; do
-#   echo "Running with prediction_length=${pred_length}"
-#     CUDA_VISIBLE_DEVICES=7 python train_model.py \
-#     --config-path config/uncond \
-#     --config-name train_ETTh1.yaml \
-#     wandb.name="ETTh1_ud1_pred${pred_length}_test" \
-#     pretrain_epochs=400 \
-#     max_epochs=1000 \
-#     load_pretrain_epochs=400 \
-#     num_samples=100 \
-#     prediction_length=${pred_length}
-# done
-#done
-#    sampler="auto_ddpm"
-
-
-# for pred_length in 336; do
-#   echo "Running with prediction_length=${pred_length}"
-#     CUDA_VISIBLE_DEVICES=7 python train_model.py \
-#     --config-path config/uncond \
-#     --config-name train_ETTh1.yaml \
-#     wandb.name="ETTh1_ud2_pred${pred_length}_test" \
-#     pretrain_epochs=1000 \
-#     max_epochs=1000 \
-#     load_pretrain_epochs=1000 \
-#     num_samples=100 \
-#     prediction_length=${pred_length} \
-#     diffusion_mode="tranditional"
-# done
-
-
-# for load_epochs in  400 500 600 700 800 900 1000 1100 1200 1300 1400 1500 1600 1700 1800 1900 2000; do
-#         echo "Running with load_epochs=${load_epochs}"
-# for pred_length in 192; do
-#   echo "Running with prediction_length=${pred_length}"
-#     CUDA_VISIBLE_DEVICES=7 python train_model.py \
-#     --config-path config/uncond \
-#     --config-name train_weather.yaml \
-#     wandb.name="weather_feat0_lags0_0_pred${pred_length}" \
-#     pretrain_epochs=2000 \
-#     max_epochs=1000 \
-#     load_pretrain_epochs=2000 \
-#     num_samples=100 \
-#     prediction_length=${pred_length}
-# done
-#done
-
-# for pred_length in 192; do
-#   echo "Running with prediction_length=${pred_length}"
-#     CUDA_VISIBLE_DEVICES=7 python train_model.py \
-#     --config-path config/uncond \
-#     --config-name train_electricity.yaml \
-#     wandb.name="electricity_ud1_pred${pred_length}" \
-#     pretrain_epochs=900 \
-#     max_epochs=1000 \
-#     load_pretrain_epochs=900 \
-#     num_samples=100 \
-#     prediction_length=${pred_length} \
-#     use_lags=True \
-#     use_features=True \
-#     diffusion_mode="tranditional"
-# done
-
-
-cont_length=96
+# 设置数据集参数
+root_path="./temp/datasets/electricity"
+data_path="electricity.csv"
+target="OT"  # 目标变量
+features="S"  # 多变量模式
+dataset="electricity"  # 数据集名称
 
 
 for pred_length in 96; do
-  echo "Running with prediction_length=${pred_length}"
-    CUDA_VISIBLE_DEVICES=7 python train_model.py \
-    --config-path config/uncond \
-    --config-name train_ETTm2.yaml \
-    wandb.name="ETTm2_feat0_lags0_2_pred${pred_length}_context${cont_length}" \
-    pretrain_epochs=3000 \
-    max_epochs=2000 \
-    load_pretrain_epochs=3000 \
-    num_samples=100 \
-    prediction_length=${pred_length} \
-    diffusion_mode="traditional" \
-    use_lags=False \
-    use_features=False \
-    context_length=${cont_length}
-
-for load_epochs in $(seq 50 50 3000); do
-    echo "Running with prediction_length=${pred_length}"
-        CUDA_VISIBLE_DEVICES=7 python run.py \
-        --config-path config/uncond \
-        --config-name train_ETTm2.yaml \
-        wandb.name="ETTm2_feat0_lags0_2_pred${pred_length}_context${cont_length}" \
-        pretrain_epochs=3000 \
-        max_epochs=1000 \
-        load_pretrain_epochs=${load_epochs} \
-        num_samples=100 \
-        prediction_length=${pred_length} \
-        diffusion_mode=autoregressive \
-        use_lags=False \
-        use_features=False \
-        context_length=${cont_length} 
-    done
+# 运行预训练
+echo "Running pretraining with prediction_length=${pred_length}"
+OUTDIR=./temp/logs/exp_dynamight/electricity_mixture_pred${pred_length}_cont${context_length}_pretrain_feat0_lags0_s${seed}
+mkdir -p "$OUTDIR"
+CUDA_VISIBLE_DEVICES=${device_id} python run.py \
+    --config-path configs/god_dynamight/exp/ablation/ \
+    --config-name train_electricity \
+    run_mode=diffusion \
+    model.encoder_type=mixture \
+    model.params.diffusion_mode=no_latent \
+    device_config.device=cuda:0 \
+    seed=${seed} \
+    data.dataset=${dataset} \
+    wandb.name=electricity_mixture_pred${pred_length}_cont${context_length}_pretrain_feat0_lags0_s${seed} \
+    data.batch_size=128 \
+    data.context_length=${context_length} \
+    data.prediction_length=${pred_length} \
+    data.num_batches_per_epoch=100 \
+    model.type=exp_dynamight \
+    model.params.hidden_size=128 \
+    model.params.num_layers=4 \
+    model.params.dropout=0.1 \
+    model.params.use_features=true \
+    model.params.num_components=4 \
+    train.max_epochs=1000 \
+    pretrain.epochs=1000 \
+    train.learning_rate=1e-3 \
+    train.gradient_clip_val=0.5 \
+    train.inverse=false \
+    train.use_validation_set=true \
+    data.root_path=${root_path} \
+    data.data_path=${data_path} \
+    data.target=${target} \
+    data.features=${features}
+    #> "$OUTDIR/train_${pred_length}.log" 2>&1
 done
+
+# export CUDA_VISIBLE_DEVICES=2
+
+
+# pred_length=192
+# cont_length=96
+# # Autoformer‐style pipeline
+#     CUDA_VISIBLE_DEVICES=0 python run.py \
+#     --config-path configs/uncond \
+#     --config-name train_electricity.yaml \
+#     wandb.name="electricity_feat0_lags0_4_pred${pred_length}_context${cont_length}" \
+#     loader=auto_ts_lib \
+#     root_path=./temp/datasets/ETT-small \
+#     data_path=electricity.csv \
+#     pred_len=${pred_length}  \
+#     do_pretrain=true \
+#     pretrain_epochs=800 \
+#     max_epochs=200 \
+#     load_pretrain_epochs=800 \
+#     num_samples=100 \
+#     prediction_length=${pred_length} \
+#     diffusion_mode="traditional" \
+#     use_lags=False \
+#     use_features=False \
+#     context_length=${cont_length} \
+#     do_pretrain=True

@@ -21,7 +21,7 @@ from src.exp.exp_basic import Exp_Basic
 from src.arch.exp_dynamight import ExpDynamight
 from src.callback import EvaluateCallback, EvalDiffusionCallback, EvalAutoregressiveDiffusionCallback, EvalPretrainCallback, EvalExpPretrainCallback
 from src.utils.dtw_metric import accelerated_dtw
-from src.exp.diff_validation import no_latent_vali, traditional_vali
+from src.exp.diff_validation import no_latent_vali, traditional_vali, autoregressive_vali
 
 
 class Exp_Long_Term_Forecast(Exp_Basic):
@@ -134,14 +134,12 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     diffusion_mode = self.model.diffusion_mode
                     if diffusion_mode == "no_latent":
                         outputs =no_latent_vali(self.model, x, features) 
-                    elif self.diffusion_mode == "no_latent_auto":
+                    elif diffusion_mode == "no_latent_auto":
                         pass
-                    elif self.diffusion_mode == "traditional":
+                    elif diffusion_mode == "traditional":
                         outputs = traditional_vali(self.model, x, features)
-                    elif self.diffusion_mode == "autoregressive":
-                        t = torch.randint(0, self.timesteps, (x.size(0),), device=self.device)
-                        z_start, *_ = self.model.encoder(x, t=t, features=features)
-                        outputs = self.model.decoder(z_start,features)
+                    elif diffusion_mode == "autoregressive":
+                        outputs = autoregressive_vali(self.model, x, features)
                     
                     outputs = outputs[:, -self.args.data.prediction_length:, :]
                     batch_y = by[:, -self.args.data.prediction_length:, :]
@@ -198,9 +196,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             monitor, max_epochs = 'val_pretrain_loss', self.args.pretrain.get('epochs', 1000)
             print('epochs', max_epochs)
         elif mode == 'diffusion':
-            monitor, max_epochs = 'diffusion_loss', self.args.diffusion.get('epochs', 100)
+            monitor, max_epochs = 'diffusion_loss', self.args.diffusion.get('epochs', 1000)
         elif mode == 'finetune': 
-            monitor, max_epochs = 'val_finetune_loss', self.args.finetune.get('epochs', 100)
+            monitor, max_epochs = 'val_finetune_loss', self.args.finetune.get('epochs', 1000)
         else:
             raise ValueError(f"Unknown mode: {mode}")
         eval_cb = EvalExpPretrainCallback(
@@ -277,7 +275,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         elif mode == "diffusion" or mode == "finetune":
             # 2) DIFFUSION: first look for a diffusion checkpoint
             max_epochs = getattr(self.args.diffusion, f"epochs")
-            ckpt_name = f"diffusion-epoch={max_epochs-1:02d}.ckpt"
+            ckpt_name = f"diffusion_{self.args.diffusion.mode}-epoch={max_epochs-1:02d}.ckpt"
             ckpt_file = Path(self.save_dir) / ckpt_name
             if ckpt_file.exists():
                 print(f"Loading diffusion checkpoint: {ckpt_file}")
@@ -381,17 +379,15 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             preds, trues = [], []
             with torch.no_grad():
                 for i, batch in enumerate(test_loader):
-                    x, y, x_mark, y_mark = batch
-                    x = x.float().to(self.device)
-                    y = y.float().to(self.device)
-                    x_mark = x_mark.float().to(self.device)
-                    y_mark = y_mark.float().to(self.device)
+                    bx, by, x_mark, y_mark = [a.float().to(self.device) for a in batch]
+                    
                     dec_inp = torch.cat([
-                            y[:, : self.args.data.label_length, :],
-                            torch.zeros_like(y[:, -self.args.data.prediction_length :, :])
+                            by[:, : self.args.data.label_length, :],
+                            torch.zeros_like(by[:, -self.args.data.prediction_length :, :])
                         ], dim=1).to(self.device)
+                    x = torch.cat([bx, dec_inp], dim=1)
                     t = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
-                    full_x = torch.cat([x, dec_inp], dim=1)
+
                     if not self.args.model.params.use_features:
                         features = None
                     else:
@@ -399,31 +395,25 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
                     if mode == "pretrain":
                         t0 = torch.zeros(x.shape[0], dtype=torch.long, device=self.device)
-                        z_start, *_ = self.model.encoder(full_x, t=t0, features=features)
+                        z_start, *_ = self.model.encoder(x, t=t0, features=features)
                         outputs = self.model.decoder(z_start,features)
-                        outputs = outputs[:, -self.args.data.prediction_length:, :]
-                        batch_y = y[:, -self.args.data.prediction_length:, :]
+
                     elif mode == "diffusion" or mode == "finetune":
                         if self.model.diffusion_mode == "no_latent":
                             observation_mask = torch.zeros_like(x, device=self.device)
                             observation_mask[:, : -self.prediction_length,:] = 1.0
                             loss_mask = 1 - observation_mask
-                            for i in reversed(range(0, self.timesteps)):
+                            for i in reversed(range(0, self.model.timesteps)):
                                 if not self.noise_observed:
-                                    seq = observation_mask * full_x + seq * loss_mask
+                                    seq = observation_mask * x + seq * loss_mask
                                 seq = self.p_sample(seq, torch.full((observation_mask.shape[0],), i, device=self.device, dtype=torch.long),i,features,)
                             outputs = seq[:, -self.prediction_length :, :]
                         elif self.model.diffusion_mode == "no_latent_auto":
                             pass
                         elif self.model.diffusion_mode == "traditional":
-                            full_x = torch.cat([x, y], dim=1)
-                            x_mask = full_x.clone()
-                            x_mask[:, -self.args.data.prediction_length:, :] = 0.0
-                            t_rand = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
-                            z_start, *_ = self.model.encoder(x_mask, t=t_rand, features=None)
-                            outputs = self.model.decoder(z_start)
-                            outputs = outputs[:, -self.args.data.prediction_length:, :]
-                            batch_y = y[:, -self.args.data.prediction_length:, :]
+                            outputs = traditional_vali(self.model, x, features)
+                        elif self.model.diffusion_mode == "autoregressive":
+                            outputs = autoregressive_vali(self.model, x, features)
                     else:
                         raise ValueError(f"Unknown mode: {mode}")
 
@@ -433,13 +423,14 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
 
                     fdim = -1 if self.args.data.features == 'MS' else 0
-
+                    outputs = outputs[:, -self.args.data.prediction_length:, :]
+                    batch_y = by[:, -self.args.data.prediction_length:, :]
                     pred = outputs[:, :, fdim:].detach().cpu().numpy()  # [B, S, C]
                     true = batch_y[:, :, fdim:].detach().cpu().numpy()   # [B, S, C]
                     preds.append(pred)
                     trues.append(true)
-                    if i % 20 == 0:
-                        input = x.detach().cpu().numpy()
+                    if i % 10 == 0:
+                        input = bx.detach().cpu().numpy()
                         # move everything to numpy
                         tru  = true   # [B, S, C]
                         prd  = pred   # [B, S, C]

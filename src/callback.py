@@ -534,7 +534,10 @@ class EvalExpPretrainCallback(Callback):
         # 保存模型
         save_dir = self.save_dir / self.mode
         save_dir.mkdir(exist_ok=True)
-        ckpt_path = save_dir / f"{self.mode}-epoch={epoch:02d}.ckpt"
+        if self.mode == "diffusion":
+            ckpt_path = save_dir / f"{self.mode}_{pl_module.diffusion.mode}-epoch={epoch:02d}.ckpt"
+        else:
+            ckpt_path = save_dir / f"{self.mode}-epoch={epoch:02d}.ckpt"
         trainer.save_checkpoint(str(ckpt_path))
 
         # log to WandB if available
