@@ -713,7 +713,7 @@ class DPVAEEncoder(nn.Module):
                  num_residual_blocks, num_features,  residual_block="s4",        dropout=0.0,  init_skip=False, num_components=5,
                  stick_alpha=1.0):
         super().__init__()
-        self.K = num_components+5 #truncation_K
+        self.K = num_components #truncation_K
         self.alpha = stick_alpha
 
         # 1) SSM backbone as before
