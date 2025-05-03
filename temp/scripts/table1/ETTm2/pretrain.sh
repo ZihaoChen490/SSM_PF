@@ -1,6 +1,6 @@
 # 设置基础参数
 context_length=96
-device_id=2 # 使用GPU 5
+device_id=6 # 使用GPU 5
 seed=1     # 设置随机种子
 
 # 设置数据集参数

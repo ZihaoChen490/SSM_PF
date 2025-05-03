@@ -18,7 +18,7 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/ablation/ \
     --config-name train_ETTh1_diff \
-    run_mode=diffusion \
+    run_mode=test_diffusion \
     model.encoder_type=mixture \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \
@@ -32,12 +32,12 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.hidden_size=128 \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
-    train.max_epochs=1000 \
+    train.max_epochs=2000 \
     data.num_batches_per_epoch=100 \
     data.num_workers=16 \
     pretrain.epochs=700 \
     train.learning_rate=1e-3 \
-    diffusion.epochs=1000 \
+    diffusion.epochs=2000 \
     train.gradient_clip_val=1.0 \
     train.use_validation_set=true \
     model.params.use_features=true \

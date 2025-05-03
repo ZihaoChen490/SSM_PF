@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
 device_id=5 # 使用GPU 5
-seed=10     # 设置随机种子
+seed=32     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/exchange_rate"
@@ -35,7 +35,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
     model.params.use_features=true \
-    model.params.num_components=5 \
+    model.params.num_components=3 \
     train.max_epochs=1000 \
     pretrain.epochs=1000 \
     diffusion.epochs=1000 \
