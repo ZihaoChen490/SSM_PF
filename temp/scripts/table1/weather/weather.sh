@@ -1,18 +1,18 @@
 # 设置基础参数
 context_length=96
-pred_length=96
-device_id=0 # 使用GPU 5
+pred_length=192
+device_id=2 # 使用GPU 5
 seed=123     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/weather"
 data_path="weather.csv"
 target="OT"  # 目标变量
-features="M"  # 多变量模式
+features="S"  # 多变量模式
 dataset="weather"  # 数据集名称
 
 
-for pred_length in 96; do
+for pred_length in 192 336 720; do
 # 运行预训练
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/weather_pred${pred_length}_cont${context_length}_pretrain_s${seed}
