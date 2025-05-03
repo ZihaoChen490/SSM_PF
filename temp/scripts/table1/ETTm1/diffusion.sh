@@ -7,11 +7,11 @@ seed=1     # 设置随机种子
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm1.csv"
 target="OT"  # 目标变量
-features="S"  # 多变量模式
+features="M"  # 多变量模式
 dataset="ETTm1"  # 数据集名称
 
 
-for pred_length in 96 192; do
+for pred_length in 96; do
 # 运行预训练d
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/ETTm1_pred${pred_length}_cont${context_length}_s${seed}
@@ -19,7 +19,7 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTm1 \
-    run_mode=pretrain \
+    run_mode=test_pretrain \
     model.encoder_type=dpvae \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \
@@ -35,9 +35,9 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
     model.params.use_features=true \
-    model.params.num_components=5 \
-    train.max_epochs=1000 \
-    pretrain.epochs=1000 \
+    model.params.num_components=10 \
+    train.max_epochs=1200 \
+    pretrain.epochs=1200 \
     diffusion.epochs=1000 \
     finetune.epochs=1000 \
     train.learning_rate=1e-3 \
@@ -47,6 +47,6 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     data.root_path=${root_path} \
     data.data_path=${data_path} \
     data.target=${target} \
-    data.features=${features}
-    # > "$OUTDIR/train_${pred_length}.log" 2>&1
+    data.features=${features} \
+    > "$OUTDIR/pretrain_${pred_length}.log" 2>&1
 done

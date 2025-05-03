@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
 pred_length=96
-device_id=0 # 使用GPU 5
+device_id=6 # 使用GPU 5
 seed=123     # 设置随机种子
 
 # 设置数据集参数
@@ -15,7 +15,7 @@ dataset="weather"  # 数据集名称
 for pred_length in 96; do
 # 运行预训练
 echo "Running pretraining with prediction_length=${pred_length}"
-OUTDIR=./temp/logs/exp_dynamight/weather_pred${pred_length}_cont${context_length}_pretrain_s${seed}
+OUTDIR=./temp/logs/exp_dynamight/weather_pred${pred_length}_cont${context_length}_pretrain_s${seed}_M
 mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
@@ -26,7 +26,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
-    wandb.name=weather_pred${pred_length}_cont${context_length}_pretrain_s${seed} \
+    wandb.name=weather_pred${pred_length}_cont${context_length}_pretrain_s${seed}_M \
     data.batch_size=128 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
