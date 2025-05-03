@@ -2,7 +2,7 @@
 context_length=96
 pred_length=720
 device_id=2 # 使用GPU 5
-seed=42     # 设置随机种子
+seed=123     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/electricity"
@@ -19,7 +19,7 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_electricity \
-    run_mode=pretrain \
+    run_mode=test_pretrain \
     model.encoder_type=mixture \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \
@@ -34,8 +34,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.hidden_size=128 \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
-    train.max_epochs=1000 \
-    pretrain.epochs=1000 \
+    train.max_epochs=2100 \
+    pretrain.epochs=2100 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=1.0 \
     train.use_validation_set=true \

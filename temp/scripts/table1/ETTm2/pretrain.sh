@@ -7,9 +7,9 @@ seed=123     # 设置随机种子
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm2.csv"
 target="OT"  # 目标变量
-features="S"  # 多变量模式
+features="M"  # 多变量模式
 dataset="ETTm2"  # 数据集名称
-
+diffusion_mode="traditional" # 传统扩散模式
 
 for pred_length in 336; do
 # 运行预训练d
@@ -20,8 +20,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTm2 \
     run_mode=pretrain \
-    model.encoder_type=transformer \
-    model.params.diffusion_mode=traditional \
+    model.encoder_type=dpvae \
+    model.params.diffusion_mode=${diffusion_mode} \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
@@ -35,9 +35,15 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
     model.params.use_features=true \
+<<<<<<< HEAD
     model.params.num_components=5 \
     train.max_epochs=2000 \
     pretrain.epochs=2000 \
+=======
+    model.params.num_components=7 \
+    train.max_epochs=1000 \
+    pretrain.epochs=1000 \
+>>>>>>> 60ff144f419f7b9e124d3a14e23f033eab55b8ac
     diffusion.epochs=1000 \
     finetune.epochs=1000 \
     train.learning_rate=1e-3 \
