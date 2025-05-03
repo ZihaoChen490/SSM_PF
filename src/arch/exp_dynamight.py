@@ -112,10 +112,10 @@ class ExpDynamight(god_dynamight):
     def _pretrain_step(self, x, feats, batch_idx):
         B = x.size(0)        
         t = torch.randint(0, self.timesteps, (B,), device=self.device)
+        x_masked = x.clone()
         if torch.rand(1).item() < self.mask_prob():
             x_masked[:, -self.prediction_length:, :] = 0
             t = torch.zeros(B, dtype=torch.long, device=self.device)
-        x_masked = x.clone()
         # encode & reconstruct
         outputs = self.encoder(x_masked, t=t, features=feats)
         z, *enc = outputs
@@ -168,11 +168,13 @@ class ExpDynamight(god_dynamight):
             # partial encode context only
             #print('we are in traditional mode')
             x_ctx = x * mask
+            t0 = torch.zeros(B, dtype=torch.long, device=self.device)
+            t= torch.randint(0, self.timesteps, (B,), device=self.device)
             z_start, *_ = self.encoder(x_ctx, t0, features=feats)
-            z_true, *_  = self.encoder(x,    t0, features=feats)
+            z_true, *_  = self.encoder(x,    t, features=feats)
             loss, _, _, stats = self.p_losses_traditional_v2(
                 z_start,
-                torch.randint(0, self.timesteps, (B,), device=self.device),
+                t,
                 z_true,
                 feats,
                 x,
@@ -322,13 +324,10 @@ class ExpDynamight(god_dynamight):
         (2) an optional reconstruction loss in data space via x_true.
         """
 
-        L = self.context_length
         mask= self._mask(z_start)
-
         noise = torch.randn_like(z_start)
         z_noisy = self.q_sample(z_start=z_start, t=t, noise=noise)
         pred = self.denoiser(z_noisy, t, features)
-
         # print('pred',pred.shape)
         # print('z_noisy',z_noisy.shape)
         # print('noise',noise.shape)
@@ -342,6 +341,7 @@ class ExpDynamight(god_dynamight):
         # 5) DSM (denoising score matching) loss on noise (future only)
         # 6) latent‐space reconstruction: force z_denoised→z_true on future only
         rec_latent = F.mse_loss((z_denoised - z_true)*mask, torch.zeros_like(z_start), reduction='mean')
+        
         mu_f = z_true.mean(dim=1, keepdim=True)  # or pass mu/log_var in as args
         logv = ( (z_true - mu_f)**2 ).mean(dim=1).log()  # crude estimate
         # standard formula D_KL(N(mu,σ²)‖N(0,1))
