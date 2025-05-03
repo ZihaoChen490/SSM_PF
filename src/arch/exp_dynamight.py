@@ -21,7 +21,8 @@ def kl_divergence_mixture(chosen_mu, chosen_log_var, pi, eps=1e-32):
     对于每个时间步，分别计算 KL，然后对 batch 和时间平均
     """
     # 对于每个时间步，计算高斯 KL：对隐变量维度求和
-    kl_gaussian = -0.5 * torch.sum( 1 + chosen_log_var - chosen_mu.pow(2) - torch.exp(chosen_log_var), dim=-1).squeeze(-1)  # 形状 [B, T, 1]
+    log_var = torch.clamp(chosen_log_var, min=-10.0, max=10.0)
+    kl_gaussian = -0.5 * torch.sum( 1 + log_var - chosen_mu.pow(2) - torch.exp(log_var), dim=-1).squeeze(-1)  # 形状 [B, T, 1]
     # 混合权重与均匀分布的 KL：对最后一个维度（组件维度）求和
     K = pi.shape[-1]
     kl_pi = torch.sum(pi * torch.log(pi * K + eps), dim=-1)  # 形状 [B, T]
