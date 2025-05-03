@@ -96,7 +96,7 @@ class god_dynamight(pl.LightningModule):
         self.noise_observed = noise_observed
         self.regularization = 'kl'
         self.kl_weight = 0.8
-        self.adv_weight =0.4
+        self.adv_weight =0.2
         self.diff_weight = 0.2
         self.regularization_weight = 1.0
         self.save_hyperparameters()

@@ -110,11 +110,12 @@ class ExpDynamight(god_dynamight):
         return self._diffusion_step(x, feats, batch_idx)
 
     def _pretrain_step(self, x, feats, batch_idx):
-        B = x.size(0)
-        t = torch.zeros(B, dtype=torch.long, device=self.device)
-        x_masked = x.clone()
+        B = x.size(0)        
+        t = torch.randint(0, self.timesteps, (B,), device=self.device)
         if torch.rand(1).item() < self.mask_prob():
             x_masked[:, -self.prediction_length:, :] = 0
+            t = torch.zeros(B, dtype=torch.long, device=self.device)
+        x_masked = x.clone()
         # encode & reconstruct
         outputs = self.encoder(x_masked, t=t, features=feats)
         z, *enc = outputs
@@ -127,7 +128,6 @@ class ExpDynamight(god_dynamight):
         self._log_pretrain(recon, adv, kl)
         if self.current_epoch % 20  == 1 and batch_idx==0:
             #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
-            t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long)
             #meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
             Figure_2_plot_pretrain(self, x, x_recon, features=feats)
         return loss
@@ -138,7 +138,7 @@ class ExpDynamight(god_dynamight):
         self.log("ae_kl_loss", kl)
 
     def _adv_loss(self, real, fake, t):
-        eps = 1e-10
+        eps = 1e-15
         real_logits, D_real = self.discriminator(real, t)
         fake_logits, D_fake = self.discriminator(fake.detach(), t)
         return -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
@@ -263,9 +263,7 @@ class ExpDynamight(god_dynamight):
         t = torch.randint(0, self.timesteps, (B,), device=device)
         z_masked = z0.clone()
         # fill masked region with last context step
-        last_ctx = z_masked[:, self.context_length-1:self.context_length, :]
-        z_masked[:, -self.prediction_length:, :] = last_ctx
-
+        z_masked[:, -self.prediction_length:, :] = 0
         # predict noise & denoise
         noise_pred = self.denoiser(z_masked, t, feats)
         α  = extract(self.sqrt_recip_alphas,        t, z0.shape)
