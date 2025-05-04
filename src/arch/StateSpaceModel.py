@@ -705,6 +705,84 @@ def safe(t: torch.Tensor, name: str) -> torch.Tensor:
         t = torch.nan_to_num(t, nan=0.0, posinf=1e6, neginf=-1e-6)
     return t
 
+# class DPVAEEncoder(nn.Module):
+#     def __init__(self,
+#                  input_dim, hidden_dim, output_dim, step_emb,
+#                  num_residual_blocks, num_features,  residual_block="s4",        dropout=0.0,  init_skip=False, num_components=5,
+#                  stick_alpha=1.0):
+#         super().__init__()
+#         self.K = num_components #truncation_K
+#         self.alpha = stick_alpha
+#         self.to_latent = nn.Linear(input_dim, output_dim)
+    
+#         # 1) SSM backbone as before
+#         self.main_backbone = BackboneModel(
+#             input_dim, hidden_dim, input_dim,
+#             step_emb, num_residual_blocks, num_features,
+#             residual_block, dropout, init_skip=init_skip)
+
+#         # 2) Instead of pi_linear, we predict Kumaraswamy parameters (a,b) for each stick:
+#         #    shape: [B,T,K]
+#         self.v_a = nn.Linear(output_dim, self.K)
+#         self.v_b = nn.Linear(output_dim, self.K)
+#         self.output_dim = output_dim
+#         self.input_dim = input_dim
+#         # 3) The Gaussian heads remain as before:
+#         self.mu_linear     = nn.Linear(output_dim, self.K * output_dim)
+#         self.logvar_linear = nn.Linear(output_dim, self.K * output_dim)
+
+#     def forward(self, x, t, features=None):
+#         B, T, _ = x.shape
+#         ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
+#         z0 = self.to_latent(ssm)  # [B,T,latent_dim]
+#         # --- 1) sample stick-breaking weights via Kumaraswamy ---
+#         a = F.softplus(self.v_a(z0)) + EPS      # ensure > 0
+#         b = F.softplus(self.v_b(z0)) + EPS
+#         a = a.clamp(min=EPS, max=MAX_AB)
+#         b = b.clamp(min=EPS, max=MAX_AB)
+#         # reparam sampling: u ~ Uniform(0,1)
+#         u = torch.rand_like(a).clamp(EPS, 1 - EPS)
+#         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
+
+#         v = v.clamp(min=EPS, max=MAX_V)
+#         v = torch.nan_to_num(v, nan=0.0, posinf=1.0, neginf=0.0)
+#         v = safe(v, "v")
+#         # compute pi via stick-breaking:
+#         # π₁ = v₁
+#         # π₂ = v₂ (1−v₁)
+#         # π₃ = v₃ (1−v₁)(1−v₂)
+#         # …
+#         # π_K = ∏_{k=1}^{K−1} (1−v_k)
+#         one_minus_v = 1 - v
+#         # cumulative product of (1−v) along K axis:
+#         cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)  # [B,T,K]
+#         # shift cumprod to right and insert ones for π₁ denominator:
+#         pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
+#         denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
+#         pi = (v * denom).clamp(min=0.0, max=1.0)  # [B,T,K], sums approximately to 1
+#         pi = safe(pi, "pi")
+
+#         # --- 2) the Gaussian parameters as before ---
+#         latent_dim = z0.size(-1)
+#         mu_flat    = self.mu_linear(z0).view(B, T, self.K, latent_dim)
+#         logvar_flat= self.logvar_linear(z0).view(B, T, self.K, latent_dim)
+#         logvar     = torch.clamp(logvar_flat, -12, 8)
+#         std        = (0.5 * logvar).exp()
+
+#         # 3) draw a component index per time step
+#         comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
+#         idx = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
+        
+#         # 4) gather and reparameterize
+#         chosen_mu  = torch.gather(mu_flat, 2, idx).squeeze(2)    # [B,T,latent_dim]
+#         chosen_std = torch.gather(std,   2, idx).squeeze(2)     # [B,T,latent_dim]
+#         eps        = torch.randn_like(chosen_std)
+#         z          = chosen_mu + chosen_std * eps
+#         z   = safe(z, "z")
+
+#         return z, pi, mu_flat, logvar, idx
+
+
 class DPVAEEncoder(nn.Module):
     def __init__(self,
                  input_dim, hidden_dim, output_dim, step_emb,
@@ -713,11 +791,10 @@ class DPVAEEncoder(nn.Module):
         super().__init__()
         self.K = num_components #truncation_K
         self.alpha = stick_alpha
-        self.to_latent = nn.Linear(input_dim, output_dim)
-    
+
         # 1) SSM backbone as before
         self.main_backbone = BackboneModel(
-            input_dim, hidden_dim, input_dim,
+            input_dim, hidden_dim, output_dim,
             step_emb, num_residual_blocks, num_features,
             residual_block, dropout, init_skip=init_skip)
 
@@ -725,8 +802,7 @@ class DPVAEEncoder(nn.Module):
         #    shape: [B,T,K]
         self.v_a = nn.Linear(output_dim, self.K)
         self.v_b = nn.Linear(output_dim, self.K)
-        self.output_dim = output_dim
-        self.input_dim = input_dim
+
         # 3) The Gaussian heads remain as before:
         self.mu_linear     = nn.Linear(output_dim, self.K * output_dim)
         self.logvar_linear = nn.Linear(output_dim, self.K * output_dim)
@@ -734,10 +810,10 @@ class DPVAEEncoder(nn.Module):
     def forward(self, x, t, features=None):
         B, T, _ = x.shape
         ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
-        z0 = self.to_latent(ssm)  # [B,T,latent_dim]
+
         # --- 1) sample stick-breaking weights via Kumaraswamy ---
-        a = F.softplus(self.v_a(z0)) + EPS      # ensure > 0
-        b = F.softplus(self.v_b(z0)) + EPS
+        a = F.softplus(self.v_a(ssm)) + EPS      # ensure > 0
+        b = F.softplus(self.v_b(ssm)) + EPS
         a = a.clamp(min=EPS, max=MAX_AB)
         b = b.clamp(min=EPS, max=MAX_AB)
         # reparam sampling: u ~ Uniform(0,1)
@@ -763,9 +839,9 @@ class DPVAEEncoder(nn.Module):
         pi = safe(pi, "pi")
 
         # --- 2) the Gaussian parameters as before ---
-        latent_dim = z0.size(-1)
-        mu_flat    = self.mu_linear(z0).view(B, T, self.K, latent_dim)
-        logvar_flat= self.logvar_linear(z0).view(B, T, self.K, latent_dim)
+        latent_dim = ssm.size(-1)
+        mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)
+        logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
         logvar     = torch.clamp(logvar_flat, -12, 8)
         std        = (0.5 * logvar).exp()
 
@@ -781,31 +857,4 @@ class DPVAEEncoder(nn.Module):
         z   = safe(z, "z")
 
         return z, pi, mu_flat, logvar, idx
-
-
-# class FourierBranch(nn.Module):
-#     def __init__(self, input_dim, fourier_hidden_dim, output_dim):
-#         """
-#         A simple branch that computes the FFT along the time dimension,
-#         extracts the amplitude, and processes it with some layers.
-#         """
-#         super().__init__()
-#         # For example, a linear layer to reduce the FFT amplitude features:
-#         self.fc1 = nn.Linear(input_dim, fourier_hidden_dim)
-#         self.relu = nn.ReLU()
-#         self.fc2 = nn.Linear(fourier_hidden_dim, output_dim)
-    
-#     def forward(self, x):
-#         # x: [B, T, C_in]
-#         fft_x = torch.fft.fft(x, dim=1)         # [B, T, C_in]
-#         amplitude = torch.abs(fft_x)              # [B, T, C_in]
-#         #T = amplitude.size(1)
-#         # Mask out lower frequencies: set the first half to zero
-#         #masked_amplitude = amplitude.clone()
-#         #masked_amplitude[:, :T//2, :] = 0.0       # Zero out lower frequencies
-#         # Optionally, you can choose to use the masked amplitude directly:
-#         out = self.fc1(amplitude)          # [B, T, fourier_hidden_dim]
-#         out = self.relu(out)
-#         out = self.fc2(out)                       # [B, T, output_dim]
-#         return out
 

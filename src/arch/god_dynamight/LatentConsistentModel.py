@@ -208,14 +208,14 @@ class god_dynamight(pl.LightningModule):
             Enc = TransformerEncoder
             self.encoder = Enc(**enc_kwargs)
         self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=init_skip,    )
-        data_input_dim = self.encoder.input_dim
-        backbone_parameters["input_dim"] = self.encoder.output_dim
+        # data_input_dim = self.encoder.input_dim
+        # backbone_parameters["input_dim"] = self.encoder.output_dim
 
         print('self.encoder is',encoder_type)
 
         self.decoder = TimeSeriesTransformer(
-            input_size=backbone_parameters["input_dim"],                   # Dimension of the input
-            output_size=data_input_dim,                 # Dimension of the output
+            input_size=1,                   # Dimension of the input
+            output_size=backbone_parameters["input_dim"],                 # Dimension of the output
             context_length=self.context_length,    # Length of the past context
             prediction_length=self.prediction_length,  # Length of the prediction horizon
             latent_dim=32,                   # Embedding dimension

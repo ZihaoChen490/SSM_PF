@@ -405,8 +405,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     B, T, C = x_in.shape
                     t = torch.randint(0, self.model.timesteps, (x_in.size(0),), device=self.device)
                     x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
-
-                    if not self.args.model.params.use_features:
+                    features = torch.cat([x_mark, y_mark], dim=1)
+                    if not self.args.model.params.use_features: 
                         features = None
                     else:
                         features  = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])  

@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
 device_id=5 # 使用GPU 5
-seed=123     # 设置随机种子
+seed=100     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/exchange_rate"
@@ -19,7 +19,7 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_exchange \
-    run_mode=test_pretrain \
+    run_mode=pretrain \
     model.encoder_type=dpvae \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \

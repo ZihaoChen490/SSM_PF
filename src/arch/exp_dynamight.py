@@ -369,7 +369,7 @@ class ExpDynamight(god_dynamight):
         x_in = torch.concat([bx,torch.zeros_like(by)],dim=1)
         B, T, C = x_in.shape
         x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
-        if self.args.model.params.use_features:
+        if self.use_features:
             feats = torch.cat([x_marks, y_marks], dim=1)
             feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
         else:
@@ -566,7 +566,7 @@ class ExpDynamight(god_dynamight):
         x_in = torch.cat([bx, torch.zeros_like(by)], dim=1)
         B, T, C = x_in.shape
         x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
-        if self.args.model.params.use_features:
+        if self.use_features:
             feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
         else:
             feats = None
