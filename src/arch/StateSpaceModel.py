@@ -31,7 +31,12 @@ class SinusoidalPositionEmbeddings(nn.Module):
         return embeddings
 
 
-
+MAX_V = 1.0 - 1e-3
+MAX_AB = 1e2  # or some reasonable upper‐bound for a,b
+EPS = 1e-6
+LOGIT_CLAMP = 20.0     # avoid extreme logits
+MU_CLAMP = 1e2         # reasonable bound on means
+LOGVAR_CLAMP = 8.0     # keep log-variance in [–16, +8
 class S6Layer(nn.Module):
     def __init__(self, d_model, kernel_size=3, dropout=0.0):
         """
@@ -653,12 +658,12 @@ class DynamightEncoder(nn.Module):
         """
         # 1. Get SSM features, shape: [B, T, latent_dim]
         ssm_features = self.main_backbone(x, t, features)
-
+        ssm_features = torch.nan_to_num(ssm_features, nan=0.0, posinf=1e3, neginf=-1e3)
         # 2. Predict mixture parameters
         pi_logits = self.pi_linear(ssm_features)  # [B, T, num_components]
+        pi_logits = pi_logits.clamp(-LOGIT_CLAMP, +LOGIT_CLAMP)
         # print("pi_logits shape:", pi_logits.shape)
-        pi = torch.softmax(pi_logits, dim=-1)      # [B, T, num_components]
-        pi = pi.clamp(min=1e-6, max=1.0)
+        pi = torch.softmax(pi_logits, dim=-1).clamp(EPS, 1.0 - EPS)      # [B, T, num_components]
         #print("pi shape:", pi.shape)
         # 3. Predict mu and log_var in flattened form then reshape
         B, T, _ = ssm_features.shape
@@ -692,9 +697,6 @@ class DynamightEncoder(nn.Module):
         return z, pi, mu, log_var, comp_idx_expanded
 
 
-EPS = 1e-3
-MAX_V = 1.0 - 1e-3
-MAX_AB = 1e2  # or some reasonable upper‐bound for a,b
 
 def safe(t: torch.Tensor, name: str) -> torch.Tensor:
     if torch.isnan(t).any() or torch.isinf(t).any():
@@ -822,7 +824,7 @@ class DPVAEEncoder(nn.Module):
 
         v = v.clamp(min=EPS, max=MAX_V)
         v = torch.nan_to_num(v, nan=0.0, posinf=1.0, neginf=0.0)
-        v = safe(v, "v")
+        #v = safe(v, "v")
         # compute pi via stick-breaking:
         # π₁ = v₁
         # π₂ = v₂ (1−v₁)
@@ -836,7 +838,7 @@ class DPVAEEncoder(nn.Module):
         pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
         denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
         pi = (v * denom).clamp(min=0.0, max=1.0)  # [B,T,K], sums approximately to 1
-        pi = safe(pi, "pi")
+        #pi = safe(pi, "pi")
 
         # --- 2) the Gaussian parameters as before ---
         latent_dim = ssm.size(-1)
@@ -854,7 +856,7 @@ class DPVAEEncoder(nn.Module):
         chosen_std = torch.gather(std,   2, idx).squeeze(2)     # [B,T,latent_dim]
         eps        = torch.randn_like(chosen_std)
         z          = chosen_mu + chosen_std * eps
-        z   = safe(z, "z")
+        #z   = safe(z, "z")
 
         return z, pi, mu_flat, logvar, idx
 
