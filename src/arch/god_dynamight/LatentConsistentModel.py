@@ -215,7 +215,7 @@ class god_dynamight(pl.LightningModule):
 
         self.decoder = TimeSeriesTransformer(
             input_size=1,                   # Dimension of the input
-            output_size=backbone_parameters["input_dim"],                 # Dimension of the output
+            output_size=1,                 # Dimension of the output
             context_length=self.context_length,    # Length of the past context
             prediction_length=self.prediction_length,  # Length of the prediction horizon
             latent_dim=32,                   # Embedding dimension
