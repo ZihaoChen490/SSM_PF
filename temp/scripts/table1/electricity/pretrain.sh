@@ -12,7 +12,7 @@ features="M"  # 多变量模式
 dataset="electricity"  # 数据集名称
 
 # 运行预训练
-for pred_length in 720; do
+for pred_length in 192; do
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/electricity_pred${pred_length}_cont${context_length}_s${seed}_M
 mkdir -p "$OUTDIR"

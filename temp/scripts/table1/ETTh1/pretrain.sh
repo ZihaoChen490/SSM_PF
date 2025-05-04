@@ -2,16 +2,16 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=1  # 对应 CUDA 设备编号
+device_id=4  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
 target="OT"
 features="M"
-encoder_type="dpvae"
+encoder_type="mixture"
 
 # 超参数
-batch_size=128
+batch_size=32
 num_batches_per_epoch=100
 hidden_size=64
 num_layers=3
