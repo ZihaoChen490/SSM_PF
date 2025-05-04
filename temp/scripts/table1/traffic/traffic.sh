@@ -2,7 +2,7 @@
 context_length=96
 pred_length=96
 device_id=7 # 使用GPU 5
-seed=24     # 设置随机种子
+seed=42     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/traffic"
@@ -21,7 +21,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_traffic \
     run_mode=pretrain \
-    model.encoder_type=dpvae \
+    model.encoder_type=mixture \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \
     seed=${seed} \
@@ -32,12 +32,12 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     data.prediction_length=${pred_length} \
     data.num_batches_per_epoch=100 \
     model.type=exp_dynamight \
-    model.params.hidden_size=64 \
-    model.params.num_layers=3 \
+    model.params.hidden_size=128 \
+    model.params.num_layers=4 \
     model.params.dropout=0.1 \
     model.params.use_features=true \
-    train.max_epochs=2000 \
-    pretrain.epochs=2000 \
+    train.max_epochs=200 \
+    pretrain.epochs=200 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=1.0 \
     train.inverse=false \

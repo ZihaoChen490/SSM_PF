@@ -478,6 +478,7 @@ class EvalExpPretrainCallback(Callback):
         test_data = getattr(self, "test_data", None)
 
         preds, trues = [], []
+        chunk_size = 64
         with torch.no_grad():
             for batch in test_loader:
                 bx, by, x_mark, y_mark = [a.float().to(device) for a in batch]
@@ -491,39 +492,99 @@ class EvalExpPretrainCallback(Callback):
                     features = None
                 else:
                     features = torch.cat([x_mark, y_mark], dim=1)
-                    features = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])
-                if self.mode == "pretrain":
-                    z_start, *_ = pl_module.encoder(x, t=t, features=features)
-                    outputs = pl_module.decoder(z_start, features)
-                    outputs = outputs[:, -self.prediction_length:, :]
-                    batch_y = by[:, -self.prediction_length:, :]
-                    outputs = outputs.detach().cpu().numpy()
-                    batch_y = batch_y.detach().cpu().numpy()
-                elif self.mode == "diffusion" or self.mode == "finetune":
-                    diffusion_mode = pl_module.diffusion_mode
-                    if diffusion_mode == "no_latent":
-                        outputs = no_latent_vali(pl_module, x, features)
-                    elif diffusion_mode == "traditional":
-                        outputs =traditional_vali(pl_module, x, features)
-                    elif pl_module.diffusion_mode == "autoregressive":
-                        outputs = autoregressive_vali(pl_module, x, features)
+                    #features = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])
+                
+                # container for this batch
+                batch_preds = []
+                batch_trues = []
+
+                # run in channel‐chunks
+                for start in range(0, C, chunk_size):
+                    end     = min(C, start + chunk_size)
+                    B_chunk = (end - start)
+
+                    # slice out chunk and reshape to [B*B_chunk, seq, 1]
+                    x_chunk = x_in[..., start:end]                           # [B, seq, B_chunk]
+                    x_chunk = x_chunk.permute(0, 2, 1).reshape(-1, T+0, 1)    # [B*B_chunk, seq, 1]
+
+                    # slice true y for this chunk
+                    y_chunk = by[:, -self.prediction_length:, start:end]     # [B, pred_len, B_chunk]
+
+                    # prepare features if needed
+                    if features is not None:
+                        f = features.unsqueeze(1).expand(-1, B_chunk, -1, -1)
+                        f = f.reshape(-1, f.shape[2], f.shape[3])           # [B*B_chunk, feat_seq, feat_dim]
                     else:
-                        raise ValueError(f"Unknown diffusion mode: {diffusion_mode}")
-                    outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
-                    batch_y = by[:, -self.prediction_length:, :].cpu().numpy()
-                else:
-                    raise ValueError(f"Unknown mode: {self.mode}")
+                        f = None
 
-                if test_data is not None and test_data.scale and pl_module.inverse:
-                    shape = batch_y.shape
-                    outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
-                    batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
+                    # time tokens
+                    t0 = torch.zeros(x_chunk.size(0), dtype=torch.long, device=device)
 
-                fdim = -1 if pl_module.task_feat == 'MS' else 0
-                pred = outputs[:, :, fdim:]
-                true = batch_y[:, :, fdim:]
-                preds.append(pred)
-                trues.append(true)
+                    # forward pass (switch on your mode)
+                    if self.mode == "pretrain":
+                        z, *_ = pl_module.encoder(x_chunk, t=t0, features=f)
+                        out   = pl_module.decoder(z, f)
+                        out   = out[:, -self.prediction_length:, :]           # [B*B_chunk, pred_len, 1]
+                    else:
+                        # your diffusion or finetune logic...
+                        out = traditional_vali(pl_module, x_chunk, f)
+                        out = out[:, -self.prediction_length:, :]
+
+                    # reshape back to [B, pred_len, B_chunk]
+                    out = out.cpu().numpy().reshape(-1, B_chunk, self.prediction_length, 1)
+                    out = out.transpose(0,2,1,3).reshape(-1, self.prediction_length, B_chunk)
+
+                    y_chunk = y_chunk.cpu().numpy()                         # [B, pred_len, B_chunk]
+
+                    batch_preds.append(out)
+                    batch_trues.append(y_chunk)
+
+                # concatenate all channel‐chunks back to [B, pred_len, C]
+                batch_preds = np.concatenate(batch_preds, axis=-1)
+                batch_trues = np.concatenate(batch_trues, axis=-1)
+
+                # inverse‐scale if needed
+                if test_data and test_data.scale and pl_module.inverse:
+                    shp = batch_trues.shape
+                    batch_preds = test_data.inverse_transform(batch_preds.reshape(-1, shp[-1])).reshape(shp)
+                    batch_trues = test_data.inverse_transform(batch_trues.reshape(-1, shp[-1])).reshape(shp)
+
+                preds.append(batch_preds)
+                trues.append(batch_trues)                
+
+                
+                # if self.mode == "pretrain":
+                #     z_start, *_ = pl_module.encoder(x, t=t, features=features)
+                #     outputs = pl_module.decoder(z_start, features)
+                #     outputs = outputs[:, -self.prediction_length:, :]
+                #     batch_y = by[:, -self.prediction_length:, :]
+                #     outputs = outputs.detach().cpu().numpy()
+                #     batch_y = batch_y.detach().cpu().numpy()
+                # elif self.mode == "diffusion" or self.mode == "finetune":
+                #     diffusion_mode = pl_module.diffusion_mode
+                #     if diffusion_mode == "no_latent":
+                #         outputs = no_latent_vali(pl_module, x, features)
+                #     elif diffusion_mode == "traditional":
+                #         outputs =traditional_vali(pl_module, x, features)
+                #     elif pl_module.diffusion_mode == "autoregressive":
+                #         outputs = autoregressive_vali(pl_module, x, features)
+                #     else:
+                #         raise ValueError(f"Unknown diffusion mode: {diffusion_mode}")
+                #     outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
+                #     batch_y = by[:, -self.prediction_length:, :].cpu().numpy()
+                # else:
+                #     raise ValueError(f"Unknown mode: {self.mode}")
+
+                # if test_data is not None and test_data.scale and pl_module.inverse:
+                #     shape = batch_y.shape
+                #     outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
+                #     batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
+
+                # fdim = -1 if pl_module.task_feat == 'MS' else 0
+                # pred = outputs[:, :, fdim:]
+                # true = batch_y[:, :, fdim:]
+                # preds.append(pred)
+                # trues.append(true)
 
         preds = np.concatenate(preds, axis=0)   # (N_total, seq_len, 1)
         trues = np.concatenate(trues, axis=0)   # (M_total, seq_len, C)
