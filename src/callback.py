@@ -444,7 +444,7 @@ class EvalExpPretrainCallback(Callback):
         val_dataset,
         context_length: int,
         prediction_length: int,
-        eval_every: int = 100,
+        eval_every: int = 10,
         save_dir: str = "eval",
         mode: str = "pretrain",
         test_data=None,
@@ -482,8 +482,16 @@ class EvalExpPretrainCallback(Callback):
             for batch in test_loader:
                 bx, by, x_mark, y_mark = [a.float().to(device) for a in batch]
                 dec_inp = torch.cat([by[:, : self.label_len, :], torch.zeros_like(by[:, -self.prediction_length :, :])], dim=1).to(device)
-                x = torch.cat([bx, dec_inp], dim=1)
+                x_in = torch.cat([bx, dec_inp], dim=1)
+                B, T, C = x_in.shape
+                x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+                if self.use_features:
+                    feats = torch.cat([x_mark, y_mark], dim=1)
+                    feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
+                else:
+                    feats = None
                 t = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
+                
                 if not pl_module.use_features:
                     features = None
                 else:
