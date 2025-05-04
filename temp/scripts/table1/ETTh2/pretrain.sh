@@ -20,7 +20,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTh2 \
     run_mode=pretrain \
-    model.encoder_type=dpvae \
+    model.encoder_type=mixture \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \
     seed=${seed} \
@@ -36,8 +36,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=4 \
-    train.max_epochs=100 \
-    pretrain.epochs=100 \
+    train.max_epochs=500 \
+    pretrain.epochs=500 \
     diffusion.epochs=1000 \
     finetune.epochs=1000 \
     train.learning_rate=1e-3 \

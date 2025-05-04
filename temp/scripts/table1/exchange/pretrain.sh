@@ -1,6 +1,6 @@
 # 设置基础参数
 context_length=96
-device_id=5 # 使用GPU 5
+device_id=4 # 使用GPU 5
 seed=100     # 设置随机种子
 
 # 设置数据集参数
@@ -11,7 +11,7 @@ features="M"  # 多变量模式
 dataset="exchange_rate"  # 数据集名称
 
 
-for pred_length in 192; do
+for pred_length in 720; do
 # 运行预训练d
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/exchange_pred${pred_length}_cont${context_length}_s${seed}_M
