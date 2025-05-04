@@ -11,7 +11,7 @@ model:
     hidden_size:       128       # number of hidden units in SSM blocks
     num_layers:        4         # number of residual/S4 blocks
     dropout:           0.1       # dropout within backbone
-    enc_in:            21         # input channels (here 1 univariate)
+    enc_in:            1         # input channels (here 1 univariate)
     c_out:             1         # output channels
     diffusion_mode:    traditional  # traditional vs autoregressive
     num_components:    7         # mixture components in encoder

@@ -35,7 +35,11 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
     model.params.use_features=true \
+<<<<<<< HEAD
+    model.params.num_components=7 \
+=======
     model.params.num_components=10 \
+>>>>>>> 60ff144f419f7b9e124d3a14e23f033eab55b8ac
     train.max_epochs=1000 \
     pretrain.epochs=1000 \
     diffusion.epochs=100 \

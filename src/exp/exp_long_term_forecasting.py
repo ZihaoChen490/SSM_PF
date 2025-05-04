@@ -116,15 +116,23 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         by[:, : self.args.data.label_length, :],
                         torch.zeros_like(by[:, -self.args.data.prediction_length :, :])
                     ], dim=1).to(self.device)
-                x = torch.cat([bx, dec_inp], dim=1)
+                x_in = torch.cat([bx, dec_inp], dim=1)
                 t = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
                 if not self.args.model.params.use_features:
                     features = None
                 else:
                     features = torch.cat([x_mark, y_mark], dim=1)
+                B, T, C = x_in.shape
+                x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+                if self.args.model.params.use_features:
+                    features = torch.cat([x_mark, y_mark], dim=1)
+                    features = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])
+                else:
+                    features = None
+                t0 = torch.zeros(x.size(0), dtype=torch.long, device=self.device)               
                 if mode == "pretrain":
-                    #t0 = torch.zeros(x.shape[0], dtype=torch.long, device=self.device)
-                    z_start, *_ = self.model.encoder(x, t=t, features=features)
+                    
+                    z_start, *_ = self.model.encoder(x, t=t0, features=features)
                     outputs = self.model.decoder(z_start,features)
                     outputs = outputs[:, -self.args.data.prediction_length:, :]
                     batch_y = by[:, -self.args.data.prediction_length:, :]
@@ -256,6 +264,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             log_every_n_steps=100,
             precision=32,
             check_val_every_n_epoch=10,
+            limit_train_batches=1000,  # <-- ADD THIS
+            limit_val_batches=100,     # optionally limit validation batches
             )
         # 5) at this point `self.model` already has the best weights loaded; if you want the path:
         best_path = ckpt_cb.best_model_path
@@ -391,14 +401,15 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                             by[:, : self.args.data.label_length, :],
                             torch.zeros_like(by[:, -self.args.data.prediction_length :, :])
                         ], dim=1).to(self.device)
-                    x = torch.cat([bx, dec_inp], dim=1)
-                    t = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
+                    x_in = torch.cat([bx, dec_inp], dim=1)
+                    B, T, C = x_in.shape
+                    t = torch.randint(0, self.model.timesteps, (x_in.size(0),), device=self.device)
+                    x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
 
                     if not self.args.model.params.use_features:
                         features = None
                     else:
-                        features = torch.cat([x_mark, y_mark], dim=1)
-
+                        features  = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])  
                     if mode == "pretrain":
                         t0 = torch.zeros(x.shape[0], dtype=torch.long, device=self.device)
                         z_start, *_ = self.model.encoder(x, t=t0, features=features)
@@ -424,17 +435,17 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         raise ValueError(f"Unknown mode: {mode}")
 
                     if test_data.scale and self.args.train.inverse:
-                        shape = batch_y.shape
+                        shape = by.shape
                         outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
-                        batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
+                        batch_y = test_data.inverse_transform(by.reshape(shape[0] * shape[1], -1)).reshape(shape)
 
-                    fdim = -1 if self.args.data.features == 'MS' else 0
-                    outputs = outputs[:, -self.args.data.prediction_length:, :]
-                    batch_y = by[:, -self.args.data.prediction_length:, :]
-                    pred = outputs[:, :, fdim:].detach().cpu().numpy()  # [B, S, C]
-                    true = batch_y[:, :, fdim:].detach().cpu().numpy()   # [B, S, C]
-                    preds.append(pred)
-                    trues.append(true)
+                        fdim = -1 if self.args.data.features == 'MS' else 0
+                        outputs = outputs[:, -self.args.data.prediction_length:, :]
+                        batch_y = by[:, -self.args.data.prediction_length:, :]
+                        pred = outputs[:, :, fdim:].detach().cpu().numpy()  # [B, S, C]
+                        true = batch_y[:, :, fdim:].detach().cpu().numpy()   # [B, S, C]
+                        preds.append(pred)
+                        trues.append(true)
                     if i % 10 == 0:
                         input = bx.detach().cpu().numpy()
                         # move everything to numpy
