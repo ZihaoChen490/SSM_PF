@@ -485,18 +485,13 @@ class EvalExpPretrainCallback(Callback):
                 x_in = torch.cat([bx, dec_inp], dim=1)
                 B, T, C = x_in.shape
                 x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
-                if self.use_features:
-                    feats = torch.cat([x_mark, y_mark], dim=1)
-                    feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
-                else:
-                    feats = None
                 t = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
                 
                 if not pl_module.use_features:
                     features = None
                 else:
                     features = torch.cat([x_mark, y_mark], dim=1)
-
+                    features = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])
                 if self.mode == "pretrain":
                     z_start, *_ = pl_module.encoder(x, t=t, features=features)
                     outputs = pl_module.decoder(z_start, features)
