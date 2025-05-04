@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
 pred_length=720
-device_id=0 # 使用GPU 5
+device_id=4 # 使用GPU 5
 seed=42     # 设置随机种子
 
 # 设置数据集参数
@@ -34,8 +34,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.hidden_size=128 \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
-    train.max_epochs=1000 \
-    pretrain.epochs=1000 \
+    train.max_epochs=50 \
+    pretrain.epochs=50 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=1.0 \
     train.use_validation_set=true \

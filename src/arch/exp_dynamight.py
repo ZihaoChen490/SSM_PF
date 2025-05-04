@@ -110,6 +110,9 @@ class ExpDynamight(god_dynamight):
         return self._diffusion_step(x, feats, batch_idx)
 
     def _pretrain_step(self, x, feats, batch_idx):
+        x = x.permute(0, 2, 1).reshape(x.size(0) * x.size(2), x.size(1), 1)
+        if self.use_features:
+            feats = feats.unsqueeze(1).expand(-1, x.size(2), -1, -1).reshape(x.size(0) * x.size(2), feats.shape[1], feats.shape[2])
         B = x.size(0)        
         t = torch.randint(0, self.timesteps, (B,), device=self.device)
         x_masked = x.clone()
@@ -155,6 +158,9 @@ class ExpDynamight(god_dynamight):
 
 
     def _diffusion_step(self, x: torch.Tensor, feats: Optional[torch.Tensor], batch_idx: int) -> torch.Tensor:
+        x = x.permute(0, 2, 1).reshape(x.size(0) * x.size(2), x.size(1), 1)
+        if self.use_features:
+            feats = feats.unsqueeze(1).expand(-1, x.size(2), -1, -1).reshape(x.size(0) * x.size(2), feats.shape[1], feats.shape[2])
         B = x.size(0)
         t0 = torch.zeros(B, dtype=torch.long, device=self.device)
         # mask for no_latent & traditional modes

@@ -118,10 +118,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     ], dim=1).to(self.device)
                 x_in = torch.cat([bx, dec_inp], dim=1)
                 t = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
-                if not self.args.model.params.use_features:
-                    features = None
-                else:
-                    features = torch.cat([x_mark, y_mark], dim=1)
                 B, T, C = x_in.shape
                 x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
                 if self.args.model.params.use_features:
@@ -131,7 +127,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     features = None
                 t0 = torch.zeros(x.size(0), dtype=torch.long, device=self.device)               
                 if mode == "pretrain":
-                    
                     z_start, *_ = self.model.encoder(x, t=t0, features=features)
                     outputs = self.model.decoder(z_start,features)
                     outputs = outputs[:, -self.args.data.prediction_length:, :]
