@@ -1,5 +1,5 @@
 from .data_loader import Dataset_ETT_hour, Dataset_ETT_minute, Dataset_Custom, Dataset_M4, PSMSegLoader, \
-    MSLSegLoader, SMAPSegLoader, SMDSegLoader, SWATSegLoader, UEAloader
+    MSLSegLoader, SMAPSegLoader, SMDSegLoader, SWATSegLoader, UEAloader, ChannelUnrolledDataset
 from .uea import collate_fn
 from torch.utils.data import DataLoader
 
@@ -17,6 +17,9 @@ data_dict = {
     'SWAT': SWATSegLoader,
     'UEA': UEAloader
 }
+
+
+
 
 class CachedIterable:
     def __init__(self, iterable):
@@ -92,6 +95,10 @@ def data_provider(args, flag):
             seasonal_patterns=args.train.seasonal_patterns
         )
         print(flag, len(data_set))
+        if args.data.features == 'M' and flag.lower() == "train":
+            data_set = ChannelUnrolledDataset(data_set)
+        print(flag, len(data_set))
+        
         data_loader = DataLoader(
             data_set,
             batch_size=batch_size,

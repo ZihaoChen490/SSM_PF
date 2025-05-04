@@ -109,6 +109,34 @@ class Dataset_ETT_hour(Dataset):
         return self.scaler.inverse_transform(data)
 
 
+
+class ChannelUnrolledDataset(Dataset):
+    def __init__(self, base_dataset):
+        self.base_dataset = base_dataset
+        # Determine number of channels (assumes first sample is accessible)
+        first_seq_x = base_dataset[0][0]    # get seq_x of first sample
+        self.num_channels = first_seq_x.shape[-1]
+
+    def __len__(self):
+        # Total samples = original samples * number of channels
+        return len(self.base_dataset) * self.num_channels
+
+    def __getitem__(self, idx):
+        # Map the unrolled index back to the original sample and channel
+        orig_idx = idx // self.num_channels
+        channel = idx % self.num_channels
+
+        # Fetch the original multivariate sample
+        seq_x, seq_y, seq_x_mark, seq_y_mark = self.base_dataset[orig_idx]
+
+        # Extract only the selected channel, keeping a shape [T,1]
+        # (slicing with channel:channel+1 preserves the second dimension)
+        seq_x = seq_x[:, channel:channel+1]
+        seq_y = seq_y[:, channel:channel+1]
+
+        # Return single-channel sequences with the same time features
+        return seq_x, seq_y, seq_x_mark, seq_y_mark
+
 class Dataset_ETT_minute(Dataset):
     def __init__(self, args, root_path, flag='train', size=None,
                  features='S', data_path='ETTm1.csv',
@@ -474,6 +502,7 @@ class MSLSegLoader(Dataset):
             return np.float32(self.test[
                               index // self.step * self.win_size:index // self.step * self.win_size + self.win_size]), np.float32(
                 self.test_labels[index // self.step * self.win_size:index // self.step * self.win_size + self.win_size])
+
 
 
 class SMAPSegLoader(Dataset):
