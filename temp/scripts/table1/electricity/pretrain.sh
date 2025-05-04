@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
 pred_length=720
-device_id=4 # 使用GPU 5
+device_id=0 # 使用GPU 5
 seed=42     # 设置随机种子
 
 # 设置数据集参数
@@ -26,7 +26,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=electricity_pred${pred_length}_cont${context_length}_s${seed}_M \
-    data.batch_size=128 \
+    data.batch_size=64 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
     data.num_batches_per_epoch=100 \

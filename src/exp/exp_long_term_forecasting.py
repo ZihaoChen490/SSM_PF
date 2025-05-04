@@ -165,7 +165,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 
         preds = np.concatenate(preds, axis=0)
         trues = np.concatenate(trues, axis=0)
-        preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
+        preds = preds.reshape(-1, T, C)
         trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
 
         # compute metrics
@@ -459,7 +459,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         visual(gtr, prd, os.path.join(folder_path, str(i) + '.pdf'))
             preds = np.concatenate(preds, axis=0)
             trues = np.concatenate(trues, axis=0)
-            preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
+            preds = preds.reshape(-1, T,  C)
             trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
 
             # compute metrics

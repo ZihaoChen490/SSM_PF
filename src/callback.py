@@ -525,9 +525,16 @@ class EvalExpPretrainCallback(Callback):
                 preds.append(pred)
                 trues.append(true)
 
-        preds = np.concatenate(preds, axis=0)
-        trues = np.concatenate(trues, axis=0)
-        preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
+        preds = np.concatenate(preds, axis=0)   # (N_total, seq_len, 1)
+        trues = np.concatenate(trues, axis=0)   # (M_total, seq_len, C)
+
+        # number of components / features
+        C = trues.shape[-1]  
+
+        # undo the flatten: group every C rows of preds back into one window,
+        # then average (or pick) across that feature‐axis:
+        num_windows = preds.shape[0] // C
+        preds = preds.reshape(num_windows, C, preds.shape[1], preds.shape[2]).squeeze(-1)
         trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
 
         # compute metrics
