@@ -129,6 +129,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 if mode == "pretrain":
                     z_start, *_ = self.model.encoder(x, t=t0, features=features)
                     outputs = self.model.decoder(z_start,features)
+                    outputs = outputs.reshape(B, T, C)
                     outputs = outputs[:, -self.args.data.prediction_length:, :]
                     batch_y = by[:, -self.args.data.prediction_length:, :]
                     outputs = outputs.detach().cpu().numpy()
@@ -143,7 +144,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         outputs = traditional_vali(self.model, x, features)
                     elif diffusion_mode == "autoregressive":
                         outputs = autoregressive_vali(self.model, x, features)
-                    
+                    outputs = outputs.reshape(B, T, C)
                     outputs = outputs[:, -self.args.data.prediction_length:, :]
                     batch_y = by[:, -self.args.data.prediction_length:, :]
                     outputs = outputs.detach().cpu().numpy()
@@ -419,7 +420,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                                 if not self.noise_observed:
                                     seq = observation_mask * x + seq * loss_mask
                                 seq = self.p_sample(seq, torch.full((observation_mask.shape[0],), i, device=self.device, dtype=torch.long),i,features,)
-                            outputs = seq[:, -self.prediction_length :, :]
+                            #outputs = seq[:, -self.prediction_length :, :]
                         elif self.model.diffusion_mode == "no_latent_auto":
                             pass
                         elif self.model.diffusion_mode == "traditional":
@@ -428,19 +429,20 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                             outputs = autoregressive_vali(self.model, x, features)
                     else:
                         raise ValueError(f"Unknown mode: {mode}")
-
+                    outputs = outputs.reshape(B, T, C)
                     if test_data.scale and self.args.train.inverse:
                         shape = by.shape
                         outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
                         batch_y = test_data.inverse_transform(by.reshape(shape[0] * shape[1], -1)).reshape(shape)
 
-                        fdim = -1 if self.args.data.features == 'MS' else 0
-                        outputs = outputs[:, -self.args.data.prediction_length:, :]
-                        batch_y = by[:, -self.args.data.prediction_length:, :]
-                        pred = outputs[:, :, fdim:].detach().cpu().numpy()  # [B, S, C]
-                        true = batch_y[:, :, fdim:].detach().cpu().numpy()   # [B, S, C]
-                        preds.append(pred)
-                        trues.append(true)
+                    fdim = -1 if self.args.data.features == 'MS' else 0
+                    
+                    outputs = outputs[:, -self.args.data.prediction_length:, :]
+                    batch_y = by[:, -self.args.data.prediction_length:, :]
+                    pred = outputs[:, :, fdim:].detach().cpu().numpy()  # [B, S, C]
+                    true = batch_y[:, :, fdim:].detach().cpu().numpy()   # [B, S, C]
+                    preds.append(pred)
+                    trues.append(true)
                     if i % 10 == 0:
                         input = bx.detach().cpu().numpy()
                         # move everything to numpy
@@ -459,7 +461,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         visual(gtr, prd, os.path.join(folder_path, str(i) + '.pdf'))
             preds = np.concatenate(preds, axis=0)
             trues = np.concatenate(trues, axis=0)
-            preds = preds.reshape(-1, T,  C)
+            preds = preds.reshape(-1, self.args.data.prediction_length,  C)
             trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
 
             # compute metrics
