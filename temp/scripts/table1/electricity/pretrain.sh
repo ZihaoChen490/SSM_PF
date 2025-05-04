@@ -12,7 +12,7 @@ features="M"  # 多变量模式
 dataset="electricity"  # 数据集名称
 
 # 运行预训练
-for pred_length in 192; do
+for pred_length in 720; do
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/electricity_pred${pred_length}_cont${context_length}_s${seed}_M
 mkdir -p "$OUTDIR"
@@ -26,7 +26,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=electricity_pred${pred_length}_cont${context_length}_s${seed}_M \
-    data.batch_size=64 \
+    data.batch_size=32 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
     data.num_batches_per_epoch=100 \
