@@ -219,8 +219,6 @@ class BackboneModel(nn.Module):
         init_skip=True,
     ):
         super().__init__()
-        # output_dim=1
-        # input_dim=1
         if residual_block == "s4":
             residual_block = S4Block
         else:
@@ -715,10 +713,11 @@ class DPVAEEncoder(nn.Module):
         super().__init__()
         self.K = num_components #truncation_K
         self.alpha = stick_alpha
-
+        self.to_latent = nn.Linear(input_dim, output_dim)
+    
         # 1) SSM backbone as before
         self.main_backbone = BackboneModel(
-            input_dim, hidden_dim, output_dim,
+            input_dim, hidden_dim, input_dim,
             step_emb, num_residual_blocks, num_features,
             residual_block, dropout, init_skip=init_skip)
 
@@ -726,7 +725,8 @@ class DPVAEEncoder(nn.Module):
         #    shape: [B,T,K]
         self.v_a = nn.Linear(output_dim, self.K)
         self.v_b = nn.Linear(output_dim, self.K)
-
+        self.output_dim = output_dim
+        self.input_dim = input_dim
         # 3) The Gaussian heads remain as before:
         self.mu_linear     = nn.Linear(output_dim, self.K * output_dim)
         self.logvar_linear = nn.Linear(output_dim, self.K * output_dim)
@@ -734,10 +734,10 @@ class DPVAEEncoder(nn.Module):
     def forward(self, x, t, features=None):
         B, T, _ = x.shape
         ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
-
+        z0 = self.to_latent(ssm)  # [B,T,latent_dim]
         # --- 1) sample stick-breaking weights via Kumaraswamy ---
-        a = F.softplus(self.v_a(ssm)) + EPS      # ensure > 0
-        b = F.softplus(self.v_b(ssm)) + EPS
+        a = F.softplus(self.v_a(z0)) + EPS      # ensure > 0
+        b = F.softplus(self.v_b(z0)) + EPS
         a = a.clamp(min=EPS, max=MAX_AB)
         b = b.clamp(min=EPS, max=MAX_AB)
         # reparam sampling: u ~ Uniform(0,1)
@@ -763,9 +763,9 @@ class DPVAEEncoder(nn.Module):
         pi = safe(pi, "pi")
 
         # --- 2) the Gaussian parameters as before ---
-        latent_dim = ssm.size(-1)
-        mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)
-        logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
+        latent_dim = z0.size(-1)
+        mu_flat    = self.mu_linear(z0).view(B, T, self.K, latent_dim)
+        logvar_flat= self.logvar_linear(z0).view(B, T, self.K, latent_dim)
         logvar     = torch.clamp(logvar_flat, -12, 8)
         std        = (0.5 * logvar).exp()
 

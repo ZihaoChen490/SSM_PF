@@ -19,7 +19,7 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_exchange \
-    run_mode=pretrain \
+    run_mode=test_pretrain \
     model.encoder_type=dpvae \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \
@@ -36,8 +36,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=7 \
-    train.max_epochs=1000 \
-    pretrain.epochs=1000 \
+    train.max_epochs=1200 \
+    pretrain.epochs=1200 \
     diffusion.epochs=1000 \
     finetune.epochs=1000 \
     train.learning_rate=1e-3 \
