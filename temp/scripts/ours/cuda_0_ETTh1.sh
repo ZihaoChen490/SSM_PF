@@ -34,7 +34,7 @@ for pred_length in 96; do
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
         --config-path configs/god_dynamight/exp/ablation/ \
         --config-name train_ETTh1_diff \
-        run_mode=pretrain \
+        run_mode=test_pretrain \
         device_config.device=cuda:0 \
         model.encoder_type=${encoder_type} \
         seed=${seed} \

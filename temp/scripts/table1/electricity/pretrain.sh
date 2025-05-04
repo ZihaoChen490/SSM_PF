@@ -1,8 +1,8 @@
 # 设置基础参数
 context_length=96
 pred_length=720
-device_id=4 # 使用GPU 5
-seed=123     # 设置随机种子
+device_id=0 # 使用GPU 5
+seed=42     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/electricity"
@@ -12,7 +12,7 @@ features="M"  # 多变量模式
 dataset="electricity"  # 数据集名称
 
 # 运行预训练
-for pred_length in 336; do
+for pred_length in 96; do
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/electricity_pred${pred_length}_cont${context_length}_s${seed}_M
 mkdir -p "$OUTDIR"

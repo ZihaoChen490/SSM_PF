@@ -207,12 +207,15 @@ class god_dynamight(pl.LightningModule):
         else:  # transformer
             Enc = TransformerEncoder
             self.encoder = Enc(**enc_kwargs)
-
+        self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=init_skip,    )
+        # data_input_dim = self.encoder.input_dim
+        # backbone_parameters["input_dim"] = self.encoder.output_dim
 
         print('self.encoder is',encoder_type)
 
         self.decoder = TimeSeriesTransformer(
-            input_size=backbone_parameters["input_dim"],                   # Dimension of the input
+            input_size=1,                   # Dimension of the input
+            output_size=backbone_parameters["input_dim"],                 # Dimension of the output
             context_length=self.context_length,    # Length of the past context
             prediction_length=self.prediction_length,  # Length of the prediction horizon
             latent_dim=32,                   # Embedding dimension
@@ -230,7 +233,6 @@ class god_dynamight(pl.LightningModule):
 
 
         self.denoiser = DynamightDenoiser(**backbone_parameters, num_features=num_features,init_skip=init_skip,)        
-        self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=init_skip,    )
         self.ema_rate = [0.9999]
         self.ema_state_dicts = [copy.deepcopy(self.denoiser.state_dict())
             for _ in range(len(self.ema_rate))]

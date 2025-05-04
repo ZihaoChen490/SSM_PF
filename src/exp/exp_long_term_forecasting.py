@@ -244,7 +244,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 name=f"{self.args.wandb.name}-{mode}",
                 save_dir=str(self.save_dir)
             )
-
+        if self.args.device_config.use_multi_gpu:
+            device_name = self.args.device_config.devices
+        else:
+            device_name = [int(self.args.device_config.device.split(':')[-1])]
         # trainer
         trainer = pl.Trainer(
             logger=wandb_logger,
@@ -254,7 +257,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             num_sanity_val_steps=0,
             fast_dev_run=self.args.train.fast_dev_run,
             accelerator='gpu' if torch.cuda.is_available() else None,
-            devices=[int(self.args.device_config.device.split(':')[-1])],
+            devices=device_name,
+            strategy="ddp" if self.args.device_config.use_multi_gpu else None,  # ℹ️ :contentReference[oaicite:1]{index=1}
             enable_progress_bar=True,
             gradient_clip_val=self.args.get("gradient_clip_val", None),
             log_every_n_steps=100,
@@ -299,6 +303,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         prediction_length=self.args.data.prediction_length,
                         context_length=self.args.data.context_length,
                         encoder_type=self.args.model.encoder_type,
+                            num_components=self.args.model.params.num_components,
                     )
                     self.model.pretrain_mode = False
                     self.model.joint_finetune_mode = True
@@ -323,7 +328,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                             prediction_length=self.args.data.prediction_length,
                             context_length=self.args.data.context_length,
                             encoder_type=self.args.model.encoder_type,
-                            # …and so on…
+                            num_components=self.args.model.params.num_components,
                         )
                         self.model.pretrain_mode = False
                         self.model.joint_finetune_mode = True
@@ -336,6 +341,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                             prediction_length=self.args.data.prediction_length,
                             context_length=self.args.data.context_length,
                             encoder_type=self.args.model.encoder_type,
+                            num_components=self.args.model.params.num_components,
                             # …and so on…
                         )
                         self.model.pretrain_mode = False
@@ -400,7 +406,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     t = torch.randint(0, self.model.timesteps, (x_in.size(0),), device=self.device)
                     x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
                     features = torch.cat([x_mark, y_mark], dim=1)
-                    if not self.args.model.params.use_features:
+                    if not self.model.use_features: 
                         features = None
                     else:
                         features  = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])  
