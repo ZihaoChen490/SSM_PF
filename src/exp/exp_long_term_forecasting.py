@@ -398,6 +398,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                             torch.zeros_like(by[:, -self.args.data.prediction_length :, :])
                         ], dim=1).to(self.device)
                     x_in = torch.cat([bx, dec_inp], dim=1)
+                    if self.model.diffusion_mode == "reconstruction":
+                        x_in = torch.cat([bx, by], dim=1)
                     B, T, C = x_in.shape
                     t = torch.randint(0, self.model.timesteps, (x_in.size(0),), device=self.device)
                     x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
