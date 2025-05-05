@@ -116,17 +116,19 @@ class ExpDynamight(god_dynamight):
         # print('x.shape',x.shape)
         # print('feats.shape',feats.shape)
         B = x.size(0)        
-        t = torch.randint(0, self.timesteps, (B,), device=self.device)
         x_masked = x.clone()
         if torch.rand(1).item() < self.mask_prob():
             x_masked[:, -self.prediction_length:, :] = 0
+            t = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
+        else:
             t = torch.zeros(B, dtype=torch.long, device=self.device)
+
         # encode & reconstruct
         outputs = self.encoder(x_masked, t=t, features=feats)
         z, *enc = outputs
         mu, log_var = enc[-2], enc[-1]
         x_recon = self.decoder(z, feats)
-        recon = F.l1_loss(x_recon, x) #F.mse_loss(x_recon, x) + 
+        recon = F.mse_loss(x_recon, x) #F.mse_loss(x_recon, x) + 
         adv = self._adv_loss(x, x_recon, t)
         kl = self._kl_loss(enc, mu, log_var)
         loss = recon + self.adv_weight * adv + 0.8 * kl
@@ -145,7 +147,8 @@ class ExpDynamight(god_dynamight):
     def _adv_loss(self, real, fake, t):
         eps = 1e-15
         real_logits, D_real = self.discriminator(real, t)
-        fake_logits, D_fake = self.discriminator(fake.detach(), t)
+        tf = torch.zeros_like(t, device=self.device)
+        fake_logits, D_fake = self.discriminator(fake.detach(), tf)
         return -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
 
     def _kl_loss(self, enc, mu, log_var):
@@ -169,7 +172,6 @@ class ExpDynamight(god_dynamight):
         mask = torch.zeros_like(x)
         mask[:, :-self.prediction_length, :] = 1.0
         if self.diffusion_mode == "no_latent":
-            # mask future and apply step
             loss = self.step(x, torch.randint(0, self.timesteps, (B,), device=self.device), feats, loss_mask=(1-mask))
 
         elif self.diffusion_mode == "traditional":
@@ -177,16 +179,10 @@ class ExpDynamight(god_dynamight):
             #print('we are in traditional mode')
             x_ctx = x * mask
             t0 = torch.zeros(B, dtype=torch.long, device=self.device)
-            t= torch.randint(0, self.timesteps, (B,), device=self.device)
-            z_start, *_ = self.encoder(x_ctx, t0, features=feats)
-            z_true, *_  = self.encoder(x,    t, features=feats)
-            loss, _, _, stats = self.p_losses_traditional_v2(
-                z_start,
-                t,
-                z_true,
-                feats,
-                x,
-            )
+            t = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
+            z_start, *_ = self.encoder(x_ctx, t, features=feats)
+            z_true, *_  = self.encoder(x,    t0, features=feats)
+            loss, _, _, stats = self.p_losses_traditional_v2( z_start, t, z_true, feats, x, )
             self.log_dict(stats, on_step=True, prog_bar=False)
 
         elif self.diffusion_mode == "autoregressive":
