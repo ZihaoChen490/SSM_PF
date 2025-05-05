@@ -203,9 +203,47 @@ class ExpDynamight(god_dynamight):
                     seq = mask_obs * x + (1-mask_obs) * seq
                 seq = self.p_sample(seq, torch.full((B,), i, device=self.device, dtype=torch.long), i, feats)
             pred = seq[:, -self.prediction_length:]
+            
             true = x[:, -self.prediction_length:,:]
-            loss = F.mse_loss(pred, true) + F.l1_loss(pred, true)
+            x_0 = x.clone()            
+            x_0[:, -self.prediction_length:,:] = 0
 
+            B, Ltot, D = x.shape
+            T = self.context_length
+            S = self.prediction_length
+            K = self.timesteps
+            device = x.device
+            # how many future tokens per chunk (last chunk may be smaller)
+            chunk_len = math.ceil(S / K)
+            t0 = torch.zeros(B, dtype=torch.long, device=device)
+            total_loss = 0.0
+            # 2) iterate over chunks
+            for k in range(K):
+                # choose a diffusion time for this chunk: decreasing from K−1→0
+                t_k = torch.full((B,), K-1-k, dtype=torch.long, device=device)
+                start = k * chunk_len
+                window = x_0[:, start : start + T, :]
+                feat_win = feats[:, start : start + T, :] if feats is not None else None
+                feat_chunk = feats[:, T + k*chunk_len : T + (k+1)*chunk_len, :]  # [B, L, F]
+                remaining = self.prediction_length - start
+                Lk = min(chunk_len, max(0, remaining))
+                if Lk == 0:
+                    continue   # skip this iteration
+                target = x[:, T + k*chunk_len : T + (k+1)*chunk_len, :]
+                noise  = torch.randn_like(target)
+                noisy  = self.q_sample(target, t_k, noise)
+                eps_pred = self.denoiser(noisy, t_k, features=feat_chunk)
+                # slice off the predicted noise for steps T…T+L
+                eps_chunk = eps_pred[:, -chunk_len:, :]   # [B, L, D]
+
+                total_loss += F.mse_loss(eps_chunk, noise)
+                sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t_k, noise.shape )
+                sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t_k, noise.shape )
+                betas_t = extract(self.betas, t_k, noise.shape)
+                denoised = sqrt_recip_alphas_t * (noisy - betas_t * eps_chunk / sqrt_one_minus_alphas_cumprod_t)
+                x_0[:, T + k*chunk_len : T + (k+1)*chunk_len, :] = self.denoiser(denoised, t0, features=(feats[:, T + k*chunk_len : T + (k+1)*chunk_len, :] if feats is not None else None))[0]
+            # average loss over all K chunks
+            loss= total_loss / K
         else:
             raise ValueError(f"Unknown diffusion mode: {self.diffusion_mode}")
 
@@ -507,13 +545,10 @@ class ExpDynamight(god_dynamight):
         chunk_len = math.ceil(S / K)
         # the rest we will fill chunk by chunk
         z_buf = torch.zeros(B, T + S, D, device=device)
-
-        # 1) encode the context portion at t=0
         t0 = torch.zeros(B, dtype=torch.long, device=device)
         z0 = self.encoder(x, t0,  features=(feats if feats is not None else None) )[0]
         z_buf = z0
         total_loss = 0.0
-
         # 2) iterate over chunks
         for k in range(K):
             # choose a diffusion time for this chunk: decreasing from K−1→0
@@ -527,34 +562,19 @@ class ExpDynamight(god_dynamight):
             Lk = min(chunk_len, max(0, remaining))
             if Lk == 0:
                 continue   # skip this iteration
-            # *forward* diffusion: sample noise and build noisy target chunk
-            # here we assume you have alpha_cumprod and a helper `q_sample`
             target = x[:, T + k*chunk_len : T + (k+1)*chunk_len, :]
             noise  = torch.randn_like(target)
-            
             noisy  = self.q_sample(target, t_k, noise)
-            # model predicts noise conditioned on context window + noisy chunk
-            # we concatenate window and noisy chunk in latent space:
-            # print('noisy,',noisy.shape)
-            # print('feat_chunk',feat_chunk.shape)
             inp = torch.cat([window, self.encoder(noisy, t_k, features=feat_chunk)[0]], dim=1)
             feat_concat = torch.cat([feat_win, feat_chunk], dim=1)  # [B, T+L, F]
 
             eps_pred = self.denoiser(inp, t_k, feat_concat)
             # slice off the predicted noise for steps T…T+L
             eps_chunk = eps_pred[:, -chunk_len:, :]   # [B, L, D]
-
-            # 3) compute MSE between true noise and predicted noise
             total_loss += F.mse_loss(eps_chunk, noise)
             sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t_k, noise.shape )
             sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t_k, noise.shape )
             betas_t = extract(self.betas, t_k, noise.shape)
-
-            # 4) “write back” the denoised chunk into the buffer for next steps
-            # denoised = (noisy - torch.sqrt(1 - self.alphas_cumprod[t_k].view(-1,1,1)) * eps_pred)\
-            #            / torch.sqrt(self.alphas_cumprod[t_k].view(-1,1,1))
-            # print('noisy',noisy.shape)
-            # print('eps_pred',eps_pred.shape)
             denoised = sqrt_recip_alphas_t * (noisy - betas_t * eps_chunk / sqrt_one_minus_alphas_cumprod_t)
             
             z_buf[:, T + k*chunk_len : T + (k+1)*chunk_len, :] = self.encoder(
