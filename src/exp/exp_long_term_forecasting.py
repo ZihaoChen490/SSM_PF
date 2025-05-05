@@ -157,7 +157,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
                     batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
 
-                fdim = -1 if self.args.features == 'MS' else 0
+                fdim = -1 if self.args.features == 'S' else 0
 
                 pred = outputs[:, :, fdim:]
                 true = batch_y[:, :, fdim:]
@@ -429,22 +429,25 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                             outputs = autoregressive_vali(self.model, x, features)
                     else:
                         raise ValueError(f"Unknown mode: {mode}")
-                    outputs = outputs.reshape(B, T, C)
+                    #outputs = outputs.reshape(B, T, C)
                     if test_data.scale and self.args.train.inverse:
                         shape = by.shape
                         outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
                         batch_y = test_data.inverse_transform(by.reshape(shape[0] * shape[1], -1)).reshape(shape)
 
-                    fdim = -1 if self.args.data.features == 'MS' else 0
-                    
+                    fdim = -1 if self.args.data.features == 'S' else 0
+                    batch_y = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
+
                     outputs = outputs[:, -self.args.data.prediction_length:, :]
-                    batch_y = by[:, -self.args.data.prediction_length:, :]
+                    batch_y = batch_y[:, -self.args.data.prediction_length:, :]
+                    # print("outputs", outputs.shape)
+                    # print("batch_y", batch_y.shape)
                     pred = outputs[:, :, fdim:].detach().cpu().numpy()  # [B, S, C]
                     true = batch_y[:, :, fdim:].detach().cpu().numpy()   # [B, S, C]
                     preds.append(pred)
                     trues.append(true)
                     if i % 10 == 0:
-                        input = bx.detach().cpu().numpy()
+                        input = x[:, :self.args.data.context_length,:].detach().cpu().numpy()
                         # move everything to numpy
                         tru  = true   # [B, S, C]
                         prd  = pred   # [B, S, C]
@@ -461,8 +464,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         visual(gtr, prd, os.path.join(folder_path, str(i) + '.pdf'))
             preds = np.concatenate(preds, axis=0)
             trues = np.concatenate(trues, axis=0)
-            preds = preds.reshape(-1, self.args.data.prediction_length,  C)
-            trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+            # preds = preds.reshape(-1, self.args.data.prediction_length,  C)
+            # trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
 
             # compute metrics
             mae, mse, rmse, mape, mspe = metric(preds, trues)
