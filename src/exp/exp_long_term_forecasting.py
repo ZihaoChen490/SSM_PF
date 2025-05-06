@@ -338,6 +338,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                             context_length=self.args.data.context_length,
                             encoder_type=self.args.model.encoder_type,
                             num_components=self.args.model.params.num_components,
+                             strict=False,
                             # …and so on…
                         )
                         self.model.pretrain_mode = False
@@ -375,7 +376,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             print(f"Loading {mode} checkpoint: {ckpt_file}")
             all_ckpts = [ckpt_file]
         else:
-            all_ckpts = sorted((Path(self.save_dir)/ mode).glob(f"{mode}-epoch=*.ckpt"))
+            if mode == "pretrain":
+                all_ckpts = sorted((Path(self.save_dir)/ mode).glob(f"{mode}-epoch=*.ckpt"))
+            else:
+                all_ckpts = sorted((Path(self.save_dir)/ mode).glob(f"{mode}_{self.model.diffusion_mode}-epoch=*.ckpt"))
         # get preds/trues
         assert len(all_ckpts) > 0, f"No checkpoints found for {mode} in {self.save_dir}"
         all_metrics = []
