@@ -29,6 +29,32 @@ def kl_divergence_mixture(chosen_mu, chosen_log_var, pi, eps=1e-32):
     kl = torch.mean(kl_gaussian + kl_pi)    # 将两部分相加，然后对 batch 和时间维度取平均
     return kl
 
+import copy
+
+class EMA:
+    def __init__(self, beta):
+        self.beta = beta
+        self.step = 0
+    
+    def update_average(self, old, new):
+        return self.beta * old + (1-self.beta) * new
+    
+    def update_model_average(self, ema_model, model):
+        for current_param, ema_param in zip(model.parameters(), ema_model.parameters()):
+            old_weight, new_weight = ema_param.data, current_param.data
+            ema_param.data = self.update_average(old_weight, new_weight)
+    
+    def reset_parameters(self, ema_model, model):
+        ema_model.load_state_dict(model.state_dict())
+    
+    def step_ema(self, ema_model, model, step_start_ema = 2000):
+        if self.step < step_start_ema:
+            self.reset_parameters(ema_model, model)
+            self.step += 1
+            return
+        self.update_model_average(ema_model, model)
+        self.step += 1
+
 class ExpDynamight(god_dynamight):
     def __init__(
         self,
@@ -87,7 +113,10 @@ class ExpDynamight(god_dynamight):
         self.inverse = inverse
         self.diffusion_mode = diffusion_mode
         print(f"Diffusion mode is: {self.diffusion_mode}")
-        
+        self.ema = EMA(beta=0.995)
+        self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
+        for p in self.ema_denoiser.parameters():
+            p.requires_grad_(False)
     def _extract_features(self, batch):
         """重写特征提取方法，适配实验模式的数据结构"""
         # 实验模式下的数据结构是 (seq_x, seq_y, seq_x_mark, seq_y_mark)
@@ -163,9 +192,10 @@ class ExpDynamight(god_dynamight):
 
 
     def _diffusion_step(self, x: torch.Tensor, feats: Optional[torch.Tensor], batch_idx: int) -> torch.Tensor:
-        x = x.permute(0, 2, 1).reshape(x.size(0) * x.size(2), x.size(1), 1)
+        #print('x.shape',x.shape)
         if self.use_features:
             feats = feats.unsqueeze(1).expand(-1, x.size(2), -1, -1).reshape(x.size(0) * x.size(2), feats.shape[1], feats.shape[2])
+        x = x.permute(0, 2, 1).reshape(x.size(0) * x.size(2), x.size(1), 1)
         B = x.size(0)
         t0 = torch.zeros(B, dtype=torch.long, device=self.device)
         # mask for no_latent & traditional modes
@@ -175,20 +205,12 @@ class ExpDynamight(god_dynamight):
             loss = self.step(x, torch.randint(0, self.timesteps, (B,), device=self.device), feats, loss_mask=(1-mask))
 
         elif self.diffusion_mode == "traditional":
-            # partial encode context only
-            #print('we are in traditional mode')
-            x_ctx = x * mask
-            t0 = torch.zeros(B, dtype=torch.long, device=self.device)
-            t = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
-            z_start, *_ = self.encoder(x_ctx, t, features=feats)
-            z_true, *_  = self.encoder(x,    t0, features=feats)
-            loss, _, _, stats = self.p_losses_traditional_v2( z_start, t, z_true, feats, x, )
+            loss, _, _, stats = self.cond_step(x , feats, batch_idx)
             self.log_dict(stats, on_step=True, prog_bar=False)
 
         elif self.diffusion_mode == "autoregressive":
             #print('we are in autoregressive mode')
-            loss = self._ar_step(x, feats, batch_idx)
-            #loss = self._ar_step_fast(x, feats, batch_idx)
+            loss = self._ar_step(x , feats, batch_idx)
 
         elif self.diffusion_mode == "no_latent_auto":
             # iterative p_sample
@@ -353,20 +375,42 @@ class ExpDynamight(god_dynamight):
 
         return total_loss
 
-    def p_losses_traditional_v2(
+
+    def optimizer_step(
         self,
-        z_start: torch.Tensor,      # [B, T, C], clean latent (context ∥ future)
-        t: torch.Tensor,            # [B], timestep(s)
-        z_true: torch.Tensor,       # [B, T, C], “ground-truth” latent from full sequence
-        features: torch.Tensor,     # [B, T, F]
-        x_true: torch.Tensor = None,           # [B, T, C] or [B, T, D] true data for reconstruction
+        epoch,
+        batch_idx,
+        optimizer,
+        optimizer_idx,
+        optimizer_closure,
+        on_tpu=False,
+        using_native_amp=False,
+        using_lbfgs=False,
+    ):
+        # 1) run the normal PL weight update
+        optimizer.step(closure=optimizer_closure)
+        # 2) zero grads
+        optimizer.zero_grad()
+        # 3) push the new denoiser into the EMA copy
+        if not self.pretrain_mode:
+            self.ema.step_ema(self.ema_denoiser, self.denoiser)
+        
+    def cond_step(
+        self,
+        x,
+        features,
         **kwargs ):
         """
         Single-step guided diffusion loss on the *future* region, plus
         (1) a KL penalty D_KL[q(z_future|.) || N(0,I)]
         (2) an optional reconstruction loss in data space via x_true.
         """
-
+        B = x.size(0)
+        x_ctx = x * mask
+        t0 = torch.zeros(B, dtype=torch.long, device=self.device)
+        t = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
+        z_start, *_ = self.encoder(x_ctx, t, features=features)
+        z_true, *_  = self.encoder(x,    t0, features=features)
         mask= self._mask(z_start)
         noise = torch.randn_like(z_start)
         z_noisy = self.q_sample(z_start=z_start, t=t, noise=noise)
@@ -538,121 +582,126 @@ class ExpDynamight(god_dynamight):
         x_mask[:, -self.prediction_length:, :] = 0
         B, Ltot, D = x.shape
         T, S, K = self.context_length, self.prediction_length, self.timesteps
-
         device = x.device
-        # how many future tokens per chunk (last chunk may be smaller)
         chunk_len = math.ceil(S / K)
-        # the rest we will fill chunk by chunk
-        z_buf = torch.zeros(B, T + S, D, device=device)
         t0 = torch.zeros(B, dtype=torch.long, device=device)
-        z0 = self.encoder(x, t0,  features=(feats if feats is not None else None) )[0]
-        z_t = self.encoder(x_mask, t0, features=(feats if feats is not None else None) )[0]
-        z_buf = z0
         total_loss = 0.0
+        # 0) Initial buffer: context only (future all zero)
+        xt = x.clone()
+        xt[:, T:] = 0
+        z_buf = self.encoder(xt, t0, features=feats)[0]  # [B, T+S, D]
         # 2) iterate over chunks
-        for k in range(K):
-            # choose a diffusion time for this chunk: decreasing from K−1→0
-            t_k = torch.full((B,), K-1-k, dtype=torch.long, device=device)
-            start = k * chunk_len
-            end   = min(start + T, T + k*chunk_len)   # sliding window of length T
-            window = z_buf[:, start : start + T, :]
-            feat_win = feats[:, start : start + T, :] if feats is not None else None
-            feat_chunk = feats[:, T + k*chunk_len : T + (k+1)*chunk_len, :]  # [B, L, F]
-            remaining = self.prediction_length - start
-            Lk = min(chunk_len, max(0, remaining))
-            if Lk == 0:
-                continue   # skip this iteration
-            target = x[:, T + k*chunk_len : T + (k+1)*chunk_len, :]
-            noise  = torch.randn_like(target)
-            noisy  = self.q_sample(target, t_k, noise)
-            inp = torch.cat([window, self.encoder(noisy, t_k, features=feat_chunk)[0]], dim=1)
-            feat_concat = torch.cat([feat_win, feat_chunk], dim=1)  # [B, T+L, F]
-
-            eps_pred = self.denoiser(inp, t_k, feat_concat)
-            # slice off the predicted noise for steps T…T+L
-            eps_chunk = eps_pred[:, -chunk_len:, :]   # [B, L, D]
-            total_loss += F.mse_loss(eps_chunk, noise)
+        for k in reversed(range(K)):
+            t_k = torch.full((B,), K-k-1, dtype=torch.long, device=device)
+            
+            pos = T + k*chunk_len
+            # compute end‐of‐this‐trunk by clipping at the end of the future window
+            end = min(T + S, pos + chunk_len)
+            Lk  = end - pos
+            # 1) mask *beyond* current chunk
+            noise = torch.randn_like(x)
+            x_noisy = self.q_sample(x, t_k, noise)
+            x_k = x_noisy.clone()
+            x_k[:, pos+Lk:] = 0
+            z_k = self.encoder(x_k, t_k, features=feats)[0]
+            eps_pred = self.denoiser(z_k, t_k, features=feats)
+            eps_chunk = eps_pred[:, pos:pos+Lk, :]      # [B, Lk, D]
+            noise_chunk = noise[:, pos:pos+Lk, :]       # same shape
+            
             sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t_k, noise.shape )
             sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t_k, noise.shape )
             betas_t = extract(self.betas, t_k, noise.shape)
-            denoised = sqrt_recip_alphas_t * (noisy - betas_t * eps_chunk / sqrt_one_minus_alphas_cumprod_t)
-            
-            z_buf[:, T + k*chunk_len : T + (k+1)*chunk_len, :] = self.encoder(
-                denoised, t0, features=(feats[:, T + k*chunk_len : T + (k+1)*chunk_len, :] if feats is not None else None)
-            )[0]
+            z_denoised = sqrt_recip_alphas_t * (z_k - betas_t * eps_pred / sqrt_one_minus_alphas_cumprod_t)
+            x_hat = self.decoder(z_denoised, feats)[:, pos:pos+Lk, :]  # [B, Lk, D]
+
+            # 5) DSM loss on just this chunk
+            total_loss = F.mse_loss(eps_chunk, noise_chunk) + F.mse_loss(x_hat, x[:, pos:pos+Lk, :])
+            # z_buf[:, T + k*chunk_len : T + (k+1)*chunk_len, :] = self.encoder(
+            #     denoised, t0, features=(feats[:, T + k*chunk_len : T + (k+1)*chunk_len, :] if feats is not None else None)
+            # )[0]
 
         # average loss over all K chunks
         return total_loss / K
+    # def _ar_step(self, x: torch.Tensor, feats: Optional[torch.Tensor], batch_idx: int) -> torch.Tensor:
+    #     B, Ltot, D = x.shape
+    #     T, S, K   = self.context_length, self.prediction_length, self.timesteps
+    #     device    = x.device
 
-    def _ar_step_fast(self, x: torch.Tensor, feats: Optional[torch.Tensor], batch_idx: int):
-        B, Ltot, D = x.shape
-        T, S, K = self.context_length, self.prediction_length, self.timesteps
-        device = x.device
-        chunk_len = math.ceil(S / K)
+    #     # 1) chunk boundaries
+    #     chunk_len = math.ceil(S / K)
+    #     starts    = torch.tensor([T + k*chunk_len for k in range(K)], device=device)
+    #     ends      = torch.clamp(starts + chunk_len, max=T+S)
 
-        # 1) mask out future & encode full / masked at t0
-        t0 = torch.zeros(B, dtype=torch.long, device=device)
-        z_full   = self.encoder(x,      t0, features=feats)[0]  # [B, T+S, D]
-        z_masked = self.encoder(x.masked_fill(
-                        torch.arange(Ltot, device=device)[None] >= T, 0),
-                    t0, features=feats)[0]                         
+    #     # 2) masks per chunk
+    #     masks = torch.zeros(K, Ltot, device=device)
+    #     for i, (st, en) in enumerate(zip(starts, ends)):
+    #         masks[i, :st] = 1.0
 
-        # 2) carve out K windows & K targets via unfold
-        #    windows:  shape [B, K,   T, D]
-        #    targets:  shape [B, K, chunk_len, D]
-        windows = z_full.unfold(1, T, chunk_len)[:, :K]            # drop any extra
-        targets = x[:, T:].unfold(1, chunk_len, chunk_len)[:, :K]
+    #     # 3) expand once
+    #     x_exp     = x.unsqueeze(1).expand(-1, K, -1, -1)      # [B, K, Ltot, D]
+    #     noise_exp = torch.randn_like(x_exp)
 
-        # 3) flatten batch×chunks
-        windows_flat = windows.reshape(B*K, T, D)
-        targets_flat = targets.reshape(B*K, chunk_len, D)
+    #     # 4) time indices
+    #     t_chunk = torch.arange(K-1, -1, -1, device=device)    # [K]
 
-        # 4) pick a decreasing t_k for each chunk
-        #    e.g. t_k = K-1, K-2, …, 0
-        tks = (torch.arange(K-1, -1, -1, device=device)
-            .unsqueeze(0).expand(B, K)
-            .reshape(B*K))
+    #     total_loss = 0.0
+    #     # — pick a group size that keeps B*group_size small enough to fit —
+    #     max_chunks_per_group = 8
 
-        # 5) noise & q_sample all chunk‐targets at once
-        noise_flat = torch.randn_like(targets_flat)
-        noisy_flat = self.q_sample(z_start=targets_flat, t=tks, noise=noise_flat)
+    #     for start_chunk in range(0, K, max_chunks_per_group):
+    #         end_chunk = min(K, start_chunk + max_chunks_per_group)
+    #         grp_size  = end_chunk - start_chunk
 
-        # 6) re‐encode each noisy chunk
-        feats_chunks = None
-        if feats is not None:
-            f_chunks = feats[:, T:].unfold(1, chunk_len, chunk_len)[:, :K]
-            feat_flat = f_chunks.reshape(B*K, chunk_len, feats.size(-1))
-        else:
-            feat_flat = None
+    #         # flatten only this group: [B*grp_size, Ltot, D]
+    #         x_flat     = x_exp[:, start_chunk:end_chunk].reshape(B*grp_size, Ltot, D)
+    #         noise_flat = noise_exp[:, start_chunk:end_chunk].reshape(B*grp_size, Ltot, D)
 
-        z_noisy_encoded = self.encoder(noisy_flat, tks, features=feat_flat)[0]  # [B*K, chunk_len, D]
+    #         # timesteps for each of these B*grp_size
+    #         t_flat = t_chunk[start_chunk:end_chunk].repeat_interleave(B)
 
-        # 7) build denoiser input by concatenating windows + re‐encoded noisy
-        inp = torch.cat([
-            windows_flat,
-            z_noisy_encoded
-        ], dim=1)  # [B*K, T+chunk_len, D]
+    #         # mask & noise
+    #         noisy = self.q_sample(x_flat, t_flat, noise_flat)
+    #         mask_grp = masks[start_chunk:end_chunk]             # [grp_size, Ltot]
+    #         mask_flat = mask_grp.unsqueeze(1).expand(-1, B, -1) \
+    #                             .transpose(0,1)              # [B, grp_size, Ltot]
+    #         mask_flat = mask_flat.reshape(B*grp_size, Ltot, 1)  # [B*grp_size, Ltot, 1]
+    #         xk_flat = noisy * mask_flat
 
-        # 8) denoise all at once
-        eps_pred = self.denoiser(inp, tks, 
-                                torch.cat([
-                                    windows_flat if feat_flat is None else feat_flat,
-                                    feat_flat
-                                ], dim=1))  # [B*K, T+chunk_len, D]
-        eps_chunk = eps_pred[:, -chunk_len:, :]  # [B*K, chunk_len, D]
+    #         # flatten feats if present
+    #         feats_flat = None
+    #         if feats is not None:
+    #             feats_grp  = feats.unsqueeze(1) \
+    #                             .expand(-1, K, -1, -1) \
+    #                             [:, start_chunk:end_chunk]
+    #             feats_flat = feats_grp.reshape(B*grp_size, Ltot, feats.shape[-1])
 
-        # 9) compute MSE loss on each chunk‐noise
-        loss = F.mse_loss(eps_chunk, noise_flat, reduction='mean')
+    #         # single pass for this group
+    #         z_flat   = self.encoder(xk_flat,   t_flat, features=feats_flat)[0]
+    #         eps_flat = self.denoiser(z_flat,   t_flat, features=feats_flat)
 
-        # 10) (optional) assemble the denoised future chunks back into z_buf
-        #     you can compute the “z_{t−1}” for each chunk too, if you need
-        #     z_denoised_flat = ...
-        #     new_future = z_denoised_flat.reshape(B, K, chunk_len, D).transpose(1,2).reshape(B, S, D)
-        #     z_buf = torch.cat([z_full[:, :T], new_future], dim=1)
+    #         # posterior-mean
+    #         sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t_flat, noisy.shape )
+    #         sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t_flat, noisy.shape )
+    #         betas_t = extract(self.betas, t_flat, noisy.shape)
+    #         z_den = sqrt_recip_alphas_t * (z_flat - betas_t * eps_flat / sqrt_one_minus_alphas_cumprod_t)                       # [B*K*D, Ltot, D_z]
 
-        return loss
 
-    
+    #         # decode
+    #         xhat_flat = self.decoder(z_den, feats_flat)
+
+    #         # un-flatten to [B, grp_size, Ltot, D]
+    #         eps_u   = eps_flat.view(B, grp_size, Ltot, -1)
+    #         noise_u = noise_flat.view(B, grp_size, Ltot, -1)
+    #         xhat_u  = xhat_flat.view(B, grp_size, Ltot, D)
+    #         x_u     = x_exp[:, start_chunk:end_chunk]           # [B, grp_size, Ltot, D]
+
+    #         # accumulate chunkwise losses
+    #         for local_i, global_i in enumerate(range(start_chunk, end_chunk)):
+    #             st, en = starts[global_i], ends[global_i]
+    #             total_loss += F.mse_loss(eps_u[:, local_i, st:en], noise_u[:, local_i, st:en])
+    #             total_loss += F.mse_loss(xhat_u[:, local_i, st:en], x_u[:, local_i, st:en])
+
+    #     return total_loss / K
     def test_step(self, batch, batch_idx):
         """
         Compute and log evaluation metrics for all modes.
@@ -665,8 +714,7 @@ class ExpDynamight(god_dynamight):
             feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
         else:
             feats = None
-        B = x.size(0)
-
+        by = by.permute(0, 2, 1).reshape(B * C, T, 1)
         # Generate predictions depending on mode
         if self.pretrain_mode:
             # autoencoder reconstructs full sequence
