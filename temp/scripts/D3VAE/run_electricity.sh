@@ -1,36 +1,50 @@
 #!/usr/bin/env bash
 set -e
-export PYTHONPATH="$PWD"
+source venv/bin/activate
 
+GPU_USED=4
 
-ROOT=./temp/datasets/electricity
-CSV=electricity.csv
-IN_DIM=1 #321
-PCT=1.0
+export CUDA_VISIBLE_DEVICES=$GPU_USED
+ROOT=/nethome/aandre8/great_explosion_murder_god_dynamight/temp/datasets/
+DATASET=electricity
+
+IN_DIM=1
+
+PCT=.3
 STEPS=1000
 BETA_END=0.1
+BATCH_SIZE=16
+NUM_WORKERS=0
+
+REPEAT=1 
 
 # fixed context length:
 CTX=96
 
 # list of prediction lengths you want to try:
-PREDS=(96 192)
+PREDS=(96)
 
 # Map task → config file (relative to repo root)
 for PRED in "${PREDS[@]}"; do
-  OUTDIR=./temp/logs/d3vae/d3vae_electricity_ctx${CTX}_pred${PRED}
+  OUTDIR=./temp/logs/d3vae/${DATASET}/ctx${CTX}_pred${PRED}
   mkdir -p "$OUTDIR"
+  rm -f "${OUTDIR}/train.log"
+
   echo "▶︎ D³VAE on ELC: ctx=${CTX}, pred=${PRED} → $OUTDIR"
-  CUDA_VISIBLE_DEVICES=2 python ./exp/D3VAE/main.py \
-    --root_path "$ROOT" \
-    --data_path "$CSV" \
+  python ./exp/D3VAE/main.py \
+    --root_path "${ROOT}/${DATASET}/" \
+    --data_path "${DATASET}.csv" \
+    --batch_size "$BATCH_SIZE" \
+    --num_workers "$NUM_WORKERS" \
     --sequence_length "$CTX" \
     --prediction_length "$PRED" \
     --input_dim "$IN_DIM" \
     --percentage "$PCT" \
     --diff_steps "$STEPS" \
+    --itr "$REPEAT" \
     --beta_end "$BETA_END" \
     --checkpoints "$OUTDIR" \
-    --features S \
-    > "$OUTDIR/train.log" 2>&1
+    --log_dir "${OUTDIR}/train.log" \
+    --features S 
+
 done

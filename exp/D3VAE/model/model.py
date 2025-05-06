@@ -3,14 +3,15 @@
 Authors:
     Li,Yan (liyan22021121@gmail.com)
 """
-import torch.nn.functional as F
+import numpy as np
 import torch
 import torch.nn as nn
-import numpy as np
-from .resnet import Res12_Quadratic
+import torch.nn.functional as F
+
 from .diffusion_process import GaussianDiffusion, get_beta_schedule
-from .encoder import Encoder
 from .embedding import DataEmbedding
+from .encoder import Encoder, NormalDecoder
+from .resnet import Res12_Quadratic
 
 
 class diffusion_generate(nn.Module):
@@ -19,43 +20,57 @@ class diffusion_generate(nn.Module):
         """
         Two main parts are included, the coupled diffusion process is included in the GaussianDiffusion Module, and the bidirection model.
         """
+        emb_dim = args.embedding_dimension
+
+        self.input_size = emb_dim
         self.target_dim = args.target_dim
-        self.input_size = args.embedding_dimension
         self.prediction_length = args.prediction_length
         self.seq_length = args.sequence_length
         self.scale = args.scale
+
         self.rnn = nn.GRU(
             input_size=self.input_size,
             hidden_size=args.hidden_size,
             num_layers=args.num_layers,
             dropout=args.dropout_rate,
-            #batch_first=True,
         )
+
         self.generative = Encoder(args)
+
         self.diffusion = GaussianDiffusion(
             self.generative,
             diff_steps=args.diff_steps,
             beta_end=args.beta_end,
             beta_schedule=args.beta_schedule,
-            scale = args.scale,
+            scale=args.scale,
         )
-        self.projection = nn.Linear(args.embedding_dimension+args.hidden_size, args.embedding_dimension)
-    
+
+        self.projection = nn.Linear(emb_dim + args.hidden_size, emb_dim)
+
     def forward(self, past_time_feat, future_time_feat, t):
         """
         Output the generative results.
         """
-        device = next(self.parameters()).device
-        #print('past_time_feat', past_time_feat.device,device)
-        #device_gen = next(self.generative.parameters()).device
-        #print('generative',device_gen)
-        assert past_time_feat.device   == device, f"past_time_feat on {past_time_feat.device}"
-        assert future_time_feat.device == device, f"future_time_feat on {future_time_feat.device}"
-        assert t.device                == device, f"t on {t.device}"
         time_feat, _ = self.rnn(past_time_feat)
         input = torch.cat([time_feat, past_time_feat], axis=-1)
-        output, y_noisy, total_c = self.diffusion.log_prob(input, future_time_feat, t)
-        return output, y_noisy, total_c
+
+        mu, log_sigma, y_noisy, total_c = self.diffusion.log_prob(
+            input, future_time_feat, t
+        )
+        return mu, log_sigma, y_noisy, total_c
+
+    def pred(self, time_feat):
+        """
+        Output the generative results.
+        """
+
+        input, _ = self.rnn(time_feat)
+        input = torch.cat([input, time_feat], axis=-1)
+        input = input.unsqueeze(1)
+
+        logits, tc = self.generative(input)
+        mu, log_sigma = self.generative.decoder_output(logits)
+        return mu, log_sigma, tc
 
 
 class denoise_net(nn.Module):
@@ -67,26 +82,38 @@ class denoise_net(nn.Module):
         """
         # ResNet that used to calculate the scores.
         self.score_net = Res12_Quadratic(1, 64, 32, normalize=False, AF=nn.ELU())
-        
+
         # Generate the diffusion schedule.
-        sigmas = get_beta_schedule(args.beta_schedule, args.beta_start, args.beta_end, args.diff_steps)
-        alphas = 1.0 - sigmas*0.5
-        self.register_buffer('alphas_cumprod', torch.tensor(np.cumprod(alphas, axis=0)))
-        self.register_buffer('sqrt_alphas_cumprod', torch.tensor(np.sqrt(np.cumprod(alphas, axis=0))))
-        self.register_buffer('sqrt_one_minus_alphas_cumprod', torch.tensor(np.sqrt(1-np.cumprod(alphas, axis=0))))
-        self.register_buffer('sigmas', torch.tensor(1. - self.alphas_cumprod))
-        
+        sigmas = get_beta_schedule(
+            args.beta_schedule, args.beta_start, args.beta_end, args.diff_steps
+        )
+        alphas = 1.0 - sigmas * 0.5
+        alphas_cumprod = torch.tensor(np.cumprod(alphas, axis=0))
+        sqrt_alphas_cumprod = torch.tensor(np.sqrt(np.cumprod(alphas, axis=0)))
+        sqrt_one_minus_alphas_cumprod = torch.tensor(
+            np.sqrt(1 - np.cumprod(alphas, axis=0))
+        )
+        sigmas = torch.tensor(1.0 - alphas_cumprod)
+
+        self.register_buffer("alphas_cumprod", alphas_cumprod)
+        self.register_buffer("sqrt_alphas_cumprod", sqrt_alphas_cumprod)
+        self.register_buffer(
+            "sqrt_one_minus_alphas_cumprod", sqrt_one_minus_alphas_cumprod
+        )
+        self.register_buffer("sigmas", sigmas)
+
         # The generative bvae model.
         self.diffusion_gen = diffusion_generate(args)
-        
+
         # Input data embedding module.
-        self.embedding = DataEmbedding(args.input_dim, args.embedding_dimension, args.freq,
-                                           args.dropout_rate)
-    
+        self.embedding = DataEmbedding(
+            args.input_dim, args.embedding_dimension, args.freq, args.dropout_rate
+        )
+
     def extract(self, a, t, x_shape):
-        """ extract the t-th element from a"""
-        b, *_ = t.shape
+        """extract the t-th element from a"""
         out = a.gather(-1, t)
+        b = t.shape[0]
         return out.reshape((b, *((1,) * (len(x_shape) - 1)))).to(a.device)
 
     def forward(self, past_time_feat, past_time_feat_mark, future_time_feat, t):
@@ -111,36 +138,33 @@ class denoise_net(nn.Module):
            loss: Float
                The loss of score matching.
         """
-        device = next(self.parameters()).device
-        past_time_feat      = past_time_feat.to(device)
-        past_time_feat_mark = past_time_feat_mark.to(device)
-        future_time_feat    = future_time_feat.to(device)
-        t = t.to(device)
         # Embed the original time series.
-        input = self.embedding(past_time_feat,  past_time_feat_mark)  # [B, T, *]
-        output, y_noisy, total_c = self.diffusion_gen(input, future_time_feat, t) 
-        # cr = nn.MSELoss(reduction='mean') 
-        # mse_loss=cr(output.sample(), y_noisy)
-        # mse_loss.backward()
-                #loss1 = - torch.mean(torch.sum(recon, axis=[1, 2, 3]))
-        #check_device(self.diffusion_gen, device)
+        input = self.embedding(past_time_feat, past_time_feat_mark)  # [B, T, *]
+
+        mu, log_sigma, y_noisy, total_c = self.diffusion_gen(input, future_time_feat, t)
+        dec = NormalDecoder(mu, log_sigma)
+
         # Score matching.
         sigmas_t = self.extract(self.sigmas, t, y_noisy.shape)
-        y = future_time_feat.unsqueeze(1).float() 
-        y_noisy1 = output.sample().float().detach()   # now a leaf, no grad
+        y = future_time_feat.unsqueeze(1).float()
+
+        y_noisy1 = dec.sample().float().detach()  # now a leaf, no grad
         y_noisy1 = y_noisy1.requires_grad_(True)
-        E = self.score_net(y_noisy1).sum()  
-        # print("y_noisy1", y_noisy1.device)
-        # print("y", y.device)
-        # print("E", E.device)
+
+        E = self.score_net(y_noisy1).sum()
         grad_x = torch.autograd.grad(E, y_noisy1)[0]
-        #print("grad_x", grad_x.device)
+
         # The Loss of multi-scale score mathching.
-        loss = torch.mean(torch.sum(((y-y_noisy1.detach())+grad_x*0.001)**2*sigmas_t, [1,2,3])).float()
-        #print('loss', loss.device)
+        y_diff = y - y_noisy1.detach()
+        l = (y_diff + grad_x * 0.001) ** 2 * sigmas_t
+        loss = torch.mean(torch.sum(l, [1, 2, 3])).float()
         loss = loss.requires_grad_(True)
-        return  output, y_noisy, total_c, loss
-    
+
+        recon = dec.log_prob(y_noisy)
+        sample = dec.sample()
+
+        return recon, sample, y_noisy, total_c, loss
+
     def pred(self, x, mark):
         """
         generate the prediction by the trained model.
@@ -149,37 +173,21 @@ class denoise_net(nn.Module):
             out: Denoised results, remove the noise from y through score matching.
             tc: Total correlations, indicator of extent of disentangling.
         """
-        
+        # Embed the original time series.
         input = self.embedding(x, mark)
-        x_t, _ = self.diffusion_gen.rnn(input)
-        input = torch.cat([x_t, input], axis=-1)
-        input = input.unsqueeze(1)
 
-        logits, tc = self.diffusion_gen.generative(input)
-        output = self.diffusion_gen.generative.decoder_output(logits)
-        
+        # extract and instanciating the parameters of the generative model
+        mu, log_sigma, tc = self.diffusion_gen.pred(input)
+        dec = NormalDecoder(mu, log_sigma)
+
         # The noisy generative results.
-        y = output.mu.float()
-        
+        y = dec.mu.float()
+
         # Denoising the generatice results
         E = self.score_net(y).sum()
         grad_x = torch.autograd.grad(E, y, create_graph=False)[0]
-        out = y - grad_x*0.001
+        out = y - grad_x * 0.001
         return y, out, tc
-def check_device(model: nn.Module, target_device: torch.device):
-    bad = []
-    for name, param in model.named_parameters():
-        if param.device != target_device:
-            bad.append((name, param.device))
-    for name, buf in model.named_buffers():
-        if buf.device != target_device:
-            bad.append((name, buf.device))
-    if bad:
-        print("FOUND mismatched devices:")
-        for name, dev in bad:
-            print(f"  {name}: {dev}")
-    else:
-        print("All parameters and buffers on", target_device)
 
 
 class Discriminator(nn.Module):
@@ -203,33 +211,23 @@ class Discriminator(nn.Module):
         """
         super(Discriminator, self).__init__()
 
-        # Activation parameters
-        self.neg_slope = neg_slope
-        self.leaky_relu = nn.LeakyReLU(self.neg_slope, True)
-
-        # Module parameters
         self.z_dim = latent_dim
         self.hidden_units = hidden_units
-        # theoretically 1 with sigmoid but gives bad results => use 2 and softmax
-        out_units = out_units
 
-        # Fully connected layers
-        self.lin1 = nn.Linear(self.z_dim, hidden_units)
-        self.lin2 = nn.Linear(hidden_units, hidden_units)
-        self.lin3 = nn.Linear(hidden_units, hidden_units)
-        self.lin4 = nn.Linear(hidden_units, hidden_units)
-        self.lin5 = nn.Linear(hidden_units, hidden_units)
-        self.lin6 = nn.Linear(hidden_units, out_units)
-        self.softmax = nn.Softmax()
+        layers = []
+
+        layers.append(nn.Linear(latent_dim, hidden_units))
+        layers.append(nn.LeakyReLU(negative_slope=neg_slope, inplace=True))
+
+        for _ in range(4):
+            layers.append(nn.Linear(hidden_units, hidden_units))
+            layers.append(nn.LeakyReLU(negative_slope=neg_slope, inplace=True))
+
+        layers.append(nn.Linear(hidden_units, out_units))
+
+        # should be handdled at the level of the loss zith CE
+        layers.append(nn.Softmax())
+        self.model = nn.Sequential(*layers)
 
     def forward(self, z):
-
-        # Fully connected layers with leaky ReLu activations
-        z = self.leaky_relu(self.lin1(z))
-        z = self.leaky_relu(self.lin2(z))
-        z = self.leaky_relu(self.lin3(z))
-        z = self.leaky_relu(self.lin4(z))
-        z = self.leaky_relu(self.lin5(z))
-        z = self.lin6(z)
-
-        return z
+        return self.model(z)

@@ -3,30 +3,39 @@
 Authors:
     Li,Yan (liyan22021121@gmail.com)
 """
+import logging
 import os
+import warnings
+
 import pandas as pd
 import torch
 from torch import nn
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader, Dataset
+from torch.utils.data.dataloader import default_collate as collate_fn
+
 from utils.timefeatures import time_features
-import warnings
-warnings.filterwarnings('ignore')
-from src.utils.augmentation import run_augmentation_single
+
+warnings.filterwarnings("ignore")
+
+# Configure logger
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+
 
 class StandardScaler(object):
 
     def __init__(self):
-        self.mean = 0.
-        self.std = 1.
-    
+        self.mean = 0.0
+        self.std = 1.0
+
     def fit(self, data):
         self.mean = data.mean(axis=0)
-        self.std  = data.std(axis=0)
+        self.std = data.std(axis=0)
 
     def transform(self, data):
         if isinstance(data, torch.Tensor):
             mean = torch.from_numpy(self.mean).to(data.device).type_as(data)
-            std  = torch.from_numpy(self.std).to(data.device).type_as(data)
+            std = torch.from_numpy(self.std).to(data.device).type_as(data)
         else:
             return (data - self.mean) / self.std
         return (data - mean) / std
@@ -34,120 +43,39 @@ class StandardScaler(object):
     def inverse_transform(self, data):
         if isinstance(data, torch.Tensor):
             mean = torch.from_numpy(self.mean).to(data.device).type_as(data)
-            std  = torch.from_numpy(self.std).to(data.device).type_as(data)
+            std = torch.from_numpy(self.std).to(data.device).type_as(data)
             return data * std + mean
         else:
             return data * self.std + self.mean
 
 
-# class Dataset_Custom(Dataset):
-
-#     def __init__(self, root_path, flag='train', size=None, features='S', data_path='ETTh1.csv', target='OT', scale=True,
-#                  inverse=False, timeenc=1, freq='t', cols=None, percentage=0.03):
-#         # size [seq_len, label_len, pred_len]
-#         # info
-#         super().__init__()
-#         self.seq_len = size[0]
-#         self.pred_len = size[1]
-#         # init
-#         assert flag in ['train', 'test', 'val']
-#         type_map = {'train':0, 'val':1, 'test':2}
-#         self.set_type = type_map[flag]
-        
-#         self.features = features
-#         self.target = target
-#         self.scale = scale
-#         self.inverse = inverse
-#         self.timeenc = timeenc
-#         self.freq = freq
-#         self.percentage = percentage
-#         self.cols=cols
-#         self.root_path = root_path
-#         self.data_path = data_path
-#         self.__read_data__()
-
-#     def __read_data__(self):
-#         self.scaler = StandardScaler()
-#         df_raw = pd.read_csv(os.path.join(self.root_path, self.data_path))
-#         length = len( df_raw)*self.percentage
-#         num_train = int(length*0.7)
-#         num_test = int(length*0.2)
-#         num_vali = len(df_raw) - num_train - num_test
-
-#         # num_vali = len(df_raw) - num_train - num_test
-#         border1s = [0, num_train - self.seq_len, len(df_raw) - num_test - self.seq_len]
-#         border2s = [num_train, num_train + num_vali, len(df_raw)]
-#         border1 = border1s[self.set_type]
-#         border2 = border2s[self.set_type]
-        
-#         if self.features == 'M':
-#             cols_data = df_raw.columns[1:]
-#             df_data = df_raw[cols_data]
-#         elif self.features == 'MS':
-#             cols_data = df_raw.columns[1:]
-#             df_data = df_raw[cols_data]
-#         elif self.features == 'S':
-#             df_data = df_raw[[self.target]]
-        
-#         if self.scale:
-#             train_data = df_data[border1s[0]:border2s[0]]
-#             self.scaler.fit(train_data.values)
-            
-#             for i in range(len(self.scaler.std)):
-#                 if self.scaler.std[i] == 0:
-#                     print(i)
-#             # print(len(self.scaler.std))
-#             data = self.scaler.transform(df_data.values)
-#         else:
-#             data = df_data.values
-            
-#         # df_stamp = df_raw[['date']][border1:border2]
-#         # df_stamp['date'] = pd.to_datetime(df_stamp.date)
-#         df_stamp = pd.date_range(start='4/1/2018',periods=border2-border1, freq='H')
-#         data_stamp = time_features(df_stamp, timeenc=self.timeenc, freq=self.freq)
-        
-#         self.data_x = data[border1:border2]
-#         if self.inverse:
-#             self.data_y = df_data.values[border1:border2]
-#         else:
-#             self.data_y = data[border1:border2]
-#         self.data_stamp = data_stamp
-    
-#     def __getitem__(self, index):
-#         s_begin = index
-#         s_end = s_begin + self.seq_len
-#         r_begin = s_end
-#         r_end = r_begin + self.pred_len
-
-#         seq_x = self.data_x[s_begin:s_end]
-#         seq_y = self.data_y[r_begin:r_end, -1:]
-#         seq_x_mark = self.data_stamp[s_begin:s_end]
-#         seq_y_mark = self.data_stamp[r_begin:r_end]
-
-#         return seq_x, seq_y, seq_x_mark, seq_y_mark
-        
-#     def __len__(self):
-#         return len(self.data_x) - self.seq_len - self.pred_len + 1
-
-#     def inverse_transform(self, data):
-#         return self.scaler.inverse_transform(data)
-
-
-
 class Dataset_Custom(Dataset):
 
-    def __init__(self, root_path, flag='train', size=None, features='S', data_path='ETTh1.csv', target='OT', scale=True,
-                 inverse=False, timeenc=1, freq='t', cols=None, percentage=0.03):
+    def __init__(
+        self,
+        root_path,
+        flag="train",
+        size=None,
+        features="S",
+        data_path="ETTh1.csv",
+        target="OT",
+        scale=True,
+        inverse=False,
+        timeenc=1,
+        freq="t",
+        cols=None,
+        percentage=0.03,
+    ):
         # size [seq_len, label_len, pred_len]
         # info
         super().__init__()
         self.seq_len = size[0]
         self.pred_len = size[1]
         # init
-        assert flag in ('train','val','test')
-        type_map = {'train':0, 'val':1, 'test':2}
+        assert flag in ("train", "val", "test")
+        type_map = {"train": 0, "val": 1, "test": 2}
         self.set_type = type_map[flag]
-        self.flag     = flag
+        self.flag = flag
         self.features = features
         self.target = target
         self.scale = scale
@@ -155,7 +83,7 @@ class Dataset_Custom(Dataset):
         self.timeenc = timeenc
         self.freq = freq
         self.percentage = percentage
-        self.cols=cols
+        self.cols = cols
         self.root_path = root_path
         self.data_path = data_path
         self.__read_data__()
@@ -163,30 +91,28 @@ class Dataset_Custom(Dataset):
     def __read_data__(self):
         self.scaler = StandardScaler()
         df_raw = pd.read_csv(os.path.join(self.root_path, self.data_path))
-        length = int(len( df_raw)*self.percentage)
-        N_use   = int(length * self.percentage)
-        num_train = int(N_use*0.7)
-        num_test = int(N_use*0.2)
-        num_vali = N_use - num_train - num_test
-        # num_vali = len(df_raw) - num_train - num_test
-        border1s = [0, num_train-self.seq_len, num_train+num_vali-self.seq_len]
-        border2s = [num_train, num_train+num_vali, num_train+num_vali+num_test]
+        length = int(len(df_raw) * self.percentage)
+        num_train = int(length * 0.7)
+        num_test = int(length * 0.2)
+        num_vali = length - num_train - num_test
+        border1s = [0, num_train - self.seq_len, num_train + num_vali - self.seq_len]
+        border2s = [num_train, num_train + num_vali, num_train + num_vali + num_test]
         border1 = border1s[self.set_type]
         border2 = border2s[self.set_type]
-        
-        if self.features == 'M':
+
+        if self.features == "M":
             cols_data = df_raw.columns[1:]
             df_data = df_raw[cols_data]
-        elif self.features == 'MS':
+        elif self.features == "MS":
             cols_data = df_raw.columns[1:]
             df_data = df_raw[cols_data]
-        elif self.features == 'S':
+        elif self.features == "S":
             df_data = df_raw[[self.target]]
-        
+
         if self.scale:
-            train_data = df_data[border1s[0]:border2s[0]]
+            train_data = df_data[border1s[0] : border2s[0]]
             self.scaler.fit(train_data.values)
-            
+
             for i in range(len(self.scaler.std)):
                 if self.scaler.std[i] == 0:
                     print(i)
@@ -194,39 +120,51 @@ class Dataset_Custom(Dataset):
             data = self.scaler.transform(df_data.values)
         else:
             data = df_data.values
-            
+
         # df_stamp = df_raw[['date']][border1:border2]
         # df_stamp['date'] = pd.to_datetime(df_stamp.date)
-        df_stamp = pd.date_range(start='4/1/2018',periods=border2-border1, freq='H')
+        df_stamp = pd.date_range(start="4/1/2018", periods=border2 - border1, freq="H")
         data_stamp = time_features(df_stamp, timeenc=self.timeenc, freq=self.freq)
-        
+
         self.data_x = data[border1:border2]
         if self.inverse:
             self.data_y = df_data.values[border1:border2]
         else:
             self.data_y = data[border1:border2]
         self.data_stamp = data_stamp
-    
+
     def __getitem__(self, index):
-        s_begin = index
-        s_end = s_begin + self.seq_len
-        r_begin = s_end
-        r_end = r_begin + self.pred_len
+        s_end = index + self.seq_len
+        r_end = s_end + self.pred_len
 
-        seq_x = self.data_x[s_begin:s_end]
-        seq_y = self.data_y[r_begin:r_end, -1:]
-        seq_x_mark = self.data_stamp[s_begin:s_end]
-        seq_y_mark = self.data_stamp[r_begin:r_end]
-
-        seq_x  = torch.from_numpy(seq_x).float()
-        seq_y  = torch.from_numpy(seq_y).float()
-        seq_x_mark = torch.from_numpy(seq_x_mark).float()
-        seq_y_mark = torch.from_numpy(seq_y_mark).float()
+        seq_x = torch.tensor(self.data_x[index:s_end], dtype=torch.float32)
+        seq_y = torch.tensor(self.data_y[s_end:r_end, -1:], dtype=torch.float32)
+        seq_x_mark = torch.tensor(self.data_stamp[index:s_end], dtype=torch.float32)
+        seq_y_mark = torch.tensor(self.data_stamp[s_end:r_end], dtype=torch.float32)
 
         return seq_x, seq_y, seq_x_mark, seq_y_mark
-        
+
     def __len__(self):
         return len(self.data_x) - self.seq_len - self.pred_len + 1
 
     def inverse_transform(self, data):
         return self.scaler.inverse_transform(data)
+
+
+class CachedIterable:
+    def __init__(self, iterable):
+        self.iterable = iterable
+        self.cache = []
+        self._cached = False
+
+    def __len__(self):
+        return len(self.cache) if self._cached else len(self.iterable)
+
+    def __iter__(self):
+        if self._cached:
+            yield from self.cache
+        else:
+            for item in self.iterable:
+                self.cache.append(item)
+                yield item
+            self._cached = True

@@ -3,11 +3,12 @@
 Authors:
     Li,Yan (liyan22021121@gmail.com)
 """
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.utils import weight_norm
-import math
 
 
 class PositionalEmbedding(nn.Module):
@@ -16,73 +17,79 @@ class PositionalEmbedding(nn.Module):
         # Compute the positional encodings once in log space.
         pe = torch.zeros([max_len, d_model], dtype=torch.float32)
 
-        
         position = torch.arange(0, max_len, dtype=torch.float32).unsqueeze(1)
-        div_term = (torch.arange(0, d_model, 2, dtype=torch.float32) * -(math.log(10000.0) / d_model)).exp()
+        div_term = (
+            torch.arange(0, d_model, 2, dtype=torch.float32)
+            * -(math.log(10000.0) / d_model)
+        ).exp()
 
         pe[:, 0::2] = torch.sin(position * div_term)
         pe[:, 1::2] = torch.cos(position * div_term)
 
         pe = pe.unsqueeze(0)
-        self.register_buffer('pe', pe)
-        
+        self.register_buffer("pe", pe)
+
         # 添加一个可训练的参数以确保device属性可用
         self.dummy_param = nn.Parameter(torch.zeros(1))
 
     def forward(self, x):
-        return self.pe[:, :x.shape[1], :].to(self.dummy_param.device)
+        return self.pe[:, : x.shape[1], :].to(self.dummy_param.device)
 
 
 class TokenEmbedding(nn.Module):
     def __init__(self, c_in, d_model):
         super(TokenEmbedding, self).__init__()
         # use padding=1 for kernel_size=3 to preserve length
-        padding = 1  
+        padding = 1
         self.tokenConv = nn.Conv1d(
-            in_channels=c_in, 
+            in_channels=c_in,
             out_channels=d_model,
-            kernel_size=3, 
-            padding=padding, 
-            padding_mode='circular'
+            kernel_size=3,
+            padding=padding,
+            padding_mode="circular",
         )
 
     def forward(self, x):
         # x: [B, T, c_in] → [B, c_in, T]
         x = x.transpose(1, 2)
         # conv over time axis
-        x = self.tokenConv(x)        # [B, d_model, T]
+        x = self.tokenConv(x)  # [B, d_model, T]
         # back to [B, T, d_model]
         return x.transpose(1, 2)
 
 
-
 class TemporalEmbedding(nn.Module):
-    def __init__(self, d_model, freq='h'):
+    def __init__(self, d_model, freq="h"):
         super(TemporalEmbedding, self).__init__()
 
-        minute_size = 4; hour_size = 24
-        weekday_size = 7; day_size = 32; month_size = 13
+        minute_size = 4
+        hour_size = 24
+        weekday_size = 7
+        day_size = 32
+        month_size = 13
 
-        #Embed = FixedEmbedding if embed_type=='fixed' else nn.Embedding
+        # Embed = FixedEmbedding if embed_type=='fixed' else nn.Embedding
         Embed = nn.Embedding
-        if freq == 't':
+        if freq == "t":
             self.minute_embed = Embed(minute_size, d_model)
-            self.fc = nn.Linear(5*d_model, d_model)
+            self.fc = nn.Linear(5 * d_model, d_model)
         else:
-            self.fc = nn.Linear(4*d_model, d_model)
+            self.fc = nn.Linear(4 * d_model, d_model)
         self.hour_embed = Embed(hour_size, d_model)
         self.weekday_embed = Embed(weekday_size, d_model)
         self.day_embed = Embed(day_size, d_model)
         self.month_embed = Embed(month_size, d_model)
-        
+
     def forward(self, x):
         x = x.to(torch.int64)
-        minute_x = self.minute_embed(x[:,:,4]) if hasattr(self, 'minute_embed') else 0.
-        hour_x = self.hour_embed(x[:,:,3])
-        weekday_x = self.weekday_embed(x[:,:,2])
-        day_x = self.day_embed(x[:,:,1])
-        month_x = self.month_embed(x[:,:,0])
-        if hasattr(self, 'minute_embed'):
+        minute_x = (
+            self.minute_embed(x[:, :, 4]) if hasattr(self, "minute_embed") else 0.0
+        )
+        hour_x = self.hour_embed(x[:, :, 3])
+        weekday_x = self.weekday_embed(x[:, :, 2])
+        day_x = self.day_embed(x[:, :, 1])
+        month_x = self.month_embed(x[:, :, 0])
+        if hasattr(self, "minute_embed"):
             out = torch.cat((minute_x, hour_x, weekday_x, day_x, month_x), axis=2)
         else:
             out = torch.cat((hour_x, weekday_x, day_x, month_x), axis=2)
@@ -91,7 +98,7 @@ class TemporalEmbedding(nn.Module):
 
 
 class DataEmbedding(nn.Module):
-    def __init__(self, c_in, d_model, freq='t', dropout=0.1):
+    def __init__(self, c_in, d_model, freq="t", dropout=0.1):
         super(DataEmbedding, self).__init__()
 
         self.value_embedding = TokenEmbedding(c_in=c_in, d_model=d_model)
@@ -100,6 +107,10 @@ class DataEmbedding(nn.Module):
         self.dropout = nn.Dropout(p=dropout)
 
     def forward(self, x, x_mark):
-        x = self.value_embedding(x) + self.temporal_embedding(x_mark) + self.position_embedding(x)
+        x = (
+            self.value_embedding(x)
+            + self.temporal_embedding(x_mark)
+            + self.position_embedding(x)
+        )
         # x = self.value_embedding(x) + self.temporal_embedding(x_mark)
         return self.dropout(x)
