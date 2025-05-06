@@ -303,8 +303,8 @@ class DynamightDisciminator(BackboneModel):
     def forward(self, input, t, features=None):
         if self.training:
             # Create a mask of the same shape as input, with probability p for keeping elements.
-            p_keep = 0.9  # for example, keep 90% of the values
-            mask = (torch.rand_like(input) < p_keep).float()
+            p_keep = 0.6  # for example, keep 90% of the values
+            mask = (torch.zeros_like(input) < p_keep).float()
             input = input * mask
         x = self.input_init(input)  # B, L ,C
         t = self.time_init(self.step_embedding(t))
@@ -599,7 +599,7 @@ class DynamightGaussianEncoder(nn.Module):
         ssm_features = self.main_backbone(x ,t ,features)  # [B, T, hidden_dim]
         mu = self.mu_linear(ssm_features)              
         raw_log_var = self.log_var_linear(ssm_features)
-        log_var = torch.clamp(raw_log_var, min=-16, max=8)
+        log_var = torch.clamp(raw_log_var, min=-8.0, max=8.0)
         
         # Use a softplus-based trick for stability:
         #std = torch.sqrt(log_var)
@@ -658,12 +658,10 @@ class DynamightEncoder(nn.Module):
         """
         # 1. Get SSM features, shape: [B, T, latent_dim]
         ssm_features = self.main_backbone(x, t, features)
-        ssm_features = torch.nan_to_num(ssm_features, nan=0.0, posinf=1e3, neginf=-1e3)
         # 2. Predict mixture parameters
         pi_logits = self.pi_linear(ssm_features)  # [B, T, num_components]
-        pi_logits = pi_logits.clamp(-LOGIT_CLAMP, +LOGIT_CLAMP)
         # print("pi_logits shape:", pi_logits.shape)
-        pi = torch.softmax(pi_logits, dim=-1).clamp(EPS, 1.0 - EPS)      # [B, T, num_components]
+        pi = torch.softmax(pi_logits, dim=-1)     # [B, T, num_components]
         #print("pi shape:", pi.shape)
         # 3. Predict mu and log_var in flattened form then reshape
         B, T, _ = ssm_features.shape
@@ -675,7 +673,7 @@ class DynamightEncoder(nn.Module):
         mu = mu_flat.view(B, T, self.num_components, latent_dim)           # [B, T, K, latent_dim]
         #print("mu shape:", mu.shape)
         log_var = log_var_flat.view(B, T, self.num_components, latent_dim)  # [B, T, K, latent_dim]
-        log_var = torch.clamp(log_var, min=-16.0, max=8.0)
+        log_var = torch.clamp(log_var, min=-8.0, max=8.0)
         #print("log_var shape:", log_var.shape)
         # 4. Compute standard deviation
         std = torch.exp(0.5 * log_var)  # [B, T, K, latent_dim]
@@ -821,16 +819,7 @@ class DPVAEEncoder(nn.Module):
         # reparam sampling: u ~ Uniform(0,1)
         u = torch.rand_like(a).clamp(EPS, 1 - EPS)
         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
-
         v = v.clamp(min=EPS, max=MAX_V)
-        v = torch.nan_to_num(v, nan=0.0, posinf=1.0, neginf=0.0)
-        #v = safe(v, "v")
-        # compute pi via stick-breaking:
-        # π₁ = v₁
-        # π₂ = v₂ (1−v₁)
-        # π₃ = v₃ (1−v₁)(1−v₂)
-        # …
-        # π_K = ∏_{k=1}^{K−1} (1−v_k)
         one_minus_v = 1 - v
         # cumulative product of (1−v) along K axis:
         cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)  # [B,T,K]
@@ -838,14 +827,13 @@ class DPVAEEncoder(nn.Module):
         pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
         denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
         pi = (v * denom).clamp(min=0.0, max=1.0)  # [B,T,K], sums approximately to 1
-        #pi = safe(pi, "pi")
 
         # --- 2) the Gaussian parameters as before ---
         latent_dim = ssm.size(-1)
         mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)
         logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
-        logvar     = torch.clamp(logvar_flat, -12, 8)
-        std        = (0.5 * logvar).exp()
+        log_var = torch.clamp(logvar_flat, min=-8.0, max=8.0)
+        std        = (0.5 * log_var).exp()
 
         # 3) draw a component index per time step
         comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
@@ -856,7 +844,6 @@ class DPVAEEncoder(nn.Module):
         chosen_std = torch.gather(std,   2, idx).squeeze(2)     # [B,T,latent_dim]
         eps        = torch.randn_like(chosen_std)
         z          = chosen_mu + chosen_std * eps
-        #z   = safe(z, "z")
 
-        return z, pi, mu_flat, logvar, idx
+        return z, pi, mu_flat, log_var, idx
 
