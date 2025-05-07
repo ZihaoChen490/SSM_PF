@@ -460,7 +460,7 @@ class god_dynamight(pl.LightningModule):
     #         self.unfreeze_encoder_decoder()
             
             
-    def p_losses_traditional_v2(
+    def cond_step(
         self,
         z_start: torch.Tensor,      # [B, T, C], clean latent (context ∥ future)
         t: torch.Tensor,            # [B], always 1 for one‑step
@@ -1049,7 +1049,7 @@ class god_dynamight(pl.LightningModule):
             elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, x=x)
         elif self.diffusion_mode == "traditional":
             z_true, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
-            elbo_loss, zt, noise = self.p_losses_traditional_v2(z_start, t,z_true,  features, loss_type="l2")
+            elbo_loss, zt, noise = self.cond_step(z_start, t,z_true,  features, loss_type="l2")
         else:
             raise NotImplementedError()
         self.log("diffusion_loss", elbo_loss)
@@ -1205,7 +1205,7 @@ class god_dynamight(pl.LightningModule):
                 else:
                     z_true, pi2, mu2, log_var2, _ = self.encoder(x, t=t_rand, features=features)
 
-                elbo, z_denoised, noise = self.p_losses_traditional_v2(
+                elbo, z_denoised, noise = self.cond_step(
                     z_start, t_rand, z_true, features, loss_type="l2"
                 )
                 # decode forecast

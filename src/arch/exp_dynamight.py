@@ -162,7 +162,7 @@ class ExpDynamight(god_dynamight):
         kl = self._kl_loss(enc, mu, log_var)
         loss = recon + self.adv_weight * adv + 0.8 * kl
         self._log_pretrain(recon, adv, kl)
-        if self.current_epoch % 20  == 1 and batch_idx==0:
+        if self.current_epoch % 2  == 1 and batch_idx==0:
             #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             #meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
             Figure_2_plot_pretrain(self, x, x_recon, features=feats)
@@ -204,7 +204,7 @@ class ExpDynamight(god_dynamight):
         if self.diffusion_mode == "no_latent":
             loss = self.step(x, torch.randint(0, self.timesteps, (B,), device=self.device), feats, loss_mask=(1-mask))
 
-        elif self.diffusion_mode == "traditional":
+        elif self.diffusion_mode == "traditional" or self.diffusion_mode == "reconstruction":
             loss, _, _, stats = self.cond_step(x , feats, batch_idx)
             self.log_dict(stats, on_step=True, prog_bar=False)
 
@@ -395,51 +395,48 @@ class ExpDynamight(god_dynamight):
         if not self.pretrain_mode:
             self.ema.step_ema(self.ema_denoiser, self.denoiser)
         
-    def cond_step(
-        self,
-        x,
-        features ):
+    def cond_step(self,  x,features, batch_idx):
         """
         Single-step guided diffusion loss on the *future* region, plus
         (1) a KL penalty D_KL[q(z_future|.) || N(0,I)]
         (2) an optional reconstruction loss in data space via x_true.
         """
         B = x.size(0)
+        mask = self._mask(x)
+        loss_mask = 1 - mask
         x_ctx = x * mask
         t0 = torch.zeros(B, dtype=torch.long, device=self.device)
         #t = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
         t = torch.randint(0, self.timesteps, (B,), device=self.device)
-        z_k, *_ = self.encoder(x_ctx, t, features=features)
+        z_hat_0, *_ = self.encoder(x_ctx, t0, features=features)
         z_0, *_  = self.encoder(x,    t0, features=features)
-        
-        mask= self._mask(z_0)
-        noise = torch.randn_like(z_0)
-        z_noisy = self.q_sample(z_start=z_0, t=t, noise=noise)
+        noise = torch.randn_like(z_hat_0)
+        z_noisy = self.q_sample(z_start=z_hat_0, t=t, noise=noise)
         pred = self.denoiser(z_noisy, t, features)
-        dsm = F.mse_loss(pred * mask, noise * mask, reduction='mean')
+        dsm = F.mse_loss(pred, noise, reduction='mean')
 
         alpha = extract(self.sqrt_recip_alphas, t, z_noisy.shape)
         beta  = extract(self.betas, t, z_noisy.shape)
         one_m  = extract(self.sqrt_one_minus_alphas_cumprod, t, z_noisy.shape)
-
-        z_denoised = alpha * (z_k - beta * pred) / one_m
+        z_hat_denoised = alpha * (z_noisy - beta * pred) / one_m
+        #rec_pred = self.decoder(z_denoised, features)
+        #rec_data = F.mse_loss(rec_pred, x, reduction="mean")
+        self.guidance_scale = 1e-3
         # 5) DSM (denoising score matching) loss on noise (future only)
         # 6) latent‐space reconstruction: force z_denoised→z_true on future only
-        rec_latent = F.mse_loss((z_denoised - z_0)*mask, torch.zeros_like(z_0), reduction='mean')
+        rec_latent = F.mse_loss(z_hat_denoised , z_0, reduction='mean')
         
-        mu_f = z_denoised.mean(dim=1, keepdim=True)  # or pass mu/log_var in as args
-        logv = ( (z_denoised - mu_f)**2 ).mean(dim=1).log()  # crude estimate
+        mu_f = z_hat_denoised.mean(dim=1, keepdim=True)  # or pass mu/log_var in as args
+        logv = ( (z_hat_denoised - mu_f)**2 ).mean(dim=1).log()  # crude estimate
         # standard formula D_KL(N(mu,σ²)‖N(0,1))
         kl = 0.5 * torch.mean(mu_f**2 + torch.exp(logv) - 1 - logv, dim=[1,2])
         kl = kl.mean()  # scalar
         # 8) data‐space reconstruction (optional)
-        rec_pred = self.decoder(z_denoised, features)
-        rec_data = F.mse_loss(rec_pred, x, reduction="mean")
-        self.guidance_scale = 0.1
-        # 9) total
-        total = dsm + self.guidance_scale * rec_latent + 0.2*kl + rec_data
 
-        return total, z_denoised, z_noisy, {'dsm': dsm, 'rec_latent': rec_latent, 'kl': kl, 'rec_data': rec_data}
+        # 9) total
+        total = dsm + rec_latent*self.guidance_scale + 0.2*kl #* rec_latent + 
+
+        return total, z_hat_denoised, z_noisy, {'dsm': dsm,  'rec_loss': rec_latent} #'rec_latent': rec_latent, 'kl': kl,
         
     def _mask(self, x: torch.Tensor) -> torch.Tensor:
         m = torch.zeros_like(x)
@@ -736,7 +733,7 @@ class ExpDynamight(god_dynamight):
             preds = autoregressive_vali(self, x, feats)
             preds = preds[:, -self.prediction_length:, :]
             true  = by
-        elif self.diffusion_mode == "traditional":
+        elif self.diffusion_mode == "traditional" or self.diffusion_mode == "reconstruction":
             preds = traditional_vali(self, x, feats)
             preds = preds[:, -self.prediction_length:, :]
             true  = by

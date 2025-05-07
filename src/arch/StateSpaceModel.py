@@ -662,6 +662,9 @@ class DynamightEncoder(nn.Module):
         pi_logits = self.pi_linear(ssm_features)  # [B, T, num_components]
         # print("pi_logits shape:", pi_logits.shape)
         pi = torch.softmax(pi_logits, dim=-1)     # [B, T, num_components]
+        pi = torch.clamp(pi, min=1e-6)                  # no zeros or negatives
+        pi = pi / pi.sum(dim=-1, keepdim=True)         # renormalize
+
         #print("pi shape:", pi.shape)
         # 3. Predict mu and log_var in flattened form then reshape
         B, T, _ = ssm_features.shape
@@ -827,7 +830,8 @@ class DPVAEEncoder(nn.Module):
         pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
         denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
         pi = (v * denom).clamp(min=0.0, max=1.0)  # [B,T,K], sums approximately to 1
-
+        pi = torch.clamp(pi, min=1e-6)                  # no zeros or negatives
+        pi = pi / pi.sum(dim=-1, keepdim=True)   
         # --- 2) the Gaussian parameters as before ---
         latent_dim = ssm.size(-1)
         mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)

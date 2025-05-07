@@ -6,6 +6,7 @@ from torch.utils.data import DataLoader
 data_dict = {
     'ETTh1': Dataset_ETT_hour,
     'ETTh2': Dataset_ETT_hour,
+    'ETTh3': Dataset_ETT_hour,
     'ETTm1': Dataset_ETT_minute,
     'ETTm2': Dataset_ETT_minute,
     'custom': Dataset_Custom,
@@ -37,7 +38,7 @@ class CachedIterable:
             self._cached = True
             
 def data_provider(args, flag):
-    data = "custom" if args.data.dataset in {"traffic", "electricity", "weather", "exchange_rate"} else args.data.dataset        
+    data = "custom" if args.data.dataset in {"traffic", "weather2", "electricity", "weather", "exchange_rate"} else args.data.dataset        
     Data = data_dict[data]
     timeenc = 0 if args.data.embed != 'timeF' else 1
 
