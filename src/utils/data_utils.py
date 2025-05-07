@@ -57,11 +57,11 @@ def prepare_train_dataloader(cfg, mode: str = "pretrain"):
             num_rolling_evals = int(len(dataset.test) / len(dataset.train))
             transformed_data = transformation.apply(training_data, is_train=True)
             train_val_splitter = OffsetSplitter(
-                offset=-cfg["prediction_length"] * num_rolling_evals
+                offset=-cfg.data["prediction_length"] * num_rolling_evals
             )
             _, val_gen = train_val_splitter.split(training_data)
             val_data = val_gen.generate_instances(
-                cfg["prediction_length"], num_rolling_evals
+                cfg.data["prediction_length"], num_rolling_evals
             )
             return TrainDataLoader, val_data
         else:
@@ -131,8 +131,8 @@ def prepare_dataset_and_transforms(cfg):
     torch.manual_seed(cfg.seed)
     
     # 获取数据集名称和频率
-    dataset_name = cfg.get("dataset", "traffic")  # 默认使用traffic
-    freq = cfg.get("freq", "H")  # 默认使用1H
+    dataset_name = cfg.data.get("dataset", "traffic")  # 默认使用traffic
+    freq = cfg.data.get("freq", "H")  # 默认使用1H
     
     # 统一使用prediction_length和context_length
     context_length = cfg.data.context_length

@@ -709,7 +709,7 @@ class ExpDynamight(god_dynamight):
             feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
         else:
             feats = None
-        by = by.permute(0, 2, 1).reshape(B * C, T, 1)
+        by = by.permute(0, 2, 1).reshape(B * C, self.prediction_length, 1)
         # Generate predictions depending on mode
         if self.pretrain_mode:
             # autoencoder reconstructs full sequence
