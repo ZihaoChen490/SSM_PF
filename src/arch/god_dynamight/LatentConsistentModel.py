@@ -908,11 +908,11 @@ class god_dynamight(pl.LightningModule):
         # total epochs
         max_epochs = float(self.trainer.max_epochs)
         # define the endpoints of your linear unmask schedule
-        start_unmask = 0.60  # 60% unmasked at epoch=0
-        end_unmask   = 0.35  #  35% unmasked at epoch=max_epochs
+        start_unmask = 0.90  # 60% unmasked at epoch=0
+        end_unmask   = 0.10  #  35% unmasked at epoch=max_epochs
 
         # define a two-cycle period (half the total epochs)
-        period = max_epochs / 2.0
+        period = max_epochs / 7.0
         # wrap the current epoch into [0, period)
         cycle_epoch = float(self.current_epoch) % period
         # normalized progress within the current cycle
