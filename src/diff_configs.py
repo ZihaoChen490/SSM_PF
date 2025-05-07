@@ -71,43 +71,50 @@ residual_block_s4_backbone_large = {
 
 diffusion_config = {
     "backbone_parameters": residual_block_s4_backbone,
-    "timesteps": 25,
+    "timesteps": 15,
     "diffusion_scheduler": linear_beta_schedule,
 }
 diffusion_small_config = {
     "backbone_parameters": residual_block_s4_backbone_small,
-    "timesteps": 25,
+    "timesteps": 15,
     "diffusion_scheduler": linear_beta_schedule,
 }
 
 diffusion_small_configv2 = {
     "backbone_parameters": residual_block_s4_backbone_smallv2,
-    "timesteps": 25,
+    "timesteps": 15,
+    "diffusion_scheduler": linear_beta_schedule,
+}
+
+
+diffusion_small_config_auto = {
+    "backbone_parameters": residual_block_s4_backbone_smallv2,
+    "timesteps": 8,
     "diffusion_scheduler": linear_beta_schedule,
 }
 
 
 diffusion_small_config_dropout = {
     "backbone_parameters": residual_block_s4_backbone_small_dropout01,
-    "timesteps": 25,
+    "timesteps": 15,
     "diffusion_scheduler": linear_beta_schedule,
 }
 
 diffusion_small_config_dropout02 = {
     "backbone_parameters": residual_block_s4_backbone_small_dropout02,
-    "timesteps": 25,
+    "timesteps": 15,
     "diffusion_scheduler": linear_beta_schedule,
 }
 
 diffusion_small_config_dropout03 = {
     "backbone_parameters": residual_block_s4_backbone_small_dropout03,
-    "timesteps": 25,
+    "timesteps": 15,
     "diffusion_scheduler": linear_beta_schedule,
 }
 
 diffusion_large_config = {
     "backbone_parameters": residual_block_s4_backbone_large,
-    "timesteps": 25,
+    "timesteps": 15,
     "diffusion_scheduler": linear_beta_schedule,
 }
 
@@ -159,7 +166,7 @@ backbone_transformer = {
     "d_model": 128,
     "num_layers": 3,
     "nhead": 4,
-    "dim_feedforward": 256,
+    "dim_feedforward": 156,
     "latent_dim": 32,
     "dropout": 0.1,
 }
@@ -191,7 +198,7 @@ encoder_default_kwargs = {
         "d_model":          128,
         "num_layers":       3,
         "nhead":            4,
-        "dim_feedforward":  256,
+        "dim_feedforward":  156,
         "latent_dim":       32,
         "dropout":          0.1,
     },

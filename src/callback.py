@@ -484,6 +484,8 @@ class EvalExpPretrainCallback(Callback):
                 bx, by, x_mark, y_mark = [a.float().to(device) for a in batch]
                 dec_inp = torch.cat([by[:, : self.label_len, :], torch.zeros_like(by[:, -self.prediction_length :, :])], dim=1).to(device)
                 x_in = torch.cat([bx, dec_inp], dim=1)
+                if pl_module.diffusion_mode == "reconstruction":
+                    x_in = torch.cat([bx, by], dim=1)
                 B, T, C = x_in.shape
                 x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
                 t = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
@@ -526,8 +528,12 @@ class EvalExpPretrainCallback(Callback):
                         out   = pl_module.decoder(z, f)
                         out   = out[:, -self.prediction_length:, :]           # [B*B_chunk, pred_len, 1]
                     else:
+                        if pl_module.diffusion_mode == "autoregressive":
+                            # autoregressive inference
+                            out = autoregressive_vali(pl_module, x_chunk, f)
+                        elif pl_module.diffusion_mode == "diffusion" or pl_module.diffusion_mode == "reconstruction":
                         # your diffusion or finetune logic...
-                        out = traditional_vali(pl_module, x_chunk, f)
+                            out = traditional_vali(pl_module, x_chunk, f)
                         out = out[:, -self.prediction_length:, :]
 
                     # reshape back to [B, pred_len, B_chunk]

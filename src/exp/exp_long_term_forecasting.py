@@ -188,7 +188,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # load data
         _, train_loader = self._get_data('train')
         val_dataset, val_loader   = self._get_data('val')
-        test_dataset, test_loader  = self._get_data('test')
+        if self.args.train.use_validation_set:
+            test_dataset, test_loader  = self._get_data('test')
         val_loader   = val_loader if self.args.train.use_validation_set else None
 
         # set model modes
@@ -205,17 +206,19 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             monitor, max_epochs = 'val_finetune_loss', self.args.finetune.get('epochs', 1000)
         else:
             raise ValueError(f"Unknown mode: {mode}")
-        eval_cb = EvalExpPretrainCallback(
-            test_loader=test_loader,
-            val_dataset=val_dataset,                # not used here
-            context_length=self.args.data.context_length,
-            prediction_length=self.args.data.prediction_length,
-            eval_every=5,
-            save_dir=self.save_dir,
-            mode =mode,
-            test_data = test_dataset,
-        )
-        cbs =[eval_cb]
+        cbs = []
+        if self.args.train.use_validation_set:
+            eval_cb = EvalExpPretrainCallback(
+                test_loader=test_loader,
+                val_dataset=val_dataset,                # not used here
+                context_length=self.args.data.context_length,
+                prediction_length=self.args.data.prediction_length,
+                eval_every=50,
+                save_dir=self.save_dir,
+                mode =mode,
+                test_data = test_dataset,
+            )
+            cbs =[eval_cb]
         ckpt_cb = ModelCheckpoint(
             dirpath=self.save_dir,
             filename=f"{mode}-best",
@@ -257,12 +260,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             strategy="ddp" if self.args.device_config.use_multi_gpu else None,  # ℹ️ :contentReference[oaicite:1]{index=1}
             enable_progress_bar=True,
             gradient_clip_val=self.args.get("gradient_clip_val", None),
-            log_every_n_steps=10,
+            log_every_n_steps=100,
             precision=32,
-            check_val_every_n_epoch=10,
-            limit_train_batches=1000,  # <-- ADD THIS
-            limit_val_batches=100,     # optionally limit validation batches
-            )
+            check_val_every_n_epoch=50 if self.args.train.use_validation_set else 0,
+            limit_train_batches=100,  # <-- ADD THIS
+            limit_val_batches=5 if self.args.train.use_validation_set else 0,      )
         # 5) at this point `self.model` already has the best weights loaded; if you want the path:
         best_path = ckpt_cb.best_model_path
         print("🎉 best model saved at:", best_path)
