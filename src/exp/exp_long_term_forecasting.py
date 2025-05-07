@@ -414,8 +414,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     else:
                         features  = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])  
                     if mode == "pretrain":
-                        t0 = torch.zeros(x.shape[0], dtype=torch.long, device=self.device)
-                        z_start, *_ = self.model.encoder(x, t=t0, features=features)
+                        t = torch.full((x.shape[0],),self.model.timesteps - 1, dtype=torch.long,device=self.device)
+                        z_start, *_ = self.model.encoder(x, t=t, features=features)
                         outputs = self.model.decoder(z_start,features)
 
                     elif mode == "diffusion" or mode == "finetune":

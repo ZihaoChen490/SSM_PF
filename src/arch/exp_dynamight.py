@@ -146,26 +146,28 @@ class ExpDynamight(god_dynamight):
         # print('feats.shape',feats.shape)
         B = x.size(0)        
         x_masked = x.clone()
-        if torch.rand(1).item() < self.mask_prob():
-            x_masked[:, -self.prediction_length:, :] = 0
-            t = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
-        else:
-            t = torch.zeros(B, dtype=torch.long, device=self.device)
-
+        #if torch.rand(1).item() < self.mask_prob():
+        x_masked[:, -self.prediction_length:, :] = torch.randn_like(x[:, -self.prediction_length:, :])
+        t0 = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
+        tk = torch.zeros(B, dtype=torch.long, device=self.device)
         # encode & reconstruct
-        outputs = self.encoder(x_masked, t=t, features=feats)
-        z, *enc = outputs
-        mu, log_var = enc[-2], enc[-1]
-        x_recon = self.decoder(z, feats)
-        recon = F.mse_loss(x_recon, x) #F.mse_loss(x_recon, x) + 
-        adv = self._adv_loss(x, x_recon, t)
-        kl = self._kl_loss(enc, mu, log_var)
+        outputs_0 = self.encoder(x, t=t0, features=feats)
+        z_0, *enc_0 = outputs_0
+        outputs_k = self.encoder(x_masked, t=tk, features=feats)
+        z_k, *enc_k = outputs_k
+        mu_0, log_var_0 = enc_0[-2], enc_0[-1]
+        mu_k, log_var_k = enc_k[-2], enc_k[-1]
+        x_recon_0 = self.decoder(z_0, feats)
+        x_recon_k = self.decoder(z_k, feats)
+        recon = F.mse_loss(x_recon_0, x) + F.mse_loss(x_recon_k, x) 
+        adv = self._adv_loss(x, x_recon_0, t0)
+        kl = self._kl_loss(enc_k, mu_k, log_var_k)
         loss = recon + self.adv_weight * adv + 0.8 * kl
         self._log_pretrain(recon, adv, kl)
         if self.current_epoch % 2  == 1 and batch_idx==0:
             #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             #meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
-            Figure_2_plot_pretrain(self, x, x_recon, features=feats)
+            Figure_2_plot_pretrain(self, x, x_recon_k, features=feats)
         return loss
 
     def _log_pretrain(self, recon, adv, kl):

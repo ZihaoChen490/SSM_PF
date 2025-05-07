@@ -277,7 +277,7 @@ class god_dynamight(pl.LightningModule):
         if self.pretrain_mode:
             # extract inputs → run VAE encode/decode
             x, _, features = self._extract_features(batch)
-            t=torch.zeros(x.size(0), dtype=torch.long, device=x.device)
+            t=torch.full(x.size(0), dtype=torch.long, device=x.device)
             x_masked = x.clone()
             x_masked[:, -self.prediction_length:, :] = torch.zeros_like(x_masked[:, -self.prediction_length:, :])
             z_start, pi, mu, log_var, comp_idx = self.encoder(x_masked, t=t, features=features)   
