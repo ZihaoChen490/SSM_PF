@@ -964,7 +964,7 @@ class god_dynamight(pl.LightningModule):
         # reconstruction on final decoded
         recon_loss = torch.nn.functional.l1_loss(x_recon, x_unmasked, reduction='mean')
         # adversarial
-        eps = 1e-22
+        eps = 1e-10
         real_logits, D_real = self.discriminator(x_unmasked, t)
         fake_logits, D_fake = self.discriminator(x_recon.detach(), t)
         adv_loss = -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
@@ -1094,7 +1094,7 @@ class god_dynamight(pl.LightningModule):
         # self.weighted_loss = (mse_loss_sample * weight_mask).mean()
         # recon_loss = self.weighted_loss
 
-        eps = 1e-32
+        eps = 1e-10
         real_logits, D_real = self.discriminator(x_unmasked, t)
         fake_logits, D_fake = self.discriminator(x_recon.detach(), t)
         adv_loss = -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
