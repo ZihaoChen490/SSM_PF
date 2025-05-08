@@ -157,16 +157,16 @@ class ExpDynamight(god_dynamight):
         z_k, *enc_k = outputs_k
         mu_0, log_var_0 = enc_0[-2], enc_0[-1]
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
-        rep_weight = 1e-2
-        repulsion = self._repulsion_loss(mu_k) * rep_weight
+        rep_weight = 1e-1
+        repulsion = self._repulsion_loss(mu_k) + self._repulsion_loss(mu_0) 
         x_recon_0 = self.decoder(z_0, feats)
         x_recon_k = self.decoder(z_k, feats)
         recon = 0.5* F.mse_loss(x_recon_0, x) + F.mse_loss(x_recon_k, x)
         adv = self._adv_loss(x, x_recon_k, t0,feats)
         kl = self._kl_loss(enc_k, mu_k, log_var_k)
-        loss = recon + self.adv_weight * adv + 0.8 * kl + + rep_weight * repulsion
+        loss = recon + self.adv_weight * adv + 0.8 * kl #+  rep_weight * repulsion
         self._log_pretrain(recon, adv, kl)
-        if self.current_epoch % 50  == 1 and batch_idx==0:
+        if self.current_epoch % 5  == 1 and batch_idx==0:
             #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             #meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
             Figure_2_plot_pretrain(self, x, x_recon_k, features=feats)
