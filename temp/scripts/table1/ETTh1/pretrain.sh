@@ -36,6 +36,7 @@ for pred_length in 336; do
         --config-name train_ETTh1 \
         run_mode=pretrain \
         device_config.device=cuda:0 \
+        pretrain.load_pretrain_epochs=150 \
         device_config.use_multi_gpu=false \
         model.encoder_type=${encoder_type} \
         seed=${seed} \

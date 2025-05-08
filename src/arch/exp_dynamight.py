@@ -113,7 +113,7 @@ class ExpDynamight(god_dynamight):
         self.inverse = inverse
         self.diffusion_mode = diffusion_mode
         print(f"Diffusion mode is: {self.diffusion_mode}")
-        self.ema = EMA(beta=0.995)
+        self.ema = EMA(beta=0.9999)
         #self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
         # for p in self.ema_denoiser.parameters():
         #     p.requires_grad_(False)
@@ -157,18 +157,47 @@ class ExpDynamight(god_dynamight):
         z_k, *enc_k = outputs_k
         mu_0, log_var_0 = enc_0[-2], enc_0[-1]
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
+        rep_weight = 1e-2
+        repulsion = self._repulsion_loss(mu_k) * rep_weight
         x_recon_0 = self.decoder(z_0, feats)
         x_recon_k = self.decoder(z_k, feats)
         recon = 0.5* F.mse_loss(x_recon_0, x) + F.mse_loss(x_recon_k, x)
         adv = self._adv_loss(x, x_recon_k, t0,feats)
         kl = self._kl_loss(enc_k, mu_k, log_var_k)
-        loss = recon + self.adv_weight * adv + 0.8 * kl
+        loss = recon + self.adv_weight * adv + 0.8 * kl + + rep_weight * repulsion
         self._log_pretrain(recon, adv, kl)
         if self.current_epoch % 50  == 1 and batch_idx==0:
             #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             #meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
             Figure_2_plot_pretrain(self, x, x_recon_k, features=feats)
         return loss
+
+
+    def _repulsion_loss(self, mu_k: torch.Tensor) -> torch.Tensor:
+        """
+        Encourage the K component means to stay well separated.
+        mu_k: [B, T, K, D] tensor of Gaussian‐mixture means.
+        Returns a scalar “repulsion” penalty.
+        """
+        # collapse batch+time dims → [N, K, D] where N = B*T
+        B, T, K, D = mu_k.shape
+        m = mu_k.view(B * T, K, D)       # [N, K, D]
+
+        # average each component’s mean across N → [K, D]
+        m_bar = m.mean(dim=0)            # [K, D]
+
+        # pairwise squared distances between component means
+        # diff[i,j,:] = m_bar[i,:] - m_bar[j,:]
+        diff   = m_bar.unsqueeze(1) - m_bar.unsqueeze(0)  
+        dist2  = (diff**2).sum(-1)        # [K, K]
+
+        # zero‐out diagonal (ignore self‐distance)
+        eye    = torch.eye(K, device=dist2.device)
+        dist2  = dist2 + eye * 1e6
+
+        # repulsion = mean(1 / dist^2)
+        rep    = (1.0 / dist2).mean()
+        return rep
 
     def _log_pretrain(self, recon, adv, kl):
         self.log("ae_recon_loss", recon)
@@ -628,7 +657,7 @@ class ExpDynamight(god_dynamight):
         # Generate predictions depending on mode
         if self.pretrain_mode:
             # autoencoder reconstructs full sequence
-            t0 = torch.full((B,),self.timesteps - 1, dtype=torch.long, device=self.device)
+            t0 = torch.full((x.size(0),),self.timesteps - 1, dtype=torch.long, device=self.device)
             z, *_ = self.encoder(x, t=t0, features=feats)
             preds = self.decoder(z, feats)
             true = x

@@ -197,9 +197,13 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         self.model.joint_finetune_mode = (mode=='finetune')
         # callbacks & epochs
         os.makedirs(self.save_dir, exist_ok=True)
+        ckpt_resume= None
         if mode == 'pretrain':
             monitor, max_epochs = 'val_pretrain_loss', self.args.pretrain.get('epochs', 1000)
-            print('epochs', max_epochs)
+            if self.args.pretrain.get("load_pretrain_epochs",None):
+                load_epochs = self.args.pretrain.get("load_pretrain_epochs",None)
+                ckpt_resume = f"{self.save_dir}/pretrain/pretrain-epoch={load_epochs-1:02d}.ckpt"
+                print('we load pretrain epochs:', load_epochs)
         elif mode == 'diffusion':
             monitor, max_epochs = 'diffusion_loss', self.args.diffusion.get('epochs', 1000)
         elif mode == 'finetune': 
@@ -248,6 +252,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         else:
             device_name = [int(self.args.device_config.device.split(':')[-1])]
         # trainer
+
         trainer = pl.Trainer(
             logger=wandb_logger,
             default_root_dir=self.save_dir,
@@ -280,7 +285,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 trainer.test(self.model, dataloaders=test_loader)
             else:
                 print(f"Starting pretraining for {max_epochs} epochs…")
-                trainer.fit(self.model, train_loader, val_loader)
+                if ckpt_resume:
+                    print(f"Continue training after checkpoint: {ckpt_resume}")
+                    trainer.fit(self.model, train_loader, val_loader, ckpt_path=ckpt_resume)
+                else:
+                    trainer.fit(self.model, train_loader, val_loader)
                 trainer.test(self.model, dataloaders=test_loader)
 
         elif mode == "diffusion" or mode == "finetune":
@@ -349,6 +358,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     self.model.pretrain_mode = False
                     if mode == "finetune":
                         self.model.joint_finetune_mode = True
+                
                 trainer.fit(self.model, train_loader, val_loader)
                 trainer.test(self.model, dataloaders=test_loader)
 
