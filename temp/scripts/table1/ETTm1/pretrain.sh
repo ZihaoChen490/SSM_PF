@@ -1,6 +1,6 @@
 # 设置基础参数
 context_length=96
-device_id=1 # 使用GPU 5
+device_id=2 # 使用GPU 5
 seed=42     # 设置随机种子
 
 # 设置数据集参数
@@ -11,7 +11,7 @@ features="M"  # 多变量模式
 dataset="ETTm1"  # 数据集名称
 
 
-for pred_length in 720; do
+for pred_length in 192; do
 # 运行预训练d
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/ETTm1_pred${pred_length}_cont${context_length}_s${seed}_M
@@ -38,7 +38,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_components=10 \
     train.max_epochs=400 \
     pretrain.epochs=400 \
-    pretrain.load_pretrain_epochs=35 \
+    pretrain.load_pretrain_epochs=65 \
     diffusion.epochs=100 \
     finetune.epochs=100 \
     train.learning_rate=1e-3 \

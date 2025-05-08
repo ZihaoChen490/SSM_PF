@@ -23,11 +23,12 @@ def traditional_vali(model, x, features):
         #t =  torch.full((x.shape[0],), model.timesteps, dtype=torch.long, device=x.device)
         t0 = torch.zeros(x.shape[0], dtype=torch.long, device=x.device)
         z_start, *_ = model.encoder(x, t=t0, features=features)
-        time = torch.full((x.shape[0],), model.timesteps, dtype=torch.long, device=x.device)
+        #time = torch.full((x.shape[0],), model.timesteps, dtype=torch.long, device=x.device)
         #torch.full((observation_mask.shape[0],), i, device=model.device, dtype=torch.long)
         for i in reversed(range(0, model.timesteps)):
             if not model.noise_observed:
                 seq = z_start + seq * loss_mask
+            time = torch.full((observation_mask.shape[0],), i, device=model.device, dtype=torch.long)
             seq = model.p_sample(seq, time,i,features,)            
             
         outputs = model.decoder(seq,features)

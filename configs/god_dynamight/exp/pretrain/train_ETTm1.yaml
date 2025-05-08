@@ -5,7 +5,7 @@ diffusion_config: diffusion_small_config
 # === Model ===
 model:
   type: exp_dynamight
-  encoder_type: mixture
+  encoder_type: dpvae
   encoder_kwargs:
   params:
     hidden_size:       128       # number of hidden units in SSM blocks

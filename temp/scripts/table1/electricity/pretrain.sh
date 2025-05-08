@@ -12,14 +12,14 @@ features="M"  # 多变量模式
 dataset="electricity"  # 数据集名称
 
 # 运行预训练
-for pred_length in 720; do
+for pred_length in 96; do
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/electricity_pred${pred_length}_cont${context_length}_s${seed}_M
 mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_electricity \
-    run_mode=pretrain \
+    run_mode=test_pretrain \
     model.encoder_type=mixture \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \
@@ -34,8 +34,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.hidden_size=128 \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
-    train.max_epochs=200 \
-    pretrain.epochs=200 \
+    train.max_epochs=600 \
+    pretrain.epochs=600 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=1.0 \
     train.use_validation_set=true \
