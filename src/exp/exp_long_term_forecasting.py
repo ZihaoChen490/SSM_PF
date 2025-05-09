@@ -269,9 +269,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             gradient_clip_val=self.args.get("gradient_clip_val", None),
             log_every_n_steps=100,
             precision=32,
-            check_val_every_n_epoch=3 if self.args.train.use_validation_set else 0,
-            limit_train_batches=200,  # <-- ADD THIS
-            limit_val_batches=10 if self.args.train.use_validation_set else 0 )
+            check_val_every_n_epoch=10 if self.args.train.use_validation_set else 0,
+            limit_train_batches=200)
         best_path = ckpt_cb.best_model_path
         print("🎉 best model saved at:", best_path)
 

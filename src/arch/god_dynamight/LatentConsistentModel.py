@@ -1310,13 +1310,6 @@ class god_dynamight(pl.LightningModule):
         prior = data["past_target"][:, : -self.context_length]
         context = data["past_target"][:, -self.context_length :]
         context_observed = data["past_observed_values"][:, -self.context_length : ]
-        # print('prior', prior.shape)
-        # print('context_observed', context_observed.shape)
-        # print('context', context.shape)
-        # print('data["past_target"]', data["past_target"].shape)
-        # print('data["past_observed_values"]', data["past_observed_values"].shape)
-        # print('future_target', data["future_target"].shape)
-        # print('context', context.shape)
         if self.normalization == "zscore":
             scaled_context, scale = self.scaler(context, context_observed, data["stats"])
         else:

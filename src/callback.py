@@ -483,10 +483,10 @@ class EvalExpPretrainCallback(Callback):
         with torch.no_grad():
             for batch in test_loader:
                 bx, by, x_mark, y_mark = [a.float().to(device) for a in batch]
-                dec_inp = torch.cat([by[:, : self.label_len, :], torch.zeros_like(by[:, -self.prediction_length :, :])], dim=1).to(device)
+                dec_inp = torch.cat([torch.zeros_like(by[:, -self.prediction_length :, :])], dim=1).to(device)
                 x_in = torch.cat([bx, dec_inp], dim=1)
-                if pl_module.diffusion_mode == "reconstruction":
-                    x_in = torch.cat([bx, by], dim=1)
+                # if pl_module.diffusion_mode == "reconstruction":
+                #     x_in = torch.cat([bx, by], dim=1)
                 B, T, C = x_in.shape
                 x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
                 t = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
@@ -509,20 +509,16 @@ class EvalExpPretrainCallback(Callback):
                     # slice out chunk and reshape to [B*B_chunk, seq, 1]
                     x_chunk = x_in[..., start:end]                           # [B, seq, B_chunk]
                     x_chunk = x_chunk.permute(0, 2, 1).reshape(-1, T+0, 1)    # [B*B_chunk, seq, 1]
-
                     # slice true y for this chunk
                     y_chunk = by[:, -self.prediction_length:, start:end]     # [B, pred_len, B_chunk]
-
                     # prepare features if needed
                     if features is not None:
                         f = features.unsqueeze(1).expand(-1, B_chunk, -1, -1)
                         f = f.reshape(-1, f.shape[2], f.shape[3])           # [B*B_chunk, feat_seq, feat_dim]
                     else:
                         f = None
-
                     # time tokens
                     t0 = torch.zeros(x_chunk.size(0), dtype=torch.long, device=device)
-
                     # forward pass (switch on your mode)
                     if self.mode == "pretrain":
                         z, *_ = pl_module.encoder(x_chunk, t=t0, features=f)
@@ -530,26 +526,21 @@ class EvalExpPretrainCallback(Callback):
                         out   = out[:, -self.prediction_length:, :]           # [B*B_chunk, pred_len, 1]
                     else:
                         if pl_module.diffusion_mode == "autoregressive":
-                            # autoregressive inference
                             out = autoregressive_vali(pl_module, x_chunk, f)
                         elif pl_module.diffusion_mode == "diffusion" or pl_module.diffusion_mode == "reconstruction":
-                        # your diffusion or finetune logic...
                             out = traditional_vali(pl_module, x_chunk, f)
+                        elif pl_module.diffusion_mode == "no_latent":
+                            out = no_latent_vali(pl_module, x_chunk, f)
                         out = out[:, -self.prediction_length:, :]
-
                     # reshape back to [B, pred_len, B_chunk]
                     out = out.cpu().numpy().reshape(-1, B_chunk, self.prediction_length, 1)
                     out = out.transpose(0,2,1,3).reshape(-1, self.prediction_length, B_chunk)
-
                     y_chunk = y_chunk.cpu().numpy()                         # [B, pred_len, B_chunk]
-
                     batch_preds.append(out)
                     batch_trues.append(y_chunk)
-
                 # concatenate all channel‐chunks back to [B, pred_len, C]
                 batch_preds = np.concatenate(batch_preds, axis=-1)
                 batch_trues = np.concatenate(batch_trues, axis=-1)
-
                 # inverse‐scale if needed
                 if test_data and test_data.scale and pl_module.inverse:
                     shp = batch_trues.shape
@@ -569,8 +560,7 @@ class EvalExpPretrainCallback(Callback):
                 #     batch_y = batch_y.detach().cpu().numpy()
                 # elif self.mode == "diffusion" or self.mode == "finetune":
                 #     diffusion_mode = pl_module.diffusion_mode
-                #     if diffusion_mode == "no_latent":
-                #         outputs = no_latent_vali(pl_module, x, features)
+
                 #     elif diffusion_mode == "traditional":
                 #         outputs =traditional_vali(pl_module, x, features)
                 #     elif pl_module.diffusion_mode == "autoregressive":

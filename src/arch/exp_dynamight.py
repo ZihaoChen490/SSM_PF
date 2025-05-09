@@ -169,7 +169,7 @@ class ExpDynamight(god_dynamight):
         kl = self._kl_loss(enc_k, mu_k, log_var_k)
         loss = recon + self.adv_weight * adv + 0.8 * kl #+  rep_weight * repulsion
         self._log_pretrain(recon, adv, kl)
-        if self.current_epoch % 3  == 1 and batch_idx==0:
+        if self.current_epoch % 30  == 1 and batch_idx==0:
             #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             #meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
             Figure_2_plot_pretrain(self, x, x_recon_0, features=feats)
@@ -660,10 +660,10 @@ class ExpDynamight(god_dynamight):
         # Generate predictions depending on mode
         if self.pretrain_mode:
             # autoencoder reconstructs full sequence
-            t0 = torch.full((x.size(0),),self.timesteps - 1, dtype=torch.long, device=self.device)
+            t0 = torch.zeros((x.size(0),), 0, dtype=torch.long, device=self.device)
             z, *_ = self.encoder(x, t=t0, features=feats)
             preds = self.decoder(z, feats)
-            true = x
+            true  = by
         elif self.joint_finetune_mode:
             # use joint reconstruction
             output = self._finetune_step(x, feats, batch_idx)
@@ -678,7 +678,7 @@ class ExpDynamight(god_dynamight):
                 seq = self.p_sample(seq,
                     torch.full((x.size(0),), i, device=self.device, dtype=torch.long), i, feats)
             preds = seq[:, -self.prediction_length:, :]
-            true = by
+            true  = by
         elif self.diffusion_mode == "no_latent_auto":
             preds = autoregressive_vali(self, x, feats)
             preds = preds[:, -self.prediction_length:, :]

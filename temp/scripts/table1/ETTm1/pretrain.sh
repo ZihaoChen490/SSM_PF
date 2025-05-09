@@ -21,8 +21,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-name train_ETTm1 \
     run_mode=pretrain \
     model.encoder_type=mixture \
-    model.params.diffusion_mode=traditional \
     pretrain.load_pretrain_epochs=50 \
+    model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
@@ -39,7 +39,6 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_components=10 \
     train.max_epochs=400 \
     pretrain.epochs=400 \
-    pretrain.load_pretrain_epochs=50 \
     diffusion.epochs=100 \
     finetune.epochs=100 \
     train.learning_rate=1e-3 \
