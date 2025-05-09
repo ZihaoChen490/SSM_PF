@@ -6,19 +6,21 @@ import torch
 import wandb
 import imageio
 from src.data import pad_frame_to_multiple
-from src.utils import get_lags_for_freq, extract
+
 import os
 import logging
 logging.getLogger("matplotlib.animation").setLevel(logging.WARNING)
+from src.utils.tools import extract
+
+import os
+import numpy as np
+import matplotlib.pyplot as plt
+import torch
+from pathlib import Path
+import wandb
 
 
 def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=None, zt=None, x_noisy=None):
-    import os
-    import numpy as np
-    import matplotlib.pyplot as plt
-    import torch
-    from pathlib import Path
-    import wandb
 
     sample_idx = 0
     with torch.no_grad():
@@ -636,6 +638,8 @@ def animate_full_latent_evolution_v2(x_original, x_recon, chosen_mu, mu, pi, log
     ani = animation.FuncAnimation(fig, update, frames=T, init_func=init, blit=True, interval=100)
     plt.close(fig)
     return ani
+
+
 
 def autoregressive_stitching_reconstruction(model, x, z_start, features, device):
     """

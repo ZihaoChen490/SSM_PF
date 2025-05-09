@@ -1,30 +1,18 @@
 import torch
 from pathlib import Path
-from gluonts.dataset.loader import InferenceDataLoader
-from gluonts.itertools import Cached
-from gluonts.torch.batchify import batchify
-from src.utils import create_splitter
-
-from gluonts.dataset.split import OffsetSplitter
 
 from src import diff_configs
 from src.arch.god_dynamight import god_dynamight
 from src.utils.train_utils import create_transforms_multifeatures,create_transforms
-from src.data import get_gts_dataset, timestamp_to_index, get_gts_dataset_csv
+from src.data.data_factory import data_provider
 
 import numpy as np
 import pandas as pd
 
-
-
-
-from gluonts.dataset.loader import TrainDataLoader
-from gluonts.dataset.common import Cached
-from gluonts.torch.batchify import batchify
 from torch.utils.data import DataLoader
 from src.exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
-from src.data.data_factory import data_provider
 from src.arch.exp_dynamight import ExpDynamight
+
 def prepare_train_dataloader(cfg, mode: str = "pretrain"):
     """
     Return a training DataLoader for:
@@ -38,6 +26,13 @@ def prepare_train_dataloader(cfg, mode: str = "pretrain"):
     
     # 2) for GluonTS branch:
     if cfg.model.type == "god_dynamight":
+        from gluonts.dataset.split import OffsetSplitter
+        from gluonts.dataset.loader import InferenceDataLoader, TrainDataLoader
+        from gluonts.dataset.common import Cached
+        from gluonts.torch.batchify import batchify
+        from src.utils.train_utils import create_splitter
+        from src.data import get_gts_dataset, timestamp_to_index, get_gts_dataset_csv
+
         training_data, transformed_data, dataset, model_obj, transformation = prepare_dataset_and_transforms(cfg)
         # use same splitter for all three train-modes (pretrain, diffusion, finetune)
         splitter = create_splitter(
@@ -166,6 +161,7 @@ def prepare_dataset_and_transforms(cfg):
         
     else:
         # GluonTS模式：使用标准数据集加载
+        from gluonts.dataset.split import OffsetSplitter
         dataset = get_gts_dataset(dataset_name, prediction_length=prediction_length)
         print('dataset.metadata.freq:',dataset.metadata.freq)
         print('freq',freq)
@@ -296,7 +292,6 @@ def prepare_test_dataloader(config, is_train=False):
         _, test_loader = data_provider(config, flag="test")
         model = create_dynamight_model(config)
         model.to(device)
-
         return test_loader, model, device, save_dir
 
     else:
@@ -305,7 +300,11 @@ def prepare_test_dataloader(config, is_train=False):
         training_data, transformed_data, dataset, model, transformation = (
             prepare_dataset_and_transforms(config)
         )
-
+        from gluonts.dataset.split import OffsetSplitter
+        from gluonts.dataset.loader import InferenceDataLoader, TrainDataLoader
+        from gluonts.dataset.common import Cached
+        from gluonts.torch.batchify import batchify
+        from src.utils.train_utils import create_splitter
         # now pull out test split
         context_length   = config.data.context_length
         prediction_length = config.data.prediction_length
@@ -320,6 +319,7 @@ def prepare_test_dataloader(config, is_train=False):
 
         # apply transforms
         transformed_testdata = transformation.apply(test_dataset, is_train=False)
+
 
         # finally wrap in an InferenceDataLoader
         test_loader = InferenceDataLoader(

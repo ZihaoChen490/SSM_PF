@@ -17,7 +17,7 @@ hidden_size=64
 num_layers=3
 dropout=0.1
 num_components=4
-max_epochs=2000
+max_epochs=500
 learning_rate=1e-3
 gradient_clip_val=1.0
 

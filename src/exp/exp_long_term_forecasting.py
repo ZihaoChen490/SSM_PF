@@ -43,6 +43,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             self.model = god_dynamight(
                 **base,
                 freq=self.args.data.freq,
+                model_type="god_dynamight",
                 use_features=self.args.model.params.use_features,
                 use_lags=self.args.model.params.use_lags,
                 normalization=self.args.model.params.normalization,
@@ -56,9 +57,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 encoder_kwargs=self.args.model.encoder_kwargs).to(self.device).float()
         else:
             # fall back to the TimesNet code
-                        # 1) grab the dict from diff_configs and make a shallow copy
+            # 1) grab the dict from diff_configs and make a shallow copy
             base = getattr(diff_configs, self.args.diffusion_config)
-            # 2) copy its backbone_parameters sub‐dict so we don’t clobber the global
+            # 2) copy its backbone_parameters sub‐dict so we don't clobber the global
             bp = base["backbone_parameters"].copy()
             bp.update({
                 "input_dim": self.args.model.params.enc_in,
@@ -68,6 +69,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             self.model = ExpDynamight(
                 **base,
                 freq=self.args.data.freq,
+                model_type="exp_dynamight",
                 use_features=self.args.model.params.use_features,
                 num_features = self.args.num_features,
                 use_lags=False,
@@ -267,7 +269,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             gradient_clip_val=self.args.get("gradient_clip_val", None),
             log_every_n_steps=100,
             precision=32,
-            check_val_every_n_epoch=50 if self.args.train.use_validation_set else 0,
+            check_val_every_n_epoch=3 if self.args.train.use_validation_set else 0,
             limit_train_batches=200,  # <-- ADD THIS
             limit_val_batches=10 if self.args.train.use_validation_set else 0 )
         best_path = ckpt_cb.best_model_path
@@ -281,13 +283,24 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             self.model.pretrain_mode = True
             if pretrain_ckpt.exists():
                 print(f"Loading pretrained checkpoint: {pretrain_ckpt}")
-                self.model = type(self.model).load_from_checkpoint(str(pretrain_ckpt))
+                self.model = type(self.model).load_from_checkpoint(str(pretrain_ckpt), model_type="exp_dynamight")
                 trainer.test(self.model, dataloaders=test_loader)
             else:
                 print(f"Starting pretraining for {max_epochs} epochs…")
                 if ckpt_resume:
                     print(f"Continue training after checkpoint: {ckpt_resume}")
-                    trainer.fit(self.model, train_loader, val_loader, ckpt_path=ckpt_resume)
+                    # 先加载检查点
+                    checkpoint = torch.load(ckpt_resume, map_location=self.device)
+                    if "state_dict" in checkpoint:
+                        state_dict = checkpoint["state_dict"]
+                    else:
+                        state_dict = checkpoint
+                    # 加载状态字典
+                    self.model.load_state_dict(state_dict, strict=False)
+                    # 添加 model_type 属性
+                    self.model.model_type = "exp_dynamight"
+                    # 继续训练
+                    trainer.fit(self.model, train_loader, val_loader)
                 else:
                     trainer.fit(self.model, train_loader, val_loader)
                 trainer.test(self.model, dataloaders=test_loader)

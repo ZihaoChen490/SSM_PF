@@ -3,23 +3,21 @@ from torch.nn import functional as F
 
 import copy
 import torch
-from gluonts.torch.util import lagged_sequence_values
-from src.utils import get_lags_for_freq, extract, meta_pretrain, animate_diffusion_evolution,Figure_3_plot_diffusion, Figure_2_plot_pretrain, compare_encoder_modes
+from src.utils import meta_pretrain, Figure_2_plot_pretrain 
+from src.utils.tools import get_lags_for_freq, extract
 import numpy as np
 
 from typing import Optional
 
 import numpy as np
 import pandas as pd
+
+
 import functools
 import torch.nn.functional as F
 import pytorch_lightning as pl
 from torch.optim.lr_scheduler import ReduceLROnPlateau
-from gluonts.time_feature import time_features_from_frequency_str
-from gluonts.torch.modules.feature import FeatureEmbedder
-from gluonts.torch.modules.scaler import MeanScaler, NOPScaler
-from gluonts.torch.model.predictor import PyTorchPredictor
-
+from src.utils.tools import lagged_sequence_values, FeatureEmbedder, time_features_from_frequency_str
 from .TimeSeriesTransformer import TimeSeriesTransformer,TransformerEncoder
 from src.arch.StateSpaceModel import BackboneModel, DynamightDisciminator, DynamightEncoder, DynamightDenoiser, DynamightDecoder, DPVAEEncoder, DynamightGaussianEncoder
 from .model_utils import update_ema, compute_sample_weights, select_interesting_sample, safe_check
@@ -67,6 +65,7 @@ class god_dynamight(pl.LightningModule):
         diffusion_scheduler,
         context_length,
         prediction_length,
+        model_type: str,
         num_feat_dynamic_real: int = 0,
         num_feat_static_cat: int = 0,
         num_feat_static_real: int = 0,
@@ -120,21 +119,28 @@ class god_dynamight(pl.LightningModule):
         )
         self.logs = {}
         self.normalization = normalization
-        if normalization == "mean":
-            self.scaler = MeanScaler(dim=1, keepdim=True)
-        else:
-            self.scaler = NOPScaler(dim=1, keepdim=True)
         if cardinalities is None:
             cardinalities = [1]
-        self.embedder = FeatureEmbedder(
-            cardinalities=cardinalities,
-            embedding_dims=[min(50, (cat + 1) // 2) for cat in cardinalities],
-        )
-        self.freq=freq
-        self.time_features = (
-            time_features_from_frequency_str(freq) if freq is not None else []
-        )
+        if model_type == "glunots":
+            from gluonts.torch.modules.scaler import MeanScaler, NOPScaler
+            if normalization == "mean":
+                self.scaler = MeanScaler(dim=1, keepdim=True)
+            else:
+                self.scaler = NOPScaler(dim=1, keepdim=True)
 
+            self.freq=freq
+            if use_lags:
+                self.lags_seq = get_lags_for_freq(freq)
+                backbone_parameters = backbone_parameters.copy()
+                backbone_parameters["input_dim"] += len(self.lags_seq)
+                backbone_parameters["output_dim"] += len(self.lags_seq)
+            else:
+                self.lags_seq = [0]
+        self.time_features = (time_features_from_frequency_str(freq) if freq is not None else [])
+        self.embedder = FeatureEmbedder(
+                cardinalities=cardinalities,
+                embedding_dims=[min(50, (cat + 1) // 2) for cat in cardinalities],
+            )
         self.num_feat_dynamic_real = (
             1 + num_feat_dynamic_real + len(self.time_features)
         )
@@ -143,20 +149,6 @@ class god_dynamight(pl.LightningModule):
         self.use_features = use_features
         self.use_lags = use_lags
         self.encoder_type=encoder_type
-        # # 1) pick the right backbone‐params dict
-        # bb = backbone_map.get(encoder_type)
-        # if bb is None:
-        #     raise ValueError(f"Unknown encoder_type={encoder_type!r}")
-        
-        # # these go to whatever your DynamightEncoder or TransformerEncoder expects
-        # backbone_parameters = bb  
-        if use_lags:
-            self.lags_seq = get_lags_for_freq(freq)
-            backbone_parameters = backbone_parameters.copy()
-            backbone_parameters["input_dim"] += len(self.lags_seq)
-            backbone_parameters["output_dim"] += len(self.lags_seq)
-        else:
-            self.lags_seq = [0]
         self.input_dim = backbone_parameters["input_dim"]
         print('self.input_dim', self.input_dim)
         self.context_length = context_length
@@ -1422,6 +1414,7 @@ class god_dynamight(pl.LightningModule):
             update_ema(state_dict, self.denoiser.state_dict(), rate=rate)
 
     def get_predictor(self, input_transform, batch_size=40, device=None):
+        from gluonts.torch.model.predictor import PyTorchPredictor
         return PyTorchPredictor(
             prediction_length=self.prediction_length,
             input_names=PREDICTION_INPUT_NAMES,

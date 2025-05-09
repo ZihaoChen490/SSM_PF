@@ -3,10 +3,9 @@
 import numpy as np
 import torch
 import torch.nn.functional as F
-from gluonts.torch.util import lagged_sequence_values
 
 from src.exp.predictor import PyTorchPredictorWGrads
-from src.utils import extract
+from src.utils.tools import lagged_sequence_values, extract
 from src.arch.god_dynamight.LatentConsistentModel import god_dynamight
 
 

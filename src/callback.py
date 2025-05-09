@@ -7,15 +7,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from gluonts.dataset.field_names import FieldName
-from gluonts.evaluation import make_evaluation_predictions, Evaluator
-
-from gluonts.transform import TestSplitSampler, InstanceSplitter
 from pytorch_lightning import Callback
 
 from .sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance, latentDDPMAutoReGuidance
-from src.exp import linear_pred_score
-from .utils import ConcatDataset, metric
 import os
 from src.exp.evaluator import light_Evaluator
 import wandb
@@ -23,7 +17,7 @@ from pytorch_lightning.loggers import WandbLogger
 import random
 from tqdm import tqdm
 from src.exp.diff_validation import no_latent_vali, traditional_vali, autoregressive_vali
-
+from src.utils.metrics import metric
 from src.utils.plot_utils import plot_diffusion_outputs, autoregressive_stitching_reconstruction,plot_worst_pretrain_sample
 class GradNormCallback(Callback):
     def __init__(self) -> None:
@@ -53,6 +47,8 @@ class GradNormCallback(Callback):
 
 
 class PredictiveScoreCallback(Callback):
+    
+
     def __init__(
         self,
         context_length,
@@ -138,7 +134,7 @@ class PredictiveScoreCallback(Callback):
                 self.model,
                 self.n_pred_samples,
             )
-
+            from src.exp import linear_pred_score
             # Train using synthetic samples, test on test set
             synth_metrics, _, _ = linear_pred_score(
                 synth_samples,
@@ -205,6 +201,7 @@ class EvaluateCallback(Callback):
             "NRMSE",
         }
 
+
         if sampler == "ddpm":
             self.Guidance = latentDDPMGuidance
         elif sampler == "ddim":
@@ -215,6 +212,10 @@ class EvaluateCallback(Callback):
             raise ValueError(f"Unknown sampler type: {sampler}")
 
     def on_train_epoch_end(self, trainer, pl_module):
+        from gluonts.dataset.field_names import FieldName
+        from gluonts.evaluation import make_evaluation_predictions, Evaluator
+        from src.utils.train_utils import ConcatDataset, metric
+        from gluonts.transform import TestSplitSampler, InstanceSplitter
         if (pl_module.current_epoch + 1) % self.eval_every == 0:
 
             device = next(pl_module.denoiser.parameters()).device

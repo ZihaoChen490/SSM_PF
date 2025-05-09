@@ -4,7 +4,6 @@ from typing import Tuple
 from functools import partial
 
 import numpy as np
-from gluonts.evaluation import Evaluator
 from src.exp.evaluator import light_Evaluator
 from gluonts.dataset.split import slice_data_entry
 from gluonts.transform import AdhocTransform, Chain
