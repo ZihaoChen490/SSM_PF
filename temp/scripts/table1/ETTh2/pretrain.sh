@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
 device_id=0 # 使用GPU 5
-seed=64     # 设置随机种子
+seed=42     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/ETT-small"
@@ -14,18 +14,19 @@ dataset="ETTh2"  # 数据集名称
 for pred_length in 336; do
 # 运行预训练d
 echo "Running pretraining with prediction_length=${pred_length}"
-OUTDIR=./temp/logs/exp_dynamight/ETTh2_pred${pred_length}_cont${context_length}_s${seed}_M
+OUTDIR=./temp/logs/exp_dynamight/ETTh2_pred${pred_length}_cont${context_length}_transformer_s${seed}_M
 mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTh2 \
     run_mode=pretrain \
-    model.encoder_type=dpvae \
+    pretrain.load_pretrain_epochs=null \
+    model.encoder_type=transformer \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
-    wandb.name=ETTh2_pred${pred_length}_cont${context_length}_s${seed}_M \
+    wandb.name=ETTh2_pred${pred_length}_cont${context_length}_transformer_s${seed}_M \
     data.batch_size=32 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
@@ -35,9 +36,9 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
     model.params.use_features=true \
-    model.params.num_components=10 \
-    train.max_epochs=2000 \
-    pretrain.epochs=2000 \
+    model.params.num_components=4 \
+    train.max_epochs=310 \
+    pretrain.epochs=310 \
     diffusion.epochs=10 \
     finetune.epochs=10 \
     train.learning_rate=1e-3 \

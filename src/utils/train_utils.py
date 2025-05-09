@@ -15,11 +15,6 @@ import torch
 from torch.utils.data import Dataset
 from pandas.tseries.frequencies import to_offset
 
-from gluonts.core.component import validated
-from gluonts.dataset import DataEntry
-from gluonts.dataset.field_names import FieldName
-from gluonts.dataset.split import split
-from gluonts.dataset.util import period_index
 from gluonts.transform import (
     Chain,
     RemoveFields,
@@ -90,118 +85,123 @@ def load_diffusion_model(model, pretrain_ckpt_path, device):
     #model.load_state_dict(state_dict, strict=True)
     return model
 
-class InstanceSplitter(FlatMapTransformation):
-    """
-    [Documentation omitted for brevity. See your original code for details.]
+# class InstanceSplitter(FlatMapTransformation):
+#     """
+#     [Documentation omitted for brevity. See your original code for details.]
 
-    This version additionally computes and outputs the indices of the past and
-    future fragments (relative to the original target array) as:
-      - "past_indices": a tuple (past_start_idx, past_end_idx)
-      - "future_indices": a tuple (future_start_idx, future_end_idx)
-    """
+#     This version additionally computes and outputs the indices of the past and
+#     future fragments (relative to the original target array) as:
+#       - "past_indices": a tuple (past_start_idx, past_end_idx)
+#       - "future_indices": a tuple (future_start_idx, future_end_idx)
+#     """
 
-    @validated()
-    def __init__(
-        self,
-        target_field: str,
-        is_pad_field: str,
-        start_field: str,
-        forecast_start_field: str,
-        instance_sampler: InstanceSampler,
-        past_length: int,
-        future_length: int,
-        lead_time: int = 0,
-        output_NTC: bool = True,
-        time_series_fields: List[str] = [],
-        dummy_value: float = 0.0,
-    ) -> None:
-        super().__init__()
-        assert future_length > 0, "The value of `future_length` should be > 0"
-        self.instance_sampler = instance_sampler
-        self.past_length = past_length
-        self.future_length = future_length
-        self.lead_time = lead_time
-        self.output_NTC = output_NTC
-        self.ts_fields = time_series_fields
-        self.target_field = target_field
-        self.is_pad_field = is_pad_field
-        self.start_field = start_field
-        self.forecast_start_field = forecast_start_field
-        self.dummy_value = dummy_value
+#     from gluonts.core.component import validated
+#     from gluonts.dataset import DataEntry
+#     from gluonts.dataset.field_names import FieldName
+#     from gluonts.dataset.split import split
+#     from gluonts.dataset.util import period_index
+#     @validated()
+#     def __init__(
+#         self,
+#         target_field: str,
+#         is_pad_field: str,
+#         start_field: str,
+#         forecast_start_field: str,
+#         instance_sampler: InstanceSampler,
+#         past_length: int,
+#         future_length: int,
+#         lead_time: int = 0,
+#         output_NTC: bool = True,
+#         time_series_fields: List[str] = [],
+#         dummy_value: float = 0.0,
+#     ) -> None:
+#         super().__init__()
+#         assert future_length > 0, "The value of `future_length` should be > 0"
+#         self.instance_sampler = instance_sampler
+#         self.past_length = past_length
+#         self.future_length = future_length
+#         self.lead_time = lead_time
+#         self.output_NTC = output_NTC
+#         self.ts_fields = time_series_fields
+#         self.target_field = target_field
+#         self.is_pad_field = is_pad_field
+#         self.start_field = start_field
+#         self.forecast_start_field = forecast_start_field
+#         self.dummy_value = dummy_value
 
-    def _past(self, col_name):
-        return f"past_{col_name}"
+#     def _past(self, col_name):
+#         return f"past_{col_name}"
 
-    def _future(self, col_name):
-        return f"future_{col_name}"
+#     def _future(self, col_name):
+#         return f"future_{col_name}"
 
-    def flatmap_transform(
-        self, data: DataEntry, is_train: bool
-    ) -> Iterator[DataEntry]:
-        pl = self.future_length
-        lt = self.lead_time
-        slice_cols = self.ts_fields + [self.target_field]
-        target = data[self.target_field]
+#     def flatmap_transform(
+#         self, data: DataEntry, is_train: bool
+#     ) -> Iterator[DataEntry]:
+#         pl = self.future_length
+#         lt = self.lead_time
+#         slice_cols = self.ts_fields + [self.target_field]
+#         target = data[self.target_field]
 
-        sampled_indices = self.instance_sampler(target)
+#         sampled_indices = self.instance_sampler(target)
 
-        for i in sampled_indices:
-            pad_length = max(self.past_length - i, 0)
-            d = data.copy()
-            for ts_field in slice_cols:
-                # Build the past segment (with possible left padding)
-                if i > self.past_length:
-                    past_piece = d[ts_field][..., i - self.past_length : i]
-                elif i < self.past_length:
-                    pad_block = (
-                        np.ones(
-                            d[ts_field].shape[:-1] + (pad_length,),
-                            dtype=d[ts_field].dtype,
-                        )
-                        * self.dummy_value
-                    )
-                    past_piece = np.concatenate(
-                        [pad_block, d[ts_field][..., :i]], axis=-1
-                    )
-                else:
-                    past_piece = d[ts_field][..., :i]
-                d[self._past(ts_field)] = past_piece
+#         for i in sampled_indices:
+#             pad_length = max(self.past_length - i, 0)
+#             d = data.copy()
+#             for ts_field in slice_cols:
+#                 # Build the past segment (with possible left padding)
+#                 if i > self.past_length:
+#                     past_piece = d[ts_field][..., i - self.past_length : i]
+#                 elif i < self.past_length:
+#                     pad_block = (
+#                         np.ones(
+#                             d[ts_field].shape[:-1] + (pad_length,),
+#                             dtype=d[ts_field].dtype,
+#                         )
+#                         * self.dummy_value
+#                     )
+#                     past_piece = np.concatenate(
+#                         [pad_block, d[ts_field][..., :i]], axis=-1
+#                     )
+#                 else:
+#                     past_piece = d[ts_field][..., :i]
+#                 d[self._past(ts_field)] = past_piece
 
-                # Build the future segment
-                d[self._future(ts_field)] = d[ts_field][
-                    ..., i + lt : i + lt + pl
-                ]
-                del d[ts_field]
+#                 # Build the future segment
+#                 d[self._future(ts_field)] = d[ts_field][
+#                     ..., i + lt : i + lt + pl
+#                 ]
+#                 del d[ts_field]
 
-            # Build a pad indicator for the past sequence (0: valid, 1: padded)
-            pad_indicator = np.zeros(self.past_length, dtype=target.dtype)
-            if pad_length > 0:
-                pad_indicator[:pad_length] = 1
+#             # Build a pad indicator for the past sequence (0: valid, 1: padded)
+#             pad_indicator = np.zeros(self.past_length, dtype=target.dtype)
+#             if pad_length > 0:
+#                 pad_indicator[:pad_length] = 1
 
-            if self.output_NTC:
-                for ts_field in slice_cols:
-                    d[self._past(ts_field)] = d[self._past(ts_field)].transpose()
-                    d[self._future(ts_field)] = d[self._future(ts_field)].transpose()
+#             if self.output_NTC:
+#                 for ts_field in slice_cols:
+#                     d[self._past(ts_field)] = d[self._past(ts_field)].transpose()
+#                     d[self._future(ts_field)] = d[self._future(ts_field)].transpose()
 
-            d[self._past(self.is_pad_field)] = pad_indicator
+#             d[self._past(self.is_pad_field)] = pad_indicator
 
-            # Compute the forecast start (this is usually used downstream)
-            d[self.forecast_start_field] = d[self.start_field] + i + lt
+#             # Compute the forecast start (this is usually used downstream)
+#             d[self.forecast_start_field] = d[self.start_field] + i + lt
 
-            # *** NEW: Compute and store the indices for the past and future fragments ***
-            # For the past, if i is less than past_length, we are padding so the effective
-            # starting index in the original target is 0.
-            past_start_idx = i - self.past_length if i >= self.past_length else 0
-            past_end_idx = i - 1 if i > 0 else 0
+#             # *** NEW: Compute and store the indices for the past and future fragments ***
+#             # For the past, if i is less than past_length, we are padding so the effective
+#             # starting index in the original target is 0.
+#             past_start_idx = i - self.past_length if i >= self.past_length else 0
+#             past_end_idx = i - 1 if i > 0 else 0
 
-            future_start_idx = i + lt
-            future_end_idx = i + lt + pl - 1
+#             future_start_idx = i + lt
+#             future_end_idx = i + lt + pl - 1
 
-            # Add these as additional fields. They are relative to the original target array.
-            # Instead of a tuple, store them in a dictionary
-            d["past_indices"] = {"start": past_start_idx, "end": past_end_idx}
-            d["future_indices"] = {"start": future_start_idx, "end": future_end_idx}
-            yield d
+#             # Add these as additional fields. They are relative to the original target array.
+#             # Instead of a tuple, store them in a dictionary
+#             d["past_indices"] = {"start": past_start_idx, "end": past_end_idx}
+#             d["future_indices"] = {"start": future_start_idx, "end": future_end_idx}
+#             yield d
 
 sns.set(
     style="white",
@@ -210,12 +210,7 @@ sns.set(
 )
 
 
-def extract(a, t, x_shape):
-    batch_size = t.shape[0]
-    #t = t.to(a.device)  # Ensure t is on the same device as a
-    out = a.gather(-1, t.cpu())
-    # out = a.gather(-1, t)
-    return out.reshape(batch_size, *((1,) * (len(x_shape) - 1))).to(t.device)
+
 
 
 
@@ -237,29 +232,14 @@ def cosine_beta_schedule(timesteps, s=0.008):
     return torch.clip(betas, 0.0001, 0.9999)
 
 
+
+
+
+
 def linear_beta_schedule(timesteps):
     beta_start = 0.0001
     beta_end = 0.1
     return torch.linspace(beta_start, beta_end, timesteps)
-
-
-
-def get_lags_for_freq(freq_str: str):
-    offset = to_offset(freq_str)
-    if offset.n > 1:
-        raise NotImplementedError(
-            "Lags for freq multiple > 1 are not implemented yet."
-        )
-    if offset.name == "h" or offset.name == "H":
-        lags_seq = [24 * i for i in [1, 2, 3, 4, 5, 6, 7, 14, 21, 28]]
-    elif offset.name == "D" or offset.name == "B":
-        # TODO: Fix lags for B
-        lags_seq = [30 * i for i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]]
-    else:
-        raise NotImplementedError(
-            f"Lags for {freq_str} are not implemented yet."
-        )
-    return lags_seq
 
 def create_transforms(
     num_feat_dynamic_real,
@@ -520,6 +500,12 @@ def add_config_to_argparser(config: Dict, parser: ArgumentParser):
 
 
 class AddMeanAndStdFeature(MapTransformation):
+
+    from gluonts.core.component import validated
+    from gluonts.dataset import DataEntry
+    from gluonts.dataset.field_names import FieldName
+    from gluonts.dataset.split import split
+    from gluonts.dataset.util import period_index
     @validated()
     def __init__(
         self,
@@ -777,6 +763,11 @@ class GluonTSNumpyDataset:
 
 
 class MaskInput(MapTransformation):
+    from gluonts.core.component import validated
+    from gluonts.dataset import DataEntry
+    from gluonts.dataset.field_names import FieldName
+    from gluonts.dataset.split import split
+    from gluonts.dataset.util import period_index
     @validated()
     def __init__(
         self,

@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-from .utils import linear_beta_schedule
+from src.utils.tools import linear_beta_schedule
 
 residual_block_s4_backbone = {
     "input_dim": 1,

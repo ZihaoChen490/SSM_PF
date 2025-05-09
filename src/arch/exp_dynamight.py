@@ -4,7 +4,8 @@ from src.arch.god_dynamight import god_dynamight
 import torch.nn.functional as F
 from src.arch.StateSpaceModel import DynamightEncoder
 from src.arch.god_dynamight.model_utils import update_ema, compute_sample_weights, select_interesting_sample, safe_check
-from src.utils import get_lags_for_freq, extract, meta_pretrain, animate_diffusion_evolution,Figure_3_plot_diffusion, Figure_2_plot_pretrain, compare_encoder_modes
+from src.utils.tools import  extract
+from src.utils.plot_utils import Figure_2_plot_pretrain
 from torch.distributions import Dirichlet, kl_divergence
 from typing import Optional
 
@@ -63,6 +64,7 @@ class ExpDynamight(god_dynamight):
         diffusion_scheduler,
         context_length,
         prediction_length,
+        model_type,
         num_feat_dynamic_real: int = 0,
         num_feat_static_cat: int = 0,
         num_feat_static_real: int = 0,
@@ -90,6 +92,7 @@ class ExpDynamight(god_dynamight):
             diffusion_scheduler=diffusion_scheduler,
             context_length=context_length,
             prediction_length=prediction_length,
+            model_type="exp_dynamight",
             num_feat_dynamic_real=num_feat_dynamic_real,
             num_feat_static_cat=num_feat_static_cat,
             num_feat_static_real=num_feat_static_real,
@@ -157,7 +160,7 @@ class ExpDynamight(god_dynamight):
         z_k, *enc_k = outputs_k
         mu_0, log_var_0 = enc_0[-2], enc_0[-1]
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
-        rep_weight = 1e-1
+        rep_weight = 0.1
         repulsion = self._repulsion_loss(mu_k) + self._repulsion_loss(mu_0) 
         x_recon_0 = self.decoder(z_0, feats)
         x_recon_k = self.decoder(z_k, feats)
@@ -166,10 +169,10 @@ class ExpDynamight(god_dynamight):
         kl = self._kl_loss(enc_k, mu_k, log_var_k)
         loss = recon + self.adv_weight * adv + 0.8 * kl #+  rep_weight * repulsion
         self._log_pretrain(recon, adv, kl)
-        if self.current_epoch % 5  == 1 and batch_idx==0:
+        if self.current_epoch % 30  == 1 and batch_idx==0:
             #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             #meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
-            Figure_2_plot_pretrain(self, x, x_recon_k, features=feats)
+            Figure_2_plot_pretrain(self, x, x_recon_0, features=feats)
         return loss
 
 
@@ -657,10 +660,10 @@ class ExpDynamight(god_dynamight):
         # Generate predictions depending on mode
         if self.pretrain_mode:
             # autoencoder reconstructs full sequence
-            t0 = torch.full((x.size(0),),self.timesteps - 1, dtype=torch.long, device=self.device)
+            t0 = torch.zeros((x.size(0),), 0, dtype=torch.long, device=self.device)
             z, *_ = self.encoder(x, t=t0, features=feats)
             preds = self.decoder(z, feats)
-            true = x
+            true  = by
         elif self.joint_finetune_mode:
             # use joint reconstruction
             output = self._finetune_step(x, feats, batch_idx)
@@ -675,7 +678,7 @@ class ExpDynamight(god_dynamight):
                 seq = self.p_sample(seq,
                     torch.full((x.size(0),), i, device=self.device, dtype=torch.long), i, feats)
             preds = seq[:, -self.prediction_length:, :]
-            true = by
+            true  = by
         elif self.diffusion_mode == "no_latent_auto":
             preds = autoregressive_vali(self, x, feats)
             preds = preds[:, -self.prediction_length:, :]

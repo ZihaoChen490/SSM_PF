@@ -1,5 +1,5 @@
 import torch
-from src.utils import extract
+from src.utils.tools import extract
 import math
 
 def no_latent_vali(model, x, features):
