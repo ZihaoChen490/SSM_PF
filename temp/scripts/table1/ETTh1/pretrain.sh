@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=5  # 对应 CUDA 设备编号
+device_id=0  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -17,7 +17,7 @@ hidden_size=64
 num_layers=3
 dropout=0.1
 num_components=7
-max_epochs=2000
+max_epochs=500
 learning_rate=1e-3
 gradient_clip_val=1.0
 
@@ -36,7 +36,7 @@ for pred_length in 96; do
         --config-name train_ETTh1 \
         run_mode=pretrain \
         device_config.device=cuda:0 \
-        pretrain.load_pretrain_epochs=170 \
+        pretrain.load_pretrain_epochs=95 \
         device_config.use_multi_gpu=false \
         model.encoder_type=${encoder_type} \
         seed=${seed} \

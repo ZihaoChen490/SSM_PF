@@ -24,7 +24,7 @@ gradient_clip_val=1.0
 # 循环 sweep 设置
 for pred_length in 336; do
   for seed in 42; do
-    for diffusion_mode in traditional; do
+    for diffusion_mode in autoregressive; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_${diffusion_mode}_s${seed}_M

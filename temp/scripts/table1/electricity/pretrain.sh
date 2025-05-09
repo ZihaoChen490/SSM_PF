@@ -1,8 +1,8 @@
 # 设置基础参数
 context_length=96
 pred_length=720
-device_id=0 # 使用GPU 5
-seed=32     # 设置随机种子
+device_id=5 # 使用GPU 5
+seed=123     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/electricity"
@@ -46,7 +46,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     data.target=${target} \
     data.features=${features} \
     model.params.num_components=5 \
-    train.inverse=false \
-    > "$OUTDIR/test_pretrain_${pred_length}.log" 2>&1
+    train.inverse=false
 done
 
+#> "$OUTDIR/test_pretrain_${pred_length}.log" 2>&1

@@ -114,9 +114,9 @@ class ExpDynamight(god_dynamight):
         self.diffusion_mode = diffusion_mode
         print(f"Diffusion mode is: {self.diffusion_mode}")
         self.ema = EMA(beta=0.9999)
-        self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
-        for p in self.ema_denoiser.parameters():
-            p.requires_grad_(False)
+        # self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
+        # for p in self.ema_denoiser.parameters():
+        #     p.requires_grad_(False)
     def _extract_features(self, batch):
         """重写特征提取方法，适配实验模式的数据结构"""
         # 实验模式下的数据结构是 (seq_x, seq_y, seq_x_mark, seq_y_mark)
