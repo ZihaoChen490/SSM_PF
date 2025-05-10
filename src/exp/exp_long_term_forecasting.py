@@ -271,7 +271,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             precision=32,
             check_val_every_n_epoch=2 if self.args.train.use_validation_set else 0,
             limit_train_batches=2000,
-            limit_val_batches=1000,)
+            limit_val_batches=1000)
         best_path = ckpt_cb.best_model_path
         print("🎉 best model saved at:", best_path)
 
