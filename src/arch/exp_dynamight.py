@@ -1,17 +1,15 @@
 import torch
-import pytorch_lightning as pl
 from src.arch.god_dynamight import god_dynamight
-import torch.nn.functional as F
-from src.arch.StateSpaceModel import DynamightEncoder
-from src.arch.god_dynamight.model_utils import update_ema, compute_sample_weights, select_interesting_sample, safe_check
 from src.utils.tools import  extract
-from src.utils.plot_utils import Figure_2_plot_pretrain
-from torch.distributions import Dirichlet, kl_divergence
 from typing import Optional
 
-from src.utils.metrics import RSE, CORR, MAE, MSE, RMSE, MAPE, MSPE
 import math
 from src.exp.diff_validation import no_latent_vali, traditional_vali, autoregressive_vali
+import pytorch_lightning as pl
+import torch.nn.functional as F
+from src.utils.plot_utils import Figure_2_plot_pretrain
+
+
 
 def kl_divergence_mixture(chosen_mu, chosen_log_var, pi, eps=1e-32):
     """
@@ -85,7 +83,6 @@ class ExpDynamight(god_dynamight):
         encoder_type: str="mixture",
         encoder_kwargs: Optional[dict]=None,
         noise_observed: bool=True,
-        mask_prob: float = 0.5,
     ):
         super().__init__(
             backbone_parameters=backbone_parameters,
@@ -116,7 +113,6 @@ class ExpDynamight(god_dynamight):
         self.task_feat = task_feat
         self.inverse = inverse
         self.diffusion_mode = diffusion_mode
-        self.mask_prob = mask_prob
         print(f"Diffusion mode is: {self.diffusion_mode}")
         self.ema = EMA(beta=0.9999)
         self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
@@ -378,7 +374,7 @@ class ExpDynamight(god_dynamight):
         B = x.size(0)
 
         # 2) optionally mask your future, as before
-        mask_prob = self.mask_prob
+        mask_prob = self._mask_prob
         if torch.rand(()) < mask_prob:
             x[:, -self.prediction_length:, :] = 0
 

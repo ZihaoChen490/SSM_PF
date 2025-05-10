@@ -1,0 +1,311 @@
+import math
+import torch
+import torch.nn as nn
+from src.arch.s4 import S4
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from einops import rearrange
+#from mamba_ssm import Mamba
+try:
+    from causal_conv1d import causal_conv1d_fn
+except ImportError:
+    causal_conv1d_fn = None
+from src.arch.s4 import S4
+from src.arch.StateSpaceModel import BackboneModel
+
+
+MAX_V = 1.0 - 1e-3
+MAX_AB = 1e2  # or some reasonable upper‐bound for a,b
+EPS = 1e-6
+LOGIT_CLAMP = 20.0     # avoid extreme logits
+MU_CLAMP = 1e2         # reasonable bound on means
+LOGVAR_CLAMP = 8.0     # keep log-variance in [–16, +8
+
+class DynamightGaussianEncoder(nn.Module):
+    def __init__(
+        self,
+        input_dim,         # Raw time series feature dimension
+        hidden_dim,        # Hidden dimension for SSM backbone
+        output_dim,        # Latent dimension (for mu, log_var)
+        step_emb,          # Time embedding dimension (for diffusion, not necessarily Fourier)
+        num_residual_blocks,
+        num_features,
+        residual_block="s4",
+        dropout=0.0,
+        init_skip=False,
+    ):
+        super().__init__()
+        # Standard backbone using SSM or similar
+        self.main_backbone = BackboneModel(
+            input_dim, hidden_dim, output_dim,  # output_dim replaced by hidden_dim for encoder
+            step_emb, num_residual_blocks, num_features,
+            residual_block, dropout, init_skip=init_skip, )
+  
+        # Finally, linear layers to produce mu and log_var:
+        self.mu_linear = nn.Linear(output_dim, output_dim)
+        self.log_var_linear = nn.Linear(output_dim, output_dim)
+    
+    def forward(self, x, t, features=None):
+        """
+        x: [B, T, input_dim]
+        t: [B] or similar.
+        """
+        # Get features from the SSM-based backbone.
+        ssm_features = self.main_backbone(x ,t ,features)  # [B, T, hidden_dim]
+        mu = self.mu_linear(ssm_features)              
+        raw_log_var = self.log_var_linear(ssm_features)
+        log_var = torch.clamp(raw_log_var, min=-8.0, max=8.0)
+        
+        # Use a softplus-based trick for stability:
+        #std = torch.sqrt(log_var)
+        std = torch.exp(0.5 * log_var) 
+        eps = torch.randn_like(std)
+        z = mu + eps * std
+        return z, mu, log_var
+
+
+class DynamightEncoder(nn.Module):
+    def __init__(
+        self,
+        input_dim,         # Raw time series feature dimension
+        hidden_dim,        # Hidden dimension for SSM backbone
+        output_dim,        # Latent dimension for each Gaussian component
+        step_emb,          # Time embedding dimension
+        num_residual_blocks,
+        num_features,
+        num_components=5,  # 混合组件数量
+        residual_block="s4",
+        dropout=0.0,
+        init_skip=False,
+        fourier_hidden_dim=32,
+        fourier_output_dim=32
+    ):
+        super().__init__()
+        self.num_components = num_components
+        # SSM 分支（保持不变）
+        self.main_backbone = BackboneModel(
+            input_dim, hidden_dim, output_dim,  # 注意：这里 latent_dim 用作中间特征维度
+            step_emb, num_residual_blocks, num_features,
+            residual_block, dropout, init_skip=init_skip,
+        )
+        # # 可选的 Fourier 分支（如需要，可拼接使用）
+        # self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
+        # # 融合层（可选）
+        # self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
+        
+        # 下面三个线性层分别用于输出混合模型参数：
+        # 输出混合权重的 logits，shape: [B, num_components]
+        self.pi_linear = nn.Linear(output_dim, num_components)
+        # 输出均值，输出维度为 num_components * latent_dim
+        self.mu_linear = nn.Linear(output_dim, num_components * output_dim)
+        # 输出对数方差，输出维度为 num_components * latent_dim
+        self.log_var_linear = nn.Linear(output_dim, num_components * output_dim)
+    
+    def forward(self, x, t, features=None):
+        """
+        x: [B, T, input_dim]
+        Outputs:
+        z: [B, T, latent_dim] — sampled latent variables at each timestep.
+        pi: [B, T, num_components] — mixture weights.
+        mu: [B, T, num_components, latent_dim] — means for all components.
+        log_var: [B, T, num_components, latent_dim] — log variances for all components.
+        comp_idx_expanded: [B, T, 1, latent_dim] — expanded indices of chosen components.
+        """
+        # 1. Get SSM features, shape: [B, T, latent_dim]
+        ssm_features = self.main_backbone(x, t, features)
+        # 2. Predict mixture parameters
+        pi_logits = self.pi_linear(ssm_features)  # [B, T, num_components]
+        # print("pi_logits shape:", pi_logits.shape)
+        pi = torch.softmax(pi_logits, dim=-1)     # [B, T, num_components]
+        pi = torch.clamp(pi, min=1e-6)                  # no zeros or negatives
+        pi = pi / pi.sum(dim=-1, keepdim=True)         # renormalize
+
+        #print("pi shape:", pi.shape)
+        # 3. Predict mu and log_var in flattened form then reshape
+        B, T, _ = ssm_features.shape
+        mu_flat = self.mu_linear(ssm_features)           # [B, T, num_components * latent_dim]
+        #print("mu_flat shape:", mu_flat.shape)
+        log_var_flat = self.log_var_linear(ssm_features)  # [B, T, num_components * latent_dim]
+        #print("log_var_flat shape:", log_var_flat.shape)
+        latent_dim = mu_flat.shape[-1] // self.num_components
+        mu = mu_flat.view(B, T, self.num_components, latent_dim)           # [B, T, K, latent_dim]
+        #print("mu shape:", mu.shape)
+        log_var = log_var_flat.view(B, T, self.num_components, latent_dim)  # [B, T, K, latent_dim]
+        log_var = torch.clamp(log_var, min=-8.0, max=8.0)
+        #print("log_var shape:", log_var.shape)
+        # 4. Compute standard deviation
+        std = torch.exp(0.5 * log_var)  # [B, T, K, latent_dim]
+        #print("std shape:", std.shape)
+        # 5. Sample component indices per timestep
+        comp_idx = torch.multinomial(pi.view(-1, self.num_components), num_samples=1).view(B, T)
+        #print("comp_idx shape:", comp_idx.shape)
+        # 6. Expand indices for gathering, then gather the corresponding mu and std
+        comp_idx_expanded = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
+        #print("comp_idx_expanded shape:", comp_idx_expanded.shape)
+        chosen_mu = torch.gather(mu, 2, comp_idx_expanded).squeeze(2)   # [B, T, latent_dim]
+        #print("chosen_mu shape:", chosen_mu.shape)
+        chosen_std = torch.gather(std, 2, comp_idx_expanded).squeeze(2)  # [B, T, latent_dim]
+        #print("chosen_std shape:", chosen_std.shape)
+        # 7. Sample latent variable z using the reparameterization trick
+        eps = torch.randn_like(chosen_std)
+        z = chosen_mu + chosen_std * eps  # [B, T, latent_dim]
+        #print("z shape:", z.shape)
+        return z, pi, mu, log_var, comp_idx_expanded
+
+
+
+def safe(t: torch.Tensor, name: str) -> torch.Tensor:
+    if torch.isnan(t).any() or torch.isinf(t).any():
+        # you can replace print with logging.warning(...)
+        print(f"[DPVAE] {name} contains NaN/Inf → nan_to_num()", 
+              " nan=", torch.isnan(t).any().item(),
+              " inf=", torch.isinf(t).any().item())
+        t = torch.nan_to_num(t, nan=0.0, posinf=1e6, neginf=-1e-6)
+    return t
+
+# class DPVAEEncoder(nn.Module):
+#     def __init__(self,
+#                  input_dim, hidden_dim, output_dim, step_emb,
+#                  num_residual_blocks, num_features,  residual_block="s4",        dropout=0.0,  init_skip=False, num_components=5,
+#                  stick_alpha=1.0):
+#         super().__init__()
+#         self.K = num_components #truncation_K
+#         self.alpha = stick_alpha
+#         self.to_latent = nn.Linear(input_dim, output_dim)
+    
+#         # 1) SSM backbone as before
+#         self.main_backbone = BackboneModel(
+#             input_dim, hidden_dim, input_dim,
+#             step_emb, num_residual_blocks, num_features,
+#             residual_block, dropout, init_skip=init_skip)
+
+#         # 2) Instead of pi_linear, we predict Kumaraswamy parameters (a,b) for each stick:
+#         #    shape: [B,T,K]
+#         self.v_a = nn.Linear(output_dim, self.K)
+#         self.v_b = nn.Linear(output_dim, self.K)
+#         self.output_dim = output_dim
+#         self.input_dim = input_dim
+#         # 3) The Gaussian heads remain as before:
+#         self.mu_linear     = nn.Linear(output_dim, self.K * output_dim)
+#         self.logvar_linear = nn.Linear(output_dim, self.K * output_dim)
+
+#     def forward(self, x, t, features=None):
+#         B, T, _ = x.shape
+#         ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
+#         z0 = self.to_latent(ssm)  # [B,T,latent_dim]
+#         # --- 1) sample stick-breaking weights via Kumaraswamy ---
+#         a = F.softplus(self.v_a(z0)) + EPS      # ensure > 0
+#         b = F.softplus(self.v_b(z0)) + EPS
+#         a = a.clamp(min=EPS, max=MAX_AB)
+#         b = b.clamp(min=EPS, max=MAX_AB)
+#         # reparam sampling: u ~ Uniform(0,1)
+#         u = torch.rand_like(a).clamp(EPS, 1 - EPS)
+#         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
+
+#         v = v.clamp(min=EPS, max=MAX_V)
+#         v = torch.nan_to_num(v, nan=0.0, posinf=1.0, neginf=0.0)
+#         v = safe(v, "v")
+#         # compute pi via stick-breaking:
+#         # π₁ = v₁
+#         # π₂ = v₂ (1−v₁)
+#         # π₃ = v₃ (1−v₁)(1−v₂)
+#         # …
+#         # π_K = ∏_{k=1}^{K−1} (1−v_k)
+#         one_minus_v = 1 - v
+#         # cumulative product of (1−v) along K axis:
+#         cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)  # [B,T,K]
+#         # shift cumprod to right and insert ones for π₁ denominator:
+#         pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
+#         denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
+#         pi = (v * denom).clamp(min=0.0, max=1.0)  # [B,T,K], sums approximately to 1
+#         pi = safe(pi, "pi")
+
+#         # --- 2) the Gaussian parameters as before ---
+#         latent_dim = z0.size(-1)
+#         mu_flat    = self.mu_linear(z0).view(B, T, self.K, latent_dim)
+#         logvar_flat= self.logvar_linear(z0).view(B, T, self.K, latent_dim)
+#         logvar     = torch.clamp(logvar_flat, -12, 8)
+#         std        = (0.5 * logvar).exp()
+
+#         # 3) draw a component index per time step
+#         comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
+#         idx = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
+        
+#         # 4) gather and reparameterize
+#         chosen_mu  = torch.gather(mu_flat, 2, idx).squeeze(2)    # [B,T,latent_dim]
+#         chosen_std = torch.gather(std,   2, idx).squeeze(2)     # [B,T,latent_dim]
+#         eps        = torch.randn_like(chosen_std)
+#         z          = chosen_mu + chosen_std * eps
+#         z   = safe(z, "z")
+
+#         return z, pi, mu_flat, logvar, idx
+
+
+class DPVAEEncoder(nn.Module):
+    def __init__(self,
+                 input_dim, hidden_dim, output_dim, step_emb,
+                 num_residual_blocks, num_features,  residual_block="s4",dropout=0.0,  init_skip=False, num_components=5,
+                 stick_alpha=1.0):
+        super().__init__()
+        self.K = num_components #truncation_K
+        self.alpha = stick_alpha
+
+        # 1) SSM backbone as before
+        self.main_backbone = BackboneModel(
+            input_dim, hidden_dim, output_dim,
+            step_emb, num_residual_blocks, num_features,
+            residual_block, dropout, init_skip=init_skip)
+
+        # 2) Instead of pi_linear, we predict Kumaraswamy parameters (a,b) for each stick:
+        #    shape: [B,T,K]
+        self.v_a = nn.Linear(output_dim, self.K)
+        self.v_b = nn.Linear(output_dim, self.K)
+
+        # 3) The Gaussian heads remain as before:
+        self.mu_linear     = nn.Linear(output_dim, self.K * output_dim)
+        self.logvar_linear = nn.Linear(output_dim, self.K * output_dim)
+
+    def forward(self, x, t, features=None):
+        B, T, _ = x.shape
+        ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
+
+        # --- 1) sample stick-breaking weights via Kumaraswamy ---
+        a = F.softplus(self.v_a(ssm)) + EPS      # ensure > 0
+        b = F.softplus(self.v_b(ssm)) + EPS
+        a = a.clamp(min=EPS, max=MAX_AB)
+        b = b.clamp(min=EPS, max=MAX_AB)
+        # reparam sampling: u ~ Uniform(0,1)
+        u = torch.rand_like(a).clamp(EPS, 1 - EPS)
+        v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
+        v = v.clamp(min=EPS, max=MAX_V)
+        one_minus_v = 1 - v
+        # cumulative product of (1−v) along K axis:
+        cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)  # [B,T,K]
+        # shift cumprod to right and insert ones for π₁ denominator:
+        pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
+        denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
+        pi = (v * denom).clamp(min=0.0, max=1.0)  # [B,T,K], sums approximately to 1
+        pi = torch.clamp(pi, min=1e-6)                  # no zeros or negatives
+        pi = pi / pi.sum(dim=-1, keepdim=True)   
+        # --- 2) the Gaussian parameters as before ---
+        latent_dim = ssm.size(-1)
+        mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)
+        logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
+        log_var = torch.clamp(logvar_flat, min=-8.0, max=8.0)
+        std        = (0.5 * log_var).exp()
+
+        # 3) draw a component index per time step
+        comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
+        idx = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
+        
+        # 4) gather and reparameterize
+        chosen_mu  = torch.gather(mu_flat, 2, idx).squeeze(2)    # [B,T,latent_dim]
+        chosen_std = torch.gather(std,   2, idx).squeeze(2)     # [B,T,latent_dim]
+        eps        = torch.randn_like(chosen_std)
+        z          = chosen_mu + chosen_std * eps
+
+        return z, pi, mu_flat, log_var, idx
+

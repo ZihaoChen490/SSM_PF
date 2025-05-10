@@ -1,8 +1,12 @@
-from torch import nn
 from src.arch.transformer import Transformer
-from gluonts.time_feature import time_features_from_frequency_str
+from src.utils.tools import time_features_from_frequency_str
 from einops import rearrange
+
 import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.distributions import Categorical
+
 
 class TimeSeriesTransformer(nn.Module):
     def __init__(self,
@@ -206,10 +210,6 @@ class PositionalEncoding(nn.Module):
         return self.dropout(x)
 
 
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from torch.distributions import Categorical
 
 class TransformerEncoder(nn.Module):
     def __init__(

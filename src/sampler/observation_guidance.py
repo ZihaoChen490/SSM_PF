@@ -6,7 +6,7 @@ import torch.nn.functional as F
 
 from src.exp.predictor import PyTorchPredictorWGrads
 from src.utils.tools import lagged_sequence_values, extract
-from src.arch.god_dynamight.LatentConsistentModel import god_dynamight
+from src.arch.god_dynamight import god_dynamight
 
 
 PREDICTION_INPUT_NAMES = [

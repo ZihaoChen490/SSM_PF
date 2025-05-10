@@ -3,9 +3,8 @@
 
 import torch
 import torch.nn.functional as F
-from src.arch.god_dynamight.LatentConsistentModel import god_dynamight
+from src.arch.god_dynamight import god_dynamight
 from src.utils.tools import lagged_sequence_values
-from src.exp.predictor import PyTorchPredictorWGrads
 from src.utils.tools import extract
 import numpy as np
 from src.utils.plot_utils import plot_autoregressive_latents
@@ -100,6 +99,7 @@ class EvalNoGuidance(torch.nn.Module):
         return pred.detach().cpu()
 
     def get_predictor(self, input_transform, batch_size=40, device=None):
+        from src.exp.predictor import PyTorchPredictorWGrads
         print('prediction_length:', self.prediction_length)
         return PyTorchPredictorWGrads(
             prediction_length=self.prediction_length,
@@ -319,6 +319,7 @@ class latentGuidance(torch.nn.Module):
         return pred_decoded[:, -self.prediction_length:, :]
 
     def get_predictor(self, input_transform, batch_size=40, device=None):
+        from src.exp.predictor import PyTorchPredictorWGrads
         return PyTorchPredictorWGrads(
             prediction_length=self.prediction_length,
             input_names=PREDICTION_INPUT_NAMES,

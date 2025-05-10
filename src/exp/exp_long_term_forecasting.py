@@ -384,17 +384,24 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         mode: str = 'pretrain'
     ) -> Dict[str, float]:
         """
-        Run inference & metrics on test set, using VALI for metric calculation.
+        Run inference & metrics on test set, using PyTorch Lightning's test method for large datasets.
         """
         # load data
         test_data, test_loader = self._get_data('test')
         cfg_section = getattr(self.args, mode)
-        print("test_data", )
+        
+        # 检查是否是大型数据集
+        dataset = None
+        dataset = self.args.data.dataset
+        print('dataset_name:', dataset)
+        is_large_dataset = dataset in ['traffic', 'electricity']
+        print('is_large_dataset:', is_large_dataset)
         if mode == "train":
-            num_epochs=cfg_section.max_epochs
+            num_epochs = cfg_section.max_epochs
         else:
             num_epochs = cfg_section.epochs
-        # optionally load checkpoint
+
+        # 加载检查点
         ckpt_file = Path(self.save_dir) / mode / f"{mode}-epoch={num_epochs-1:02d}.ckpt"
         if ckpt_file.exists():
             print(f"Loading {mode} checkpoint: {ckpt_file}")
@@ -404,118 +411,157 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 all_ckpts = sorted((Path(self.save_dir)/ mode).glob(f"{mode}-epoch=*.ckpt"))
             else:
                 all_ckpts = sorted((Path(self.save_dir)/ mode).glob(f"{mode}_{self.model.diffusion_mode}-epoch=*.ckpt"))
-        # get preds/trues
+
         assert len(all_ckpts) > 0, f"No checkpoints found for {mode} in {self.save_dir}"
         all_metrics = []
+
         for ckpt_file in all_ckpts:
-            ckpt = torch.load(ckpt_file, map_location=self.device)
-            if "state_dict" in ckpt:
-                state_dict = ckpt["state_dict"]
+            print('Loading checkpoint:', ckpt_file)
+            
+            # 加载模型
+            if is_large_dataset:
+                # 对于大型数据集，使用 PyTorch Lightning 的测试方法
+                print('is_large_dataset:', is_large_dataset)
+                self.model = type(self.model).load_from_checkpoint(
+                    str(ckpt_file),
+                    model_type="exp_dynamight",
+                    diffusion_mode=self.args.model.params.diffusion_mode,
+                    prediction_length=self.args.data.prediction_length,
+                    context_length=self.args.data.context_length,
+                    encoder_type=self.args.model.encoder_type,
+                    num_components=self.args.model.params.num_components,
+                    strict=False
+                )
+                if self.args.device_config.use_multi_gpu:
+                    device_count = len(self.args.device_config.devices.split(','))
+                    device_name = list(range(device_count))  # 会生成 [0, 1, 2, ...]
+                else:
+                    device_name = [int(self.args.device_config.device.split(':')[-1])]
+                # trainer
+                print('device_name:', device_name)
+                # 配置 trainer
+                trainer = pl.Trainer(
+                    default_root_dir=self.save_dir,
+                    accelerator='gpu' if torch.cuda.is_available() else None,
+                    devices=device_name,
+                    strategy="ddp" if self.args.device_config.use_multi_gpu else None, 
+                    log_every_n_steps=100,
+                    precision=32,
+                    logger=False,  
+                    enable_progress_bar=True,
+                    gradient_clip_val=self.args.get("gradient_clip_val", None)
+                )
+                
+
+                # 运行测试
+                results = trainer.test(self.model, dataloaders=test_loader)
+                
+                # 收集所有设备上的指标
+                if trainer.is_global_zero:  # 只在主进程上执行
+                    # 聚合所有设备上的指标
+                    metrics = {}
+                    for key in results[0].keys():
+                        if key.startswith('test/'):
+                            # 计算所有设备上指标的平均值
+                            values = [r[key] for r in results]
+                            metrics[key.replace('test/', '')] = sum(values) / len(values)
+                    
+                    # 记录结果
+                    epoch = int(ckpt_file.stem.split("=")[-1])
+                    all_metrics.append({"epoch": epoch, **metrics})
+                    print(f"Test results ({mode}) for epoch {epoch}: {metrics}")
+                
             else:
-                state_dict = ckpt
-            self.model.load_state_dict(state_dict, strict=False)
-            self.model.eval()
-            print('ckpt_file', ckpt_file)
-            preds, trues = [], []
-            with torch.no_grad():
-                for i, batch in enumerate(test_loader):
-                    bx, by, x_mark, y_mark = [a.float().to(self.device) for a in batch]
-                    dec_inp = torch.cat([torch.zeros_like(by[:, -self.args.data.prediction_length :, :])
-                        ], dim=1).to(self.device)
-                    x_in = torch.cat([bx, dec_inp], dim=1)
-                    if self.model.diffusion_mode == "reconstruction":
-                        x_in = torch.cat([bx, by], dim=1)
-                    B, T, C = x_in.shape
-                    t = torch.randint(0, self.model.timesteps, (x_in.size(0),), device=self.device)
-                    x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
-                    features = torch.cat([x_mark, y_mark], dim=1)
-                    if not self.model.use_features: 
-                        features = None
-                    else:
-                        features  = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])  
-                    if mode == "pretrain":
-                        t0 = torch.zeros(x.size(0), dtype=torch.long, device=self.device)               
-                        z_start, *_ = self.model.encoder(x, t=t0, features=features)
-                        outputs = self.model.decoder(z_start,features)
+                # 对于小型数据集，使用原有的测试逻辑
+                ckpt = torch.load(ckpt_file, map_location=self.device)
+                if "state_dict" in ckpt:
+                    state_dict = ckpt["state_dict"]
+                else:
+                    state_dict = ckpt
+                self.model.load_state_dict(state_dict, strict=False)
+                self.model.eval()
+                
+                preds, trues = [], []
+                with torch.no_grad():
+                    for i, batch in enumerate(test_loader):
+                        bx, by, x_mark, y_mark = [a.float().to(self.device) for a in batch]
+                        dec_inp = torch.cat([torch.zeros_like(by[:, -self.args.data.prediction_length :, :])], dim=1).to(self.device)
+                        x_in = torch.cat([bx, dec_inp], dim=1)
+                        if self.model.diffusion_mode == "reconstruction":
+                            x_in = torch.cat([bx, by], dim=1)
+                        B, T, C = x_in.shape
+                        x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+                        
+                        features = torch.cat([x_mark, y_mark], dim=1)
+                        if not self.model.use_features: 
+                            features = None
+                        else:
+                            features = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])
+                            
+                        if mode == "pretrain":
+                            t0 = torch.zeros(x.size(0), dtype=torch.long, device=self.device)
+                            z_start, *_ = self.model.encoder(x, t=t0, features=features)
+                            outputs = self.model.decoder(z_start, features)
+                        elif mode == "diffusion" or mode == "finetune":
+                            if self.model.diffusion_mode == "traditional":
+                                outputs = traditional_vali(self.model, x, features)
+                            elif self.model.diffusion_mode == "autoregressive":
+                                outputs = autoregressive_vali(self.model, x, features)
+                            else:
+                                raise ValueError(f"Unsupported diffusion mode: {self.model.diffusion_mode}")
+                        else:
+                            raise ValueError(f"Unknown mode: {mode}")
 
-                    elif mode == "diffusion" or mode == "finetune":
-                        if self.model.diffusion_mode == "no_latent":
-                            observation_mask = torch.zeros_like(x, device=self.device)
-                            observation_mask[:, : -self.prediction_length,:] = 1.0
-                            loss_mask = 1 - observation_mask
-                            for i in reversed(range(0, self.model.timesteps)):
-                                if not self.noise_observed:
-                                    seq = observation_mask * x + seq * loss_mask
-                                seq = self.p_sample(seq, torch.full((observation_mask.shape[0],), i, device=self.device, dtype=torch.long),i,features,)
-                            #outputs = seq[:, -self.prediction_length :, :]
-                        elif self.model.diffusion_mode == "no_latent_auto":
-                            pass
-                        elif self.model.diffusion_mode == "traditional":
-                            outputs = traditional_vali(self.model, x, features)
-                        elif self.model.diffusion_mode == "autoregressive":
-                            outputs = autoregressive_vali(self.model, x, features)
-                    else:
-                        raise ValueError(f"Unknown mode: {mode}")
-                    #outputs = outputs.reshape(B, T, C)
-                    if test_data.scale and self.args.train.inverse:
-                        shape = by.shape
-                        outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
-                        batch_y = test_data.inverse_transform(by.reshape(shape[0] * shape[1], -1)).reshape(shape)
+                        outputs = outputs[:, -self.args.data.prediction_length:, :]
+                        batch_y = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
+                        batch_y = batch_y[:, -self.args.data.prediction_length:, :]
 
-                    fdim = -1 if self.args.data.features == 'S' else 0
-                    batch_y = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
+                        fdim = -1 if self.args.data.features == 'S' else 0
+                        pred = outputs[:, :, fdim:].detach().cpu().numpy()
+                        true = batch_y[:, :, fdim:].detach().cpu().numpy()
+                        
+                        preds.append(pred)
+                        trues.append(true)
+                            # if i % 20 == 0:
+                            #     input = x[:, :self.args.data.context_length,:].detach().cpu().numpy()
+                            #     # move everything to numpy
+                            #     tru  = true   # [B, S, C]
+                            #     prd  = pred   # [B, S, C]
+                            # if test_data.scale and self.args.train.inverse:
+                            #     shape = input.shape
+                            #     input = test_data.inverse_transform(input.reshape(shape[0] * shape[1], -1)).reshape(shape)                        
+                            # seq_errors = np.mean( (prd[:, :, -1] - tru[:, :, -1])**2, axis=1 ) 
+                            # worst_idx = int(np.argmax(seq_errors))                       
+                            # gtr = np.concatenate((input[worst_idx, :, -1], tru[worst_idx, :, -1]), axis=0)
+                            # prd = np.concatenate((input[worst_idx, :, -1], prd[worst_idx, :, -1]), axis=0)
+                            # folder_path = Path(self.save_dir) / mode / 'visual'
+                            # os.makedirs(folder_path, exist_ok=True)
+                            # visual(gtr, prd, os.path.join(folder_path, str(i) + '.pdf'))
+                preds = np.concatenate(preds, axis=0)
+                trues = np.concatenate(trues, axis=0)
+                
+                # 计算指标
+                mae, mse, rmse, mape, mspe = metric(preds, trues)
+                metrics = {
+                    'mae': mae,
+                    'mse': mse,
+                    'rmse': rmse,
+                    'mape': mape,
+                    'mspe': mspe
+                }
+                
+                # 记录结果
+                epoch = int(ckpt_file.stem.split("=")[-1])
+                all_metrics.append({"epoch": epoch, **metrics})
+                print(f"Test results ({mode}) for epoch {epoch}: {metrics}")
 
-                    outputs = outputs[:, -self.args.data.prediction_length:, :]
-                    batch_y = batch_y[:, -self.args.data.prediction_length:, :]
-                    # print("outputs", outputs.shape)
-                    # print("batch_y", batch_y.shape)
-                    pred = outputs[:, :, fdim:].detach().cpu().numpy()  # [B, S, C]
-                    true = batch_y[:, :, fdim:].detach().cpu().numpy()   # [B, S, C]
-                    preds.append(pred)
-                    trues.append(true)
-                    if i % 10 == 0:
-                        input = x[:, :self.args.data.context_length,:].detach().cpu().numpy()
-                        # move everything to numpy
-                        tru  = true   # [B, S, C]
-                        prd  = pred   # [B, S, C]
-
-                        if test_data.scale and self.args.train.inverse:
-                            shape = input.shape
-                            input = test_data.inverse_transform(input.reshape(shape[0] * shape[1], -1)).reshape(shape)                        
-                        seq_errors = np.mean( (prd[:, :, -1] - tru[:, :, -1])**2, axis=1 ) 
-                        worst_idx = int(np.argmax(seq_errors))                       
-                        gtr = np.concatenate((input[worst_idx, :, -1], tru[worst_idx, :, -1]), axis=0)
-                        prd = np.concatenate((input[worst_idx, :, -1], prd[worst_idx, :, -1]), axis=0)
-                        folder_path = Path(self.save_dir) / mode / 'visual'
-                        os.makedirs(folder_path, exist_ok=True)
-                        visual(gtr, prd, os.path.join(folder_path, str(i) + '.pdf'))
-            preds = np.concatenate(preds, axis=0)
-            trues = np.concatenate(trues, axis=0)
-            # preds = preds.reshape(-1, self.args.data.prediction_length,  C)
-            # trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
-
-            # compute metrics
-            mae, mse, rmse, mape, mspe = metric(preds, trues)
-            results = { 'mae': mae, 'mse': mse, 'rmse': rmse, 'mape': mape, 'mspe': mspe }
-            print(f"Test results ({mode}): {results}")
-
-            # optional dtw
-            if self.args.train.use_dtw:
-                dtw_list = []
-                for i in range(preds.shape[0]):
-                    d, *_ = accelerated_dtw(
-                        preds[i].reshape(-1,1),
-                        trues[i].reshape(-1,1),
-                        dist=lambda x,y: np.abs(x-y)
-                    )
-                    dtw_list.append(d)
-                results['dtw'] = float(np.mean(dtw_list))
-                print(f"DTW: {results['dtw']}")
-            epoch = int(ckpt_file.stem.split("=")[-1])
-            all_metrics.append({"epoch": epoch, **results})
-        df = pd.DataFrame(all_metrics)
-        csv_path = Path(self.save_dir) / f"{mode}-metrics.csv"
-        df.to_csv(csv_path, index=False)
-        print(f"Saved aggregated metrics to {csv_path}")
-        return results
+        # 只在主进程上保存结果
+        if not is_large_dataset or trainer.is_global_zero:
+            # 保存所有指标到 CSV
+            df = pd.DataFrame(all_metrics)
+            csv_path = Path(self.save_dir) / f"{mode}-metrics.csv"
+            df.to_csv(csv_path, index=False)
+            print(f"Saved aggregated metrics to {csv_path}")
+        
+        return metrics
 
