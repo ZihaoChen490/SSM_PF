@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
 device_id=2 # 使用GPU 5
-seed=42     # 设置随机种子
+seed=12     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/ETT-small"
@@ -35,7 +35,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
     model.params.use_features=true \
-    model.params.num_components=10 \
+    model.params.num_components=7 \
     train.max_epochs=400 \
     pretrain.epochs=400 \
     pretrain.load_pretrain_epochs=400 \

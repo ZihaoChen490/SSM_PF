@@ -51,3 +51,4 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_components=5 \
     train.inverse=false
 done
+#    > "$OUTDIR/train_${pred_length}.log" 2>&1

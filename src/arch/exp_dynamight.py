@@ -119,9 +119,9 @@ class ExpDynamight(god_dynamight):
         self.mask_prob = mask_prob
         print(f"Diffusion mode is: {self.diffusion_mode}")
         self.ema = EMA(beta=0.9999)
-        # self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
-        # for p in self.ema_denoiser.parameters():
-        #     p.requires_grad_(False)
+        self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
+        for p in self.ema_denoiser.parameters():
+            p.requires_grad_(False)
     def _extract_features(self, batch):
         """重写特征提取方法，适配实验模式的数据结构"""
         # 实验模式下的数据结构是 (seq_x, seq_y, seq_x_mark, seq_y_mark)
@@ -643,6 +643,7 @@ class ExpDynamight(god_dynamight):
         xt = x.clone()
         xt[:, T:] = torch.randn_like(xt[:, T:])
         # 2) iterate over chunks
+        z_0 = self.encoder(x_mask, torch.full((B,),self.timesteps - 1, dtype=torch.long, device=device), features=feats)[0]
         for k in reversed(range(K)):
             t_k = torch.full((B,), K-k-1, dtype=torch.long, device=device)
             
@@ -651,20 +652,18 @@ class ExpDynamight(god_dynamight):
             end = min(T + S, pos + chunk_len)
             Lk  = end - pos
             # 1) mask *beyond* current chunk
-            noise = torch.randn_like(x)
-            x_noisy = self.q_sample(x, t_k, noise)
-            x_k = x_noisy.clone()
-            x_k[:, pos+Lk:] = 0
-            z_k = self.encoder(x_k, t_k, features=feats)[0]
-            eps_pred = self.denoiser(z_k, t_k, features=feats)
-            eps_chunk = eps_pred[:, pos:pos+Lk, :]      # [B, Lk, D]
+            noise = torch.randn_like(z_0)
+            z_noisy_k = self.q_sample(z_0, t_k, noise)
+            z_noisy_k[:, pos+Lk:] = 0
+            eps_pred_k = self.denoiser(z_noisy_k, t_k, features=feats)
+            eps_chunk = eps_pred_k[:, pos:pos+Lk, :]      # [B, Lk, D]
             noise_chunk = noise[:, pos:pos+Lk, :]       # same shape
             
             sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t_k, noise.shape )
             sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t_k, noise.shape )
             betas_t = extract(self.betas, t_k, noise.shape)
-            z_denoised = sqrt_recip_alphas_t * (z_k - betas_t * eps_pred / sqrt_one_minus_alphas_cumprod_t)
-            x_hat = self.decoder(z_denoised, feats)[:, pos:pos+Lk, :]  # [B, Lk, D]
+            z_denoised_k = sqrt_recip_alphas_t * (z_noisy_k - betas_t * eps_pred_k / sqrt_one_minus_alphas_cumprod_t)
+            x_hat = self.decoder(z_denoised_k, feats)[:, pos:pos+Lk, :]  # [B, Lk, D]
 
             # 5) DSM loss on just this chunk
             total_loss = F.mse_loss(eps_chunk, noise_chunk) + F.mse_loss(x_hat, x[:, pos:pos+Lk, :])

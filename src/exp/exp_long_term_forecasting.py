@@ -355,7 +355,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         print(f"Initializing diffusion from pretrained weights: {pretrain_ckpt}")
                         self.model = type(self.model).load_from_checkpoint(
                             str(pretrain_ckpt),
-                            # any attributes you want to override
+                            model_type="exp_dynamight",
                             diffusion_mode=self.args.model.params.diffusion_mode,
                             prediction_length=self.args.data.prediction_length,
                             context_length=self.args.data.context_length,
@@ -413,7 +413,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 state_dict = ckpt["state_dict"]
             else:
                 state_dict = ckpt
-            self.model.load_state_dict(state_dict, strict=True)
+            self.model.load_state_dict(state_dict, strict=False)
             self.model.eval()
             print('ckpt_file', ckpt_file)
             preds, trues = [], []
