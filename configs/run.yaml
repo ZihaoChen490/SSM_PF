@@ -25,6 +25,7 @@ wandb:
   entity: "your_entity"  # W&B entity name
   name: "experiment_name"  # Experiment name
   project: "your_project"  # Project name
+  mode: "offline"  # 添加离线模式
 
 # Data Configuration
 data:

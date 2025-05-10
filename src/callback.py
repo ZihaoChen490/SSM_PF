@@ -465,6 +465,8 @@ class EvalExpPretrainCallback(Callback):
         self.label_len = 0
         self.save_dir.mkdir(parents=True, exist_ok=True)
         self.mode = mode
+        self.test_data = test_data
+        self.max_eval_batches = 100  # 设置最大评估批次数为 100
 
     def on_train_epoch_end(self, trainer, pl_module):
         epoch = pl_module.current_epoch
@@ -474,6 +476,15 @@ class EvalExpPretrainCallback(Callback):
         device = pl_module.device
         pl_module.eval()
 
+        # 检查是否是 traffic 或 electricity 数据集
+        dataset_name = None
+        if hasattr(self.test_data, 'dataset_name'):
+            dataset_name = self.test_data.dataset_name.lower()
+        elif hasattr(pl_module, 'dataset_name'):
+            dataset_name = pl_module.dataset_name.lower()
+        
+        is_large_dataset = dataset_name in ['traffic', 'electricity']
+
         # 推理模式与 test 保持一致
         test_loader = self.test_loader
         test_data = getattr(self, "test_data", None)
@@ -481,7 +492,11 @@ class EvalExpPretrainCallback(Callback):
         preds, trues = [], []
         chunk_size = 64
         with torch.no_grad():
-            for batch in test_loader:
+            for i, batch in enumerate(test_loader):
+                # 如果是大型数据集，只评估前 max_eval_batches 个批次
+                if is_large_dataset and i >= self.max_eval_batches:
+                    break
+                    
                 bx, by, x_mark, y_mark = [a.float().to(device) for a in batch]
                 dec_inp = torch.cat([torch.zeros_like(by[:, -self.prediction_length :, :])], dim=1).to(device)
                 x_in = torch.cat([bx, dec_inp], dim=1)
@@ -549,39 +564,6 @@ class EvalExpPretrainCallback(Callback):
 
                 preds.append(batch_preds)
                 trues.append(batch_trues)                
-
-                
-                # if self.mode == "pretrain":
-                #     z_start, *_ = pl_module.encoder(x, t=t, features=features)
-                #     outputs = pl_module.decoder(z_start, features)
-                #     outputs = outputs[:, -self.prediction_length:, :]
-                #     batch_y = by[:, -self.prediction_length:, :]
-                #     outputs = outputs.detach().cpu().numpy()
-                #     batch_y = batch_y.detach().cpu().numpy()
-                # elif self.mode == "diffusion" or self.mode == "finetune":
-                #     diffusion_mode = pl_module.diffusion_mode
-
-                #     elif diffusion_mode == "traditional":
-                #         outputs =traditional_vali(pl_module, x, features)
-                #     elif pl_module.diffusion_mode == "autoregressive":
-                #         outputs = autoregressive_vali(pl_module, x, features)
-                #     else:
-                #         raise ValueError(f"Unknown diffusion mode: {diffusion_mode}")
-                #     outputs = outputs[:, -self.prediction_length:, :].cpu().numpy()
-                #     batch_y = by[:, -self.prediction_length:, :].cpu().numpy()
-                # else:
-                #     raise ValueError(f"Unknown mode: {self.mode}")
-
-                # if test_data is not None and test_data.scale and pl_module.inverse:
-                #     shape = batch_y.shape
-                #     outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
-                #     batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
-
-                # fdim = -1 if pl_module.task_feat == 'MS' else 0
-                # pred = outputs[:, :, fdim:]
-                # true = batch_y[:, :, fdim:]
-                # preds.append(pred)
-                # trues.append(true)
 
         preds = np.concatenate(preds, axis=0)   # (N_total, seq_len, 1)
         trues = np.concatenate(trues, axis=0)   # (M_total, seq_len, C)

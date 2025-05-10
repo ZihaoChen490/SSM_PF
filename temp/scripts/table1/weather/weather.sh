@@ -21,7 +21,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_weather \
     run_mode=test_pretrain \
-    pretrain.load_pretrain_epochs=600 \
+    pretrain.load_pretrain_epochs=650 \
     model.encoder_type=dpvae \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \

@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
 pred_length=720
-device_id=5 # 使用GPU 5
+device_id="0,1,2,3"  # 使用GPU 0和1
 seed=123     # 设置随机种子
 
 # 设置数据集参数
@@ -12,7 +12,7 @@ features="M"  # 多变量模式
 dataset="electricity"  # 数据集名称
 
 # 运行预训练
-for pred_length in 96; do
+for pred_length in 336; do
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/electricity_pred${pred_length}_cont${context_length}_s${seed}_M
 mkdir -p "$OUTDIR"
@@ -20,14 +20,17 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_electricity \
     run_mode=pretrain \
-    model.encoder_type=dpvae \
+    model.encoder_type=mixture \
     pretrain.load_pretrain_epochs=null \
     model.params.diffusion_mode=traditional \
-    device_config.device=cuda:0 \
+    device_config.use_multi_gpu=true \
+    device_config.gpu_type=cuda \
+    device_config.use_gpu=true \
+    device_config.devices=\'0,1,2,3\' \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=electricity_pred${pred_length}_cont${context_length}_s${seed}_M \
-    data.batch_size=32 \
+    data.batch_size=16 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
     data.num_batches_per_epoch=100 \
@@ -48,5 +51,3 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_components=5 \
     train.inverse=false
 done
-
-#> "$OUTDIR/test_pretrain_${pred_length}.log" 2>&1

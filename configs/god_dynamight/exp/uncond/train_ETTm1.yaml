@@ -1,0 +1,11 @@
+device_config:
+  use_multi_gpu: true
+  device: cuda:0,1
+  gpu_type: cuda
+  use_gpu: true
+
+data:
+  batch_size: 8  # 减小批量大小
+  context_length: 96
+  prediction_length: 336
+  num_batches_per_epoch: 100 

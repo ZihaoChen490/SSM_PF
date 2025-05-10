@@ -169,10 +169,10 @@ class ExpDynamight(god_dynamight):
         kl = self._kl_loss(enc_k, mu_k, log_var_k)
         loss = recon + self.adv_weight * adv + 0.8 * kl #+  rep_weight * repulsion
         self._log_pretrain(recon, adv, kl)
-        if self.current_epoch % 30  == 1 and batch_idx==0:
+        #if self.current_epoch % 30  == 1 and batch_idx==0:
             #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             #meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
-            Figure_2_plot_pretrain(self, x, x_recon_0, features=feats)
+            #Figure_2_plot_pretrain(self, x, x_recon_0, features=feats)
         return loss
 
 
