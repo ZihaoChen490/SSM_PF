@@ -219,7 +219,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 val_dataset=val_dataset,                # not used here
                 context_length=self.args.data.context_length,
                 prediction_length=self.args.data.prediction_length,
-                eval_every=2,
+                eval_every=5,
                 save_dir=self.save_dir,
                 mode =mode,
                 test_data = test_dataset,
@@ -420,10 +420,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             with torch.no_grad():
                 for i, batch in enumerate(test_loader):
                     bx, by, x_mark, y_mark = [a.float().to(self.device) for a in batch]
-                    
-                    dec_inp = torch.cat([
-                            by[:, : self.args.data.label_length, :],
-                            torch.zeros_like(by[:, -self.args.data.prediction_length :, :])
+                    dec_inp = torch.cat([torch.zeros_like(by[:, -self.args.data.prediction_length :, :])
                         ], dim=1).to(self.device)
                     x_in = torch.cat([bx, dec_inp], dim=1)
                     if self.model.diffusion_mode == "reconstruction":
@@ -437,8 +434,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     else:
                         features  = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])  
                     if mode == "pretrain":
-                        t = torch.full((x.shape[0],),self.model.timesteps - 1, dtype=torch.long,device=self.device)
-                        z_start, *_ = self.model.encoder(x, t=t, features=features)
+                        t0 = torch.zeros(x.size(0), dtype=torch.long, device=self.device)               
+                        z_start, *_ = self.model.encoder(x, t=t0, features=features)
                         outputs = self.model.decoder(z_start,features)
 
                     elif mode == "diffusion" or mode == "finetune":
