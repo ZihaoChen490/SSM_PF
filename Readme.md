@@ -18,12 +18,8 @@ pip install torchvision==0.20.1
 pip install dtaidistance PyWavelets opt_einsum
 pip install -U rich
 pip install pytorch-lightning==1.9.5
-<<<<<<< HEAD
-pip install imageio patool sktime pykeops orjson
-=======
 pip install imageio patool sktime pykeops json
 
->>>>>>> 65e2f66c2a641951280e603174357739b197dbec
 ```
 
 

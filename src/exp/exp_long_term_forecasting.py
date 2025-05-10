@@ -219,7 +219,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 val_dataset=val_dataset,                # not used here
                 context_length=self.args.data.context_length,
                 prediction_length=self.args.data.prediction_length,
-                eval_every=20,
+                eval_every=2,
                 save_dir=self.save_dir,
                 mode =mode,
                 test_data = test_dataset,
@@ -269,8 +269,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             gradient_clip_val=self.args.get("gradient_clip_val", None),
             log_every_n_steps=100,
             precision=32,
-            check_val_every_n_epoch=10 if self.args.train.use_validation_set else 0,
-            limit_train_batches=200)
+            check_val_every_n_epoch=2 if self.args.train.use_validation_set else 0,
+            limit_train_batches=2000,
+            limit_val_batches=1000,)
         best_path = ckpt_cb.best_model_path
         print("🎉 best model saved at:", best_path)
 
@@ -354,7 +355,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         print(f"Initializing diffusion from pretrained weights: {pretrain_ckpt}")
                         self.model = type(self.model).load_from_checkpoint(
                             str(pretrain_ckpt),
-                            # any attributes you want to override
+                            model_type="exp_dynamight",
                             diffusion_mode=self.args.model.params.diffusion_mode,
                             prediction_length=self.args.data.prediction_length,
                             context_length=self.args.data.context_length,
@@ -412,7 +413,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 state_dict = ckpt["state_dict"]
             else:
                 state_dict = ckpt
-            self.model.load_state_dict(state_dict, strict=True)
+            self.model.load_state_dict(state_dict, strict=False)
             self.model.eval()
             print('ckpt_file', ckpt_file)
             preds, trues = [], []

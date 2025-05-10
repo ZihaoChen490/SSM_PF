@@ -117,9 +117,9 @@ class ExpDynamight(god_dynamight):
         self.diffusion_mode = diffusion_mode
         print(f"Diffusion mode is: {self.diffusion_mode}")
         self.ema = EMA(beta=0.9999)
-        # self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
-        # for p in self.ema_denoiser.parameters():
-        #     p.requires_grad_(False)
+        self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
+        for p in self.ema_denoiser.parameters():
+            p.requires_grad_(False)
     def _extract_features(self, batch):
         """重写特征提取方法，适配实验模式的数据结构"""
         # 实验模式下的数据结构是 (seq_x, seq_y, seq_x_mark, seq_y_mark)
@@ -169,10 +169,10 @@ class ExpDynamight(god_dynamight):
         kl = self._kl_loss(enc_k, mu_k, log_var_k)
         loss = recon + self.adv_weight * adv + 0.8 * kl #+  rep_weight * repulsion
         self._log_pretrain(recon, adv, kl)
-        if self.current_epoch % 30  == 1 and batch_idx==0:
-            #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
-            #meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
-            Figure_2_plot_pretrain(self, x, x_recon_0, features=feats)
+        # if self.current_epoch % 30  == 1 and batch_idx==0:
+        #     #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
+        #     #meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
+        #     Figure_2_plot_pretrain(self, x, x_recon_0, features=feats)
         return loss
 
 
