@@ -8,7 +8,7 @@ root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
 target="OT"
 features="M"
-encoder_type="mixture"
+encoder_type="dpvae"
 
 # 超参数
 batch_size=32
@@ -22,8 +22,8 @@ learning_rate=1e-3
 gradient_clip_val=1.0
 
 # 循环 sweep 设置
-for pred_length in 336; do
-  for seed in 42; do
+for pred_length in 192; do
+  for seed in 11; do
     for diffusion_mode in traditional; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
