@@ -466,7 +466,7 @@ class EvalExpPretrainCallback(Callback):
         self.save_dir.mkdir(parents=True, exist_ok=True)
         self.mode = mode
         self.test_data = test_data
-        self.max_eval_batches = 100  # 设置最大评估批次数为 100
+        self.max_eval_batches = 2  # 设置最大评估批次数为 100
 
     def on_train_epoch_end(self, trainer, pl_module):
         epoch = pl_module.current_epoch

@@ -11,7 +11,7 @@ features="M"  # 多变量模式
 dataset="ETTm1"  # 数据集名称
 
 
-for pred_length in 192; do
+for pred_length in 720; do
 # 运行预训练d
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/ETTm1_pred${pred_length}_cont${context_length}_s${seed}_M
@@ -19,9 +19,8 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTm1 \
-    run_mode=diffusion \
+    run_mode=pretrain \
     model.encoder_type=mixture \
-    pretrain.load_pretrain_epochs=50 \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \
     seed=${seed} \
@@ -53,3 +52,4 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     #> "$OUTDIR/train_${pred_length}.log" 2>&1
 done
 
+#    pretrain.load_pretrain_epochs=50 \
