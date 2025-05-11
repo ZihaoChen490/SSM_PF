@@ -16,7 +16,7 @@ for pred_length in 336; do
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/electricity_pred${pred_length}_cont${context_length}_s${seed}_M
 mkdir -p "$OUTDIR"
-CUDA_VISIBLE_DEVICES=${device_id} python run.py \
+CUDA_VISIBLE_DEVICES=${device_id} torchrun --nproc_per_node=2 python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_electricity \
     run_mode=pretrain \
