@@ -17,7 +17,7 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=4
-max_epochs=620
+max_epochs=410
 learning_rate=1e-3
 gradient_clip_val=1.0
 
@@ -35,7 +35,7 @@ for pred_length in 336; do
         --config-path configs/god_dynamight/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=test_diffusion \
-        pretrain.load_pretrain_epochs=620 \
+        pretrain.load_pretrain_epochs=410 \
         device_config.device=cuda:0 \
         device_config.use_multi_gpu=false \
         device_config.gpu_type=cuda \

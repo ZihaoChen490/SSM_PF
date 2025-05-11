@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
 pred_length=720
-device_id=6,7  # 使用GPU 0和1
+device_id=4,5,6,7  # 使用GPU 0和1
 seed=32     # 设置随机种子
 
 # 设置数据集参数
@@ -21,15 +21,15 @@ mkdir -p "$OUTDIR"
     --config-name train_electricity \
     run_mode=test_pretrain \
     model.encoder_type=mixture \
-    pretrain.load_pretrain_epochs=6 \
+    pretrain.load_pretrain_epochs=null \
     model.params.diffusion_mode=traditional \
     device_config.use_multi_gpu=true \
-    device_config.devices=\'6,7\' \
+    device_config.devices=\'4,5,6,7\' \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=electricity_pred${pred_length}_cont${context_length}_s${seed}_M \
-    data.batch_size=512 \
+    data.batch_size=64 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
     data.num_batches_per_epoch=100 \
