@@ -48,12 +48,13 @@ def autoregressive_vali(model, x_context, features=None):
 
     # 1) build full input with zero‐pad future
     x_in       = x_context
-    t0         = torch.full((B,),model.timesteps - 1, dtype=torch.long, device=device)
-    z_0      = model.encoder(x_in, t0, features=features)[0]
+    #t0         = torch.full((B,),model.timesteps - 1, dtype=torch.long, device=device)
+    
     with torch.no_grad():
     # 2) chunked reverse diffusion (same as above)
         for k in range(K):
             t_k = torch.full((B,), K-k-1, dtype=torch.long, device=device)
+            z_0      = model.encoder(x_in, t_k, features=features)[0]
             pos = T + k*chunk_len
             start = k*chunk_len   # compute end‐of‐this‐trunk by clipping at the end of the future window
             end = min(T + S, pos + chunk_len)

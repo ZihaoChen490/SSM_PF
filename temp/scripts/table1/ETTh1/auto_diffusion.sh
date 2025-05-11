@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=2  # 对应 CUDA 设备编号
+device_id=5  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -17,7 +17,7 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=4
-max_epochs=1000
+max_epochs=620
 learning_rate=1e-3
 gradient_clip_val=1.0
 
@@ -35,9 +35,11 @@ for pred_length in 336; do
         --config-path configs/god_dynamight/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=test_diffusion \
-        diffusion_config=diffusion_small_config_auto \
+        pretrain.load_pretrain_epochs=620 \
         device_config.device=cuda:0 \
         device_config.use_multi_gpu=false \
+        device_config.gpu_type=cuda \
+        device_config.use_gpu=true \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \
@@ -66,8 +68,9 @@ for pred_length in 336; do
         data.root_path=${root_path} \
         data.data_path=${data_path} \
         data.target=${target} \
-        data.features=${features} 
-        #> "$OUTDIR/train.log" 2>&1  # 可选重定向日志
+        data.features=${features}
     done
   done
 done
+
+        #device_config.devices=\'4,5,6,7\' \

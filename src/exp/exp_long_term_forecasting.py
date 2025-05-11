@@ -180,6 +180,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         self.model.train()
         return float(np.mean(losses))
 
+
+
+
     def train(
         self, 
         mode: str = 'pretrain'
@@ -219,7 +222,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 val_dataset=val_dataset,                # not used here
                 context_length=self.args.data.context_length,
                 prediction_length=self.args.data.prediction_length,
-                eval_every=5,
+                eval_every=10,
                 save_dir=self.save_dir,
                 mode =mode,
                 test_data = test_dataset,
@@ -269,9 +272,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             gradient_clip_val=self.args.get("gradient_clip_val", None),
             log_every_n_steps=100,
             precision=32,
-            check_val_every_n_epoch=2 if self.args.train.use_validation_set else 0,
+            check_val_every_n_epoch=5 if self.args.train.use_validation_set else 0,
             limit_train_batches=2000,
-            limit_val_batches=1000)
+            limit_val_batches=10)
         best_path = ckpt_cb.best_model_path
         print("🎉 best model saved at:", best_path)
 
@@ -415,14 +418,34 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         assert len(all_ckpts) > 0, f"No checkpoints found for {mode} in {self.save_dir}"
         all_metrics = []
 
+        # 加载模型
+        if is_large_dataset:
+            # 对于大型数据集，使用 PyTorch Lightning 的测试方法
+ 
+            if self.args.device_config.use_multi_gpu:
+                # Assumes CUDA_VISIBLE_DEVICES is already set externally (e.g., to "6,7")
+                visible_devices = self.args.device_config.devices.split(',')
+                device_count = len(visible_devices)
+                device_ids = list(range(device_count))  # logical device ids, e.g., [0, 1]
+            else:
+                device_ids = [int(self.args.device_config.device.split(':')[-1])]
+            # trainer
+            # 配置 trainer
+            trainer = pl.Trainer(
+                default_root_dir=self.save_dir,
+                accelerator='gpu' if torch.cuda.is_available() else None,
+                devices=len(device_ids),
+                strategy="ddp" if self.args.device_config.use_multi_gpu else None, 
+                log_every_n_steps=100,
+                precision=16,
+                logger=False,  
+                enable_progress_bar=True,
+                gradient_clip_val=self.args.get("gradient_clip_val", None)
+            )
+
         for ckpt_file in all_ckpts:
             print('Loading checkpoint:', ckpt_file)
-            
-            # 加载模型
-            if is_large_dataset:
-                # 对于大型数据集，使用 PyTorch Lightning 的测试方法
-                print('is_large_dataset:', is_large_dataset)
-                self.model = type(self.model).load_from_checkpoint(
+            self.model = type(self.model).load_from_checkpoint(
                     str(ckpt_file),
                     model_type="exp_dynamight",
                     diffusion_mode=self.args.model.params.diffusion_mode,
@@ -432,30 +455,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     num_components=self.args.model.params.num_components,
                     strict=False
                 )
-                if self.args.device_config.use_multi_gpu:
-                    device_count = len(self.args.device_config.devices.split(','))
-                    device_name = list(range(device_count))  # 会生成 [0, 1, 2, ...]
-                else:
-                    device_name = [int(self.args.device_config.device.split(':')[-1])]
-                # trainer
-                print('device_name:', device_name)
-                # 配置 trainer
-                trainer = pl.Trainer(
-                    default_root_dir=self.save_dir,
-                    accelerator='gpu' if torch.cuda.is_available() else None,
-                    devices=device_name,
-                    strategy="ddp" if self.args.device_config.use_multi_gpu else None, 
-                    log_every_n_steps=100,
-                    precision=32,
-                    logger=False,  
-                    enable_progress_bar=True,
-                    gradient_clip_val=self.args.get("gradient_clip_val", None)
-                )
-                
-
+            if is_large_dataset:
+                print('is_large_dataset:', is_large_dataset)
                 # 运行测试
                 results = trainer.test(self.model, dataloaders=test_loader)
-                
                 # 收集所有设备上的指标
                 if trainer.is_global_zero:  # 只在主进程上执行
                     # 聚合所有设备上的指标
@@ -465,12 +468,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                             # 计算所有设备上指标的平均值
                             values = [r[key] for r in results]
                             metrics[key.replace('test/', '')] = sum(values) / len(values)
-                    
+
                     # 记录结果
                     epoch = int(ckpt_file.stem.split("=")[-1])
                     all_metrics.append({"epoch": epoch, **metrics})
                     print(f"Test results ({mode}) for epoch {epoch}: {metrics}")
-                
             else:
                 # 对于小型数据集，使用原有的测试逻辑
                 ckpt = torch.load(ckpt_file, map_location=self.device)
@@ -480,7 +482,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     state_dict = ckpt
                 self.model.load_state_dict(state_dict, strict=False)
                 self.model.eval()
-                
+                self.model.to(self.device)
                 preds, trues = [], []
                 with torch.no_grad():
                     for i, batch in enumerate(test_loader):
@@ -563,5 +565,5 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             df.to_csv(csv_path, index=False)
             print(f"Saved aggregated metrics to {csv_path}")
         
-        return metrics
+        return all_metrics
 
