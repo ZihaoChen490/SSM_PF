@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=4,5  # 对应 CUDA 设备编号
+device_id=6,7  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -40,7 +40,7 @@ for pred_length in 192; do
         device_config.use_multi_gpu=true \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
-        device_config.devices=\'0,1\' \
+        device_config.devices=\'6,7\' \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \
@@ -74,4 +74,4 @@ for pred_length in 192; do
   done
 done
 
-        #device_config.devices=\'4,5,6,7\' \
+        #device_config.devices=\'2,3,6,7\' \

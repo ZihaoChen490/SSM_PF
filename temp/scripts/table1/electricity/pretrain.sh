@@ -12,7 +12,7 @@ features="M"  # 多变量模式
 dataset="electricity"  # 数据集名称
 
 # 运行预训练
-for pred_length in 336; do
+for pred_length in 720; do
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/electricity_pred${pred_length}_cont${context_length}_s${seed}_M
 mkdir -p "$OUTDIR"
@@ -21,7 +21,7 @@ mkdir -p "$OUTDIR"
     --config-name train_electricity \
     run_mode=test_pretrain \
     model.encoder_type=mixture \
-    pretrain.load_pretrain_epochs=6 \
+    pretrain.load_pretrain_epochs=null \
     model.params.diffusion_mode=traditional \
     device_config.use_multi_gpu=true \
     device_config.devices=\'4,5\' \
