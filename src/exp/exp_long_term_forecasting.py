@@ -253,9 +253,12 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 save_dir=str(self.save_dir)
             )
         if self.args.device_config.use_multi_gpu:
-            device_name = self.args.device_config.devices
+            # Assumes CUDA_VISIBLE_DEVICES is already set externally (e.g., to "6,7")
+            visible_devices = self.args.device_config.devices.split(',')
+            device_count = len(visible_devices)
+            device_ids = list(range(device_count))  # logical device ids, e.g., [0, 1]
         else:
-            device_name = [int(self.args.device_config.device.split(':')[-1])]
+            device_ids = [int(self.args.device_config.device.split(':')[-1])]
         # trainer
 
         trainer = pl.Trainer(
@@ -266,7 +269,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             num_sanity_val_steps=0,
             fast_dev_run=self.args.train.fast_dev_run,
             accelerator='gpu' if torch.cuda.is_available() else None,
-            devices=device_name,
+            devices=len(device_ids),
             strategy="ddp" if self.args.device_config.use_multi_gpu else None,  # ℹ️ :contentReference[oaicite:1]{index=1}
             enable_progress_bar=True,
             gradient_clip_val=self.args.get("gradient_clip_val", None),
@@ -397,7 +400,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         dataset = None
         dataset = self.args.data.dataset
         print('dataset_name:', dataset)
-        is_large_dataset = dataset in ['traffic', 'electricity']
+        is_large_dataset = dataset in ['traffic', 'electricity','ETTh1', 'ETTh2', 'ETTm1', 'ETTm2', 'weather', 'exchange']
         print('is_large_dataset:', is_large_dataset)
         if mode == "train":
             num_epochs = cfg_section.max_epochs
@@ -453,7 +456,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     context_length=self.args.data.context_length,
                     encoder_type=self.args.model.encoder_type,
                     num_components=self.args.model.params.num_components,
-                    strict=False
+                    strict=True
                 )
             if is_large_dataset:
                 print('is_large_dataset:', is_large_dataset)
@@ -480,7 +483,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     state_dict = ckpt["state_dict"]
                 else:
                     state_dict = ckpt
-                self.model.load_state_dict(state_dict, strict=False)
+                self.model.load_state_dict(state_dict, strict=True)
                 self.model.eval()
                 self.model.to(self.device)
                 preds, trues = [], []

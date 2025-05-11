@@ -192,9 +192,9 @@ class ExpDynamight(god_dynamight):
         repulsion = self._repulsion_loss(mu_k) 
         x_recon_k = self.decoder(z_k, feats)
         recon = F.mse_loss(x_recon_k, x)
-        adv = self._adv_loss(x, x_recon_k, t0,feats)
+        adv = self._adv_loss(x, x_recon_k, tk,feats)
         kl = self._kl_loss(enc_k, mu_k, log_var_k)
-        loss = recon + self.adv_weight * adv + 0.8 * kl +  rep_weight * repulsion
+        loss = recon + self.adv_weight * adv + 0.8 * kl #+  rep_weight * repulsion
         self._log_pretrain(recon, adv, kl)
         #if self.current_epoch % 30  == 1 and batch_idx==0:
             #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
@@ -235,7 +235,7 @@ class ExpDynamight(god_dynamight):
         self.log("ae_kl_loss", kl)
 
     def _adv_loss(self, real, fake, t,feats):
-        eps = 1e-15
+        eps = 1e-8
         real_logits, D_real = self.discriminator(real, t, feats)
         tf = torch.zeros_like(t, device=self.device)
         fake_logits, D_fake = self.discriminator(fake.detach(), t, feats)
@@ -676,8 +676,11 @@ class ExpDynamight(god_dynamight):
         """
         bx, by,_,_, feats = self._extract_features(batch)
         x_in = torch.cat([bx, torch.randn_like(by)], dim=1)
+        if self.diffusion_mode == "reconstruction":
+            x_in = torch.cat([bx, by], dim=1)
         B, T, C = x_in.shape
         x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+
         if self.use_features:
             feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
         else:
@@ -687,6 +690,7 @@ class ExpDynamight(god_dynamight):
         if self.pretrain_mode:
             # autoencoder reconstructs full sequence
             t0 = torch.zeros((x.size(0),), dtype=torch.long, device=self.device)
+
             z, *_ = self.encoder(x, t=t0, features=feats)
             preds = self.decoder(z, feats)
             preds = preds[:, -self.prediction_length:, :]

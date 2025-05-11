@@ -29,7 +29,7 @@ mkdir -p "$OUTDIR"
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=electricity_pred${pred_length}_cont${context_length}_s${seed}_M \
-    data.batch_size=64 \
+    data.batch_size=512 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
     data.num_batches_per_epoch=100 \
