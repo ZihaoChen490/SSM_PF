@@ -397,7 +397,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         dataset = None
         dataset = self.args.data.dataset
         print('dataset_name:', dataset)
-        is_large_dataset = dataset in ['traffic', 'electricity']
+        is_large_dataset = dataset in ['traffic', 'electricity','ETTh1', 'ETTh2', 'ETTm1', 'ETTm2', 'weather', 'exchange']
         print('is_large_dataset:', is_large_dataset)
         if mode == "train":
             num_epochs = cfg_section.max_epochs

@@ -687,6 +687,8 @@ class ExpDynamight(god_dynamight):
         if self.pretrain_mode:
             # autoencoder reconstructs full sequence
             t0 = torch.zeros((x.size(0),), dtype=torch.long, device=self.device)
+            if self.diffusion_mode == "reconstruction":
+                x = torch.cat([bx, by], dim=1)
             z, *_ = self.encoder(x, t=t0, features=feats)
             preds = self.decoder(z, feats)
             preds = preds[:, -self.prediction_length:, :]
