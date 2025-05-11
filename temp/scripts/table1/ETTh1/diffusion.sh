@@ -22,8 +22,8 @@ learning_rate=1e-3
 gradient_clip_val=1.0
 
 # 循环 sweep 设置
-for pred_length in 96; do
-  for seed in 11; do
+for pred_length in 192; do
+  for seed in 24; do
     for diffusion_mode in reconstruciton; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
@@ -34,7 +34,7 @@ for pred_length in 96; do
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
         --config-path configs/god_dynamight/exp/pretrain/ \
         --config-name train_ETTh1 \
-        run_mode=test_pretrain \
+        run_mode=test_nvgpretrain \
         device_config.device=cuda:0 \
         device_config.use_multi_gpu=false \
         model.encoder_type=${encoder_type} \
