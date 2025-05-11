@@ -477,12 +477,7 @@ class EvalExpPretrainCallback(Callback):
         pl_module.eval()
 
         # 检查是否是 traffic 或 electricity 数据集
-        dataset_name = None
-        if hasattr(self.test_data, 'dataset_name'):
-            dataset_name = self.test_data.dataset_name.lower()
-        elif hasattr(pl_module, 'dataset_name'):
-            dataset_name = pl_module.dataset_name.lower()
-        
+        dataset_name = self.val_dataset.args.data.dataset        
         is_large_dataset = dataset_name in ['traffic', 'electricity']
 
         # 推理模式与 test 保持一致
