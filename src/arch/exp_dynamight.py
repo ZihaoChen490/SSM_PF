@@ -676,8 +676,11 @@ class ExpDynamight(god_dynamight):
         """
         bx, by,_,_, feats = self._extract_features(batch)
         x_in = torch.cat([bx, torch.randn_like(by)], dim=1)
+        if self.diffusion_mode == "reconstruction":
+            x_in = torch.cat([bx, by], dim=1)
         B, T, C = x_in.shape
         x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+
         if self.use_features:
             feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
         else:
@@ -687,9 +690,7 @@ class ExpDynamight(god_dynamight):
         if self.pretrain_mode:
             # autoencoder reconstructs full sequence
             t0 = torch.zeros((x.size(0),), dtype=torch.long, device=self.device)
-            if self.diffusion_mode == "reconstruction":
-                bx = bx.permute(0, 2, 1).reshape(B * C, T, 1)
-                x = torch.cat([bx, by], dim=1)
+
             z, *_ = self.encoder(x, t=t0, features=feats)
             preds = self.decoder(z, feats)
             preds = preds[:, -self.prediction_length:, :]
