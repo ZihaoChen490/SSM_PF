@@ -313,3 +313,4 @@ class DPVAEEncoder(nn.Module):
         return z, pi, mu_flat, log_var, idx
 
 
+

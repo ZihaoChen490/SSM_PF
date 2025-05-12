@@ -251,6 +251,8 @@ class TransformerEncoder(nn.Module):
         features: torch.Tensor = None
     ):
         B, T, _ = x.size()
+        self.latent_dim     = 1
+        latent_dim =1
         # —— embed + transformer —— 
         h = self.input_proj(x)                # [B, T, d_model]
         h = h.permute(1, 0, 2)                # [T, B, d_model]
