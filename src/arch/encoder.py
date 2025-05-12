@@ -278,7 +278,8 @@ class DPVAEEncoder(nn.Module):
         a = a.clamp(min=EPS, max=MAX_AB)
         b = b.clamp(min=EPS, max=MAX_AB)
         # reparam sampling: u ~ Uniform(0,1)
-        u = torch.rand_like(a).clamp(EPS, 1 - EPS)
+        u = torch.rand_like(a)
+        u = u.clamp(min=1e-4, max=1.0 - 1e-4)  
         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
         v = v.clamp(min=EPS, max=MAX_V)
         one_minus_v = 1 - v
@@ -289,13 +290,15 @@ class DPVAEEncoder(nn.Module):
         denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
         pi = (v * denom).clamp(min=0.0, max=1.0)  # [B,T,K], sums approximately to 1
         pi = torch.clamp(pi, min=1e-6)                  # no zeros or negatives
-        pi = pi / pi.sum(dim=-1, keepdim=True)   
+        sum_pi = pi.sum(dim=-1, keepdim=True).clamp(min=1e-5)
+        pi = pi / sum_pi
+        #pi = pi / pi.sum(dim=-1, keepdim=True)   
         # --- 2) the Gaussian parameters as before ---
         latent_dim = ssm.size(-1)
-        mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)
+        mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)        
         logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
         log_var = torch.clamp(logvar_flat, min=-8.0, max=8.0)
-        std        = (0.5 * log_var).exp()
+        std        = (0.5 * log_var).exp().clamp(min=1e-3, max=10.0)
 
         # 3) draw a component index per time step
         comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
@@ -308,4 +311,5 @@ class DPVAEEncoder(nn.Module):
         z          = chosen_mu + chosen_std * eps
 
         return z, pi, mu_flat, log_var, idx
+
 
