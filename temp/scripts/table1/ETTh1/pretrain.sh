@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=6,7  # 对应 CUDA 设备编号
+device_id=2,3  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -17,7 +17,7 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=4
-max_epochs=400
+max_epochs=500
 learning_rate=1e-3
 gradient_clip_val=1.0
 
@@ -34,13 +34,13 @@ for pred_length in 192; do
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
         --config-path configs/god_dynamight/exp/pretrain/ \
         --config-name train_ETTh1 \
-        run_mode=pretrain \
-        pretrain.load_pretrain_epochs=160 \
+        run_mode=test_pretrain \
+        pretrain.load_pretrain_epochs=2 \
         device_config.device=cuda:0 \
         device_config.use_multi_gpu=true \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
-        device_config.devices=\'6,7\' \
+        device_config.devices=\'2,3\' \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \
@@ -59,7 +59,7 @@ for pred_length in 192; do
         diffusion.load_epochs=${max_epochs} \
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
-        model.params.diffusion_mode=${diffusion_mode} \
+        model.params.diffusion_mode=traditional \
         train.max_epochs=${max_epochs} \
         pretrain.epochs=${max_epochs} \
         train.learning_rate=${learning_rate} \

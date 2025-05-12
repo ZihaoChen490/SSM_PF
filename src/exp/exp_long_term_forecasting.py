@@ -456,7 +456,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     context_length=self.args.data.context_length,
                     encoder_type=self.args.model.encoder_type,
                     num_components=self.args.model.params.num_components,
-                    strict=True
+                    strict=False
                 )
             if is_large_dataset:
                 print('is_large_dataset:', is_large_dataset)
@@ -483,7 +483,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     state_dict = ckpt["state_dict"]
                 else:
                     state_dict = ckpt
-                self.model.load_state_dict(state_dict, strict=True)
+                self.model.load_state_dict(state_dict, strict=False)
                 self.model.eval()
                 self.model.to(self.device)
                 preds, trues = [], []

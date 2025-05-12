@@ -226,7 +226,6 @@ class TransformerEncoder(nn.Module):
         super().__init__()
         self.latent_dim     = latent_dim
         self.num_components = num_components
-
         # 1) project raw features → model dimension
         self.input_proj = nn.Linear(input_dim, d_model)
         # 2) positional encoding + transformer stack
