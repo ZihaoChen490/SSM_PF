@@ -1,0 +1,38 @@
+2025-05-08 23:09:33,131 | INFO | Args in experiment:
+2025-05-08 23:09:33,131 | INFO | Namespace(root_path='/nethome/aandre8/great_explosion_murder_god_dynamight/temp/datasets//weather/', data_path='weather.csv', target='OT', features='S', freq='h', checkpoints='./temp/logs/d3vae/weather/ctx96_pred96', arch_instance='res_mbconv', sequence_length=96, prediction_length=96, percentage=1.0, target_dim=1, input_dim=1, hidden_size=128, embedding_dimension=64, gpu_type='cuda', diff_steps=1000, dropout_rate=0.1, beta_schedule='linear', beta_start=0.0, beta_end=0.1, scale=0.1, psi=0.5, lambda1=1, gamma=0.01, mult=1, num_layers=2, num_channels_enc=32, channel_mult=2, num_preprocess_blocks=1, num_preprocess_cells=3, groups_per_scale=2, num_postprocess_blocks=1, num_postprocess_cells=2, num_channels_dec=32, num_latent_per_group=8, num_workers=8, patience=5, itr=1, dim=-1, train_epochs=20, batch_size=16, learning_rate=0.005, weight_decay=0.0, loss_type='kl', inverse=False, augmentation_ratio=0, use_gpu=True, gpu=0, use_multi_gpu=False, devices='0,1,2,3', log_dir='./temp/logs/d3vae/weather/ctx96_pred96/train.log', detail_freq='h')
+2025-05-08 23:09:33,612 | INFO | self.device : cuda:0
+2025-05-08 23:09:33,613 | INFO | All parameters and buffers on  cuda:0
+2025-05-08 23:09:33,613 | INFO | >>>>>>>start training : weather.csv_sl_96_pl96_0_dim-1_scale0.1_diffsteps1000_itr0>>>>>>>>>>>>>>>>>>>>>>>>>>
+2025-05-08 23:09:33,736 | INFO | train, 36696
+2025-05-08 23:09:33,839 | INFO | val, 5175
+2025-05-08 23:09:33,944 | INFO | test, 10444
+2025-05-08 23:17:09,087 | INFO | vali_mse: 0.0029025, test_mse: 0.0029677
+2025-05-08 23:17:09,088 | INFO | Epoch: 1, Steps: 2293 | Train Loss1: 95.1060295 Train loss2: 1239.2782333 Train loss3: 15.7341083 Train loss:1350.1150792
+2025-05-08 23:17:09,088 | INFO | Validation loss decreased (inf --> 0.002902).  Saving model ...
+2025-05-08 23:17:09,236 | INFO | Updating learning rate to 0.005
+2025-05-08 23:24:43,515 | INFO | vali_mse: 0.0038816, test_mse: 0.0019974
+2025-05-08 23:24:43,515 | INFO | Epoch: 2, Steps: 2293 | Train Loss1: 100.2265725 Train loss2: 1235.9137373 Train loss3: 15.5660417 Train loss:1351.7030313
+2025-05-08 23:24:43,515 | INFO | EarlyStopping counter: 1 out of 5
+2025-05-08 23:24:43,516 | INFO | Updating learning rate to 0.0025
+2025-05-08 23:32:18,987 | INFO | vali_mse: 0.0031484, test_mse: 0.0038765
+2025-05-08 23:32:18,988 | INFO | Epoch: 3, Steps: 2293 | Train Loss1: 95.4522703 Train loss2: 1274.1677161 Train loss3: 16.1741628 Train loss:1385.7907335
+2025-05-08 23:32:18,988 | INFO | EarlyStopping counter: 2 out of 5
+2025-05-08 23:32:18,988 | INFO | Updating learning rate to 0.00125
+2025-05-08 23:39:53,856 | INFO | vali_mse: 0.0040674, test_mse: 0.0058371
+2025-05-08 23:39:53,857 | INFO | Epoch: 4, Steps: 2293 | Train Loss1: 95.3508888 Train loss2: 1278.4382266 Train loss3: 16.1587055 Train loss:1389.9442704
+2025-05-08 23:39:53,857 | INFO | EarlyStopping counter: 3 out of 5
+2025-05-08 23:39:53,857 | INFO | Updating learning rate to 0.000625
+2025-05-08 23:47:28,707 | INFO | vali_mse: 0.0033839, test_mse: 0.0044578
+2025-05-08 23:47:28,708 | INFO | Epoch: 5, Steps: 2293 | Train Loss1: 95.3245260 Train loss2: 1275.4042532 Train loss3: 16.1482845 Train loss:1386.8733733
+2025-05-08 23:47:28,708 | INFO | EarlyStopping counter: 4 out of 5
+2025-05-08 23:47:28,708 | INFO | Updating learning rate to 0.0003125
+2025-05-08 23:55:02,809 | INFO | vali_mse: 0.0049873, test_mse: 0.0074175
+2025-05-08 23:55:02,810 | INFO | Epoch: 6, Steps: 2293 | Train Loss1: 95.3715989 Train loss2: 1284.1705049 Train loss3: 16.1618744 Train loss:1395.7002375
+2025-05-08 23:55:02,810 | INFO | EarlyStopping counter: 5 out of 5
+2025-05-08 23:55:02,810 | INFO | Early stopping
+2025-05-08 23:55:02,913 | INFO | Loading the best model from the checkpoint!
+2025-05-08 23:55:02,919 | INFO | >>>>>>>start testing : weather.csv_sl_96_pl96_0_dim-1_scale0.1_diffsteps1000_itr0>>>>>>>>>>>>>>>>>>>>>>>>>>
+2025-05-08 23:55:03,034 | INFO | test, 10444
+2025-05-08 23:55:40,889 | INFO | mse:0.0029679518193006516, mae:0.03957122564315796
+2025-05-08 23:55:41,022 | INFO | Final performance, mean MAE: 0.03957122564315796, mean MSE: 0.0029679518193006516
+2025-05-08 23:55:41,023 | INFO | Final performance, std MAE: 0.0, std MSE: 0.0

@@ -1,0 +1,34 @@
+2025-05-09 15:31:48,628 | INFO | Args in experiment:
+2025-05-09 15:31:48,628 | INFO | Namespace(root_path='/nethome/aandre8/great_explosion_murder_god_dynamight/temp/datasets//ETTm1/', data_path='ETTm1.csv', target='OT', features='S', freq='h', checkpoints='./temp/logs/d3vae/ETTm1/ctx720_pred720', arch_instance='res_mbconv', sequence_length=720, prediction_length=720, percentage=1.0, target_dim=1, input_dim=1, hidden_size=128, embedding_dimension=64, gpu_type='cuda', diff_steps=1000, dropout_rate=0.1, beta_schedule='linear', beta_start=0.0, beta_end=0.1, scale=0.1, psi=0.5, lambda1=1, gamma=0.01, mult=1, num_layers=2, num_channels_enc=32, channel_mult=2, num_preprocess_blocks=1, num_preprocess_cells=3, groups_per_scale=2, num_postprocess_blocks=1, num_postprocess_cells=2, num_channels_dec=32, num_latent_per_group=8, num_workers=0, patience=3, itr=1, dim=-1, train_epochs=20, batch_size=4, learning_rate=0.005, weight_decay=0.0, loss_type='kl', inverse=False, augmentation_ratio=0, use_gpu=True, gpu=0, use_multi_gpu=True, devices='0,1,2', log_dir='./temp/logs/d3vae/ETTm1/ctx720_pred720/train.log', device_ids=[0, 1, 2], detail_freq='h')
+2025-05-09 15:31:49,254 | INFO | self.device : cuda:0
+2025-05-09 15:31:49,255 | INFO | All parameters and buffers on  cuda:0
+2025-05-09 15:31:49,256 | INFO | >>>>>>>start training : ETTm1.csv_sl_720_pl720_0_dim-1_scale0.1_diffsteps1000_itr0>>>>>>>>>>>>>>>>>>>>>>>>>>
+2025-05-09 15:31:49,374 | INFO | train, 47337
+2025-05-09 15:31:49,471 | INFO | val, 6249
+2025-05-09 15:31:49,561 | INFO | test, 13217
+2025-05-09 16:40:16,914 | INFO | vali_mse: 0.1801123, test_mse: 0.2941271
+2025-05-09 16:40:16,914 | INFO | Epoch: 1, Steps: 11834 | Train Loss1: 458.7398783 Train loss2: 1996.6284993 Train loss3: 3.2827485 Train loss:2458.6486868
+2025-05-09 16:40:16,914 | INFO | Validation loss decreased (inf --> 0.180112).  Saving model ...
+2025-05-09 16:40:17,128 | INFO | Updating learning rate to 0.005
+2025-05-09 17:54:13,419 | INFO | vali_mse: 0.1142877, test_mse: 0.3938234
+2025-05-09 17:54:13,419 | INFO | Epoch: 2, Steps: 11834 | Train Loss1: 443.5080940 Train loss2: 1946.4742876 Train loss3: 3.1753927 Train loss:2393.1553317
+2025-05-09 17:54:13,419 | INFO | Validation loss decreased (0.180112 --> 0.114288).  Saving model ...
+2025-05-09 17:54:13,707 | INFO | Updating learning rate to 0.0025
+2025-05-09 19:08:20,700 | INFO | vali_mse: 0.2471013, test_mse: 0.4055628
+2025-05-09 19:08:20,700 | INFO | Epoch: 3, Steps: 11834 | Train Loss1: 438.8291555 Train loss2: 1928.8850656 Train loss3: 3.1472844 Train loss:2370.8590623
+2025-05-09 19:08:20,700 | INFO | EarlyStopping counter: 1 out of 3
+2025-05-09 19:08:20,700 | INFO | Updating learning rate to 0.00125
+2025-05-09 20:16:56,208 | INFO | vali_mse: 0.3731222, test_mse: 0.2741325
+2025-05-09 20:16:56,209 | INFO | Epoch: 4, Steps: 11834 | Train Loss1: 435.8095821 Train loss2: 1907.7293662 Train loss3: 3.1300470 Train loss:2346.6665518
+2025-05-09 20:16:56,209 | INFO | EarlyStopping counter: 2 out of 3
+2025-05-09 20:16:56,209 | INFO | Updating learning rate to 0.000625
+2025-05-09 21:25:53,394 | INFO | vali_mse: 0.2659493, test_mse: 0.4132007
+2025-05-09 21:25:53,395 | INFO | Epoch: 5, Steps: 11834 | Train Loss1: 433.5102195 Train loss2: 1908.9576607 Train loss3: 3.1182565 Train loss:2345.5836951
+2025-05-09 21:25:53,395 | INFO | EarlyStopping counter: 3 out of 3
+2025-05-09 21:25:53,395 | INFO | Early stopping
+2025-05-09 21:25:53,478 | INFO | Loading the best model from the checkpoint!
+2025-05-09 21:25:53,481 | INFO | >>>>>>>start testing : ETTm1.csv_sl_720_pl720_0_dim-1_scale0.1_diffsteps1000_itr0>>>>>>>>>>>>>>>>>>>>>>>>>>
+2025-05-09 21:25:53,579 | INFO | test, 13217
+2025-05-09 21:32:16,446 | INFO | mse:0.39379414916038513, mae:0.5108634829521179
+2025-05-09 21:32:16,873 | INFO | Final performance, mean MAE: 0.5108634829521179, mean MSE: 0.39379414916038513
+2025-05-09 21:32:16,874 | INFO | Final performance, std MAE: 0.0, std MSE: 0.0
