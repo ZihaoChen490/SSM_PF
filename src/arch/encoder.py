@@ -18,9 +18,9 @@ from src.arch.StateSpaceModel import BackboneModel
 
 
 MAX_V = 1.0 - 1e-3
-MAX_AB = 1e2  # or some reasonable upper‐bound for a,b
-EPS = 1e-6
-LOGIT_CLAMP = 20.0     # avoid extreme logits
+MAX_AB = 10  # or some reasonable upper‐bound for a,b
+EPS = 1e-3
+LOGIT_CLAMP = 10.0     # avoid extreme logits
 MU_CLAMP = 1e2         # reasonable bound on means
 LOGVAR_CLAMP = 8.0     # keep log-variance in [–16, +8
 
@@ -279,7 +279,7 @@ class DPVAEEncoder(nn.Module):
         b = b.clamp(min=EPS, max=MAX_AB)
         # reparam sampling: u ~ Uniform(0,1)
         u = torch.rand_like(a)
-        u = u.clamp(min=1e-4, max=1.0 - 1e-4)  
+        u = u.clamp(min=1e-3, max=1.0 - 1e-3)  
         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
         v = v.clamp(min=EPS, max=MAX_V)
         one_minus_v = 1 - v
