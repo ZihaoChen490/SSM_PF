@@ -1,14 +1,14 @@
 # 设置基础参数
-context_length=96
+context_length=336
 pred_length=96
-device_id=3 # 使用GPU 5
-seed=123     # 设置随机种子
+device_id=1,2,3 # 使用GPU 5
+seed=998     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/weather"
-data_path="weather.csv"
+data_path="weather3.csv"
 target="OT"  # 目标变量
-features="M"  # 多变量模式
+features="S"  # 多变量模式
 dataset="weather"  # 数据集名称
 
 
@@ -20,10 +20,12 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_weather \
-    run_mode=test_pretrain \
-    pretrain.load_pretrain_epochs=650 \
+    run_mode=pretrain \
+    pretrain.load_pretrain_epochs=1 \
     model.encoder_type=dpvae \
     model.params.diffusion_mode=traditional \
+    device_config.use_multi_gpu=true \
+    device_config.devices=\'1,2,3\' \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
@@ -37,8 +39,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
     model.params.use_features=true \
-    train.max_epochs=1000 \
-    pretrain.epochs=1000 \
+    train.max_epochs=100 \
+    pretrain.epochs=100 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=1.0 \
     train.inverse=false \

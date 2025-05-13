@@ -224,6 +224,7 @@ class TransformerEncoder(nn.Module):
         dropout:             float = 0.1,
     ):
         super().__init__()
+        latent_dim = 1
         self.latent_dim     = latent_dim
         self.num_components = num_components
         # 1) project raw features → model dimension

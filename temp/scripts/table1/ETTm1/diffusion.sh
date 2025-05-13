@@ -1,53 +1,77 @@
-# 设置基础参数
-context_length=96
-device_id=5,6 # 使用GPU 5
-seed=13     # 设置随机种子
+#!/bin/bash
 
-# 设置数据集参数
+# 固定上下文长度和数据参数
+context_length=96
+device_id=0,1  # 对应 CUDA 设备编号
+dataset="ETTm1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm1.csv"
-target="OT"  # 目标变量
-features="M"  # 多变量模式
-dataset="ETTm1"  # 数据集名称
+target="OT"
+features="M"
+encoder_type="dpvae"
 
+# 超参数
+batch_size=32
+num_batches_per_epoch=100
+hidden_size=128
+num_layers=4
+dropout=0.1
+num_components=4
+max_epochs=200
+learning_rate=1e-3
+gradient_clip_val=1.0
 
+# 循环 sweep 设置
 for pred_length in 96; do
-# 运行预训练d
-echo "Running pretraining with prediction_length=${pred_length}"
-OUTDIR=./temp/logs/exp_dynamight/ETTm1_pred${pred_length}_cont${context_length}_s${seed}_M
-mkdir -p "$OUTDIR"
-CUDA_VISIBLE_DEVICES=${device_id} python run.py \
-    --config-path configs/god_dynamight/exp/pretrain/ \
-    --config-name train_ETTm1 \
-    run_mode=test_pretrain \
-    model.encoder_type=mixture \
-    model.params.diffusion_mode=traditional \
-    device_config.device=cuda:0 \
-    seed=${seed} \
-    data.dataset=${dataset} \
-    wandb.name=ETTm1_pred${pred_length}_cont${context_length}_s${seed}_M \
-    data.batch_size=32 \
-    data.context_length=${context_length} \
-    data.prediction_length=${pred_length} \
-    data.num_batches_per_epoch=100 \
-    model.type=exp_dynamight \
-    model.params.hidden_size=128 \
-    model.params.num_layers=4 \
-    model.params.dropout=0.1 \
-    model.params.use_features=true \
-    model.params.num_components=4 \
-    train.max_epochs=1100 \
-    pretrain.epochs=1100 \
-    diffusion.epochs=100 \
-    finetune.epochs=100 \
-    train.learning_rate=1e-3 \
-    train.gradient_clip_val=1.0 \
-    train.inverse=false \
-    train.use_validation_set=true \
-    data.root_path=${root_path} \
-    data.data_path=${data_path} \
-    data.target=${target} \
-    data.features=${features} 
-    #> "$OUTDIR/train_${pred_length}.log" 2>&1
+  for seed in 13; do
+    for diffusion_mode in traditional; do
+      echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
+      # 输出目录和 wandb name
+      OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_M
+      WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_M
+      mkdir -p "$OUTDIR"
+      # 执行训练命令
+      CUDA_VISIBLE_DEVICES=${device_id} python run.py \
+        --config-path configs/god_dynamight/exp/pretrain/ \
+        --config-name train_ETTm1 \
+        run_mode=pretrain \
+        pretrain.load_pretrain_epochs=1 \
+        device_config.device=cuda:0 \
+        device_config.use_multi_gpu=true \
+        device_config.gpu_type=cuda \
+        device_config.use_gpu=true \
+        device_config.devices=\'0,1\' \
+        model.encoder_type=${encoder_type} \
+        seed=${seed} \
+        data.dataset=${dataset} \
+        wandb.name=${WANDB_NAME} \
+        data.batch_size=${batch_size} \
+        data.context_length=${context_length} \
+        data.prediction_length=${pred_length} \
+        data.num_batches_per_epoch=${num_batches_per_epoch} \
+        model.type=exp_dynamight \
+        model.params.hidden_size=${hidden_size} \
+        model.params.num_layers=${num_layers} \
+        model.params.dropout=${dropout} \
+        model.params.use_features=true \
+        model.params.num_components=${num_components} \
+        diffusion.epochs=${max_epochs} \
+        diffusion.load_epochs=${max_epochs} \
+        diffusion.sampler=DDPM \
+        diffusion.sampler_params.num_samples=100 \
+        model.params.diffusion_mode=${diffusion_mode} \
+        train.max_epochs=${max_epochs} \
+        pretrain.epochs=${max_epochs} \
+        train.learning_rate=${learning_rate} \
+        train.gradient_clip_val=${gradient_clip_val} \
+        train.inverse=false \
+        train.use_validation_set=true \
+        data.root_path=${root_path} \
+        data.data_path=${data_path} \
+        data.target=${target} \
+        data.features=${features}
+    done
+  done
 done
 
+        #device_config.devices=\'4,5,6,7\' \

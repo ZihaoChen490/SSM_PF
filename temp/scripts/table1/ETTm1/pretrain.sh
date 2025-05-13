@@ -2,13 +2,13 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=0,1  # 对应 CUDA 设备编号
+device_id=2,3  # 对应 CUDA 设备编号
 dataset="ETTm1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm1.csv"
 target="OT"
 features="M"
-encoder_type="dpvae"
+encoder_type="transformer"
 
 # 超参数
 batch_size=32
@@ -17,13 +17,13 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=10
-max_epochs=500
+max_epochs=200
 learning_rate=1e-3
 gradient_clip_val=1.0
 
 # 循环 sweep 设置
-for pred_length in 192; do
-  for seed in 31; do
+for pred_length in 336; do
+  for seed in 996; do
     for diffusion_mode in traditional; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
@@ -35,12 +35,12 @@ for pred_length in 192; do
         --config-path configs/god_dynamight/exp/pretrain/ \
         --config-name train_ETTm1 \
         run_mode=pretrain \
-        pretrain.load_pretrain_epochs=40 \
+        pretrain.load_pretrain_epochs=null \
         device_config.device=cuda:0 \
         device_config.use_multi_gpu=true \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
-        device_config.devices=\'0,1\' \
+        device_config.devices=\'2,3\' \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \
