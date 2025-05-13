@@ -19,7 +19,7 @@ mkdir -p "$OUTDIR"
     CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_traffic \
-    run_mode=pretrain \
+    run_mode=test_pretrain \
     model.encoder_type=mixture \
     pretrain.load_pretrain_epochs=2 \
     model.params.diffusion_mode=traditional \

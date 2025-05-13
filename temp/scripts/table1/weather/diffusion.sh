@@ -9,7 +9,7 @@ root_path="./temp/datasets/weather"
 data_path="weather.csv"
 target="OT"  # 目标变量
 features="M"  # 多变量模式
-dataset="weather"  # 数据集名称
+dataset="weather3"  # 数据集名称
 
 
 for pred_length in 336; do

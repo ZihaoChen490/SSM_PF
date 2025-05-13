@@ -19,7 +19,7 @@ from src.arch.god_dynamight import god_dynamight
 from src import diff_configs
 from src.exp.exp_basic import Exp_Basic
 from src.arch.exp_dynamight import ExpDynamight
-from src.callback import EvaluateCallback, EvalDiffusionCallback, EvalAutoregressiveDiffusionCallback, EvalPretrainCallback, EvalExpPretrainCallback
+from src.callback import  EvalDiffusionCallback, EvalAutoregressiveDiffusionCallback, EvalPretrainCallback, EvalExpPretrainCallback
 from src.utils.dtw_metric import accelerated_dtw
 from src.exp.diff_validation import no_latent_vali, traditional_vali, autoregressive_vali
 

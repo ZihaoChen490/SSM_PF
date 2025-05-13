@@ -21,8 +21,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_weather \
     run_mode=test_pretrain \
-    pretrain.load_pretrain_epochs=650 \
-    model.encoder_type=dpvae \
+    pretrain.load_pretrain_epochs=null \
+    model.encoder_type=transformer \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \
     seed=${seed} \
@@ -37,8 +37,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
     model.params.use_features=true \
-    train.max_epochs=1000 \
-    pretrain.epochs=1000 \
+    train.max_epochs=20 \
+    pretrain.epochs=20 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=1.0 \
     train.inverse=false \
