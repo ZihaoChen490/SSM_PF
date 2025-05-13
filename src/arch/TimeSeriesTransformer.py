@@ -1,5 +1,4 @@
 from src.arch.transformer import Transformer
-from src.utils.tools import time_features_from_frequency_str
 from einops import rearrange
 
 import torch
@@ -30,9 +29,6 @@ class TimeSeriesTransformer(nn.Module):
     ):
         super(TimeSeriesTransformer, self).__init__()
         self.input_size = input_size
-        self.time_features = (
-            time_features_from_frequency_str(freq) if freq is not None else []
-        )
 
         self.num_feat_static_cat = max(num_feat_static_cat, 1)
         self.num_feat_static_real = max(num_feat_static_real, 1)
@@ -251,6 +247,8 @@ class TransformerEncoder(nn.Module):
         features: torch.Tensor = None
     ):
         B, T, _ = x.size()
+        self.latent_dim     = 1
+        latent_dim =1
         # —— embed + transformer —— 
         h = self.input_proj(x)                # [B, T, d_model]
         h = h.permute(1, 0, 2)                # [T, B, d_model]
