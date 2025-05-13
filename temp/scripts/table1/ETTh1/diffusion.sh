@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=0  # 对应 CUDA 设备编号
+device_id=4,5  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -16,27 +16,31 @@ num_batches_per_epoch=100
 hidden_size=128
 num_layers=4
 dropout=0.1
-num_components=7
-max_epochs=1000
+num_components=10
+max_epochs=400
 learning_rate=1e-3
 gradient_clip_val=1.0
 
 # 循环 sweep 设置
-for pred_length in 192; do
-  for seed in 24; do
-    for diffusion_mode in reconstruciton; do
+for pred_length in 336; do
+  for seed in 64; do
+    for diffusion_mode in traditional; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
-      OUTDIR=./temp/logs/exp_dynamight/${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_traditional_s${seed}_M
-      WANDB_NAME=${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_traditional_s${seed}_M
+      OUTDIR=./temp/logs/exp_dynamight/${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_${diffusion_mode}_s${seed}_M
+      WANDB_NAME=${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_${diffusion_mode}_s${seed}_M
       mkdir -p "$OUTDIR"
       # 执行训练命令
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
         --config-path configs/god_dynamight/exp/pretrain/ \
         --config-name train_ETTh1 \
-        run_mode=test_nvgpretrain \
+        run_mode=test_pretrain \
+        pretrain.load_pretrain_epochs=null \
         device_config.device=cuda:0 \
-        device_config.use_multi_gpu=false \
+        device_config.use_multi_gpu=true \
+        device_config.gpu_type=cuda \
+        device_config.use_gpu=true \
+        device_config.devices=\'4,5\' \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \
@@ -55,7 +59,7 @@ for pred_length in 192; do
         diffusion.load_epochs=${max_epochs} \
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
-        model.params.diffusion_mode=traditional \
+        model.params.diffusion_mode=${diffusion_mode} \
         train.max_epochs=${max_epochs} \
         pretrain.epochs=${max_epochs} \
         train.learning_rate=${learning_rate} \
@@ -65,8 +69,9 @@ for pred_length in 192; do
         data.root_path=${root_path} \
         data.data_path=${data_path} \
         data.target=${target} \
-        data.features=${features} 
-        #> "$OUTDIR/train.log" 2>&1  # 可选重定向日志
+        data.features=${features}
     done
   done
 done
+
+        #device_config.devices=\'2,3,6,7\' \

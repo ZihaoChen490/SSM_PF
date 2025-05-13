@@ -273,10 +273,8 @@ class DPVAEEncoder(nn.Module):
         ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
 
         # --- 1) sample stick-breaking weights via Kumaraswamy ---
-        a = F.softplus(self.v_a(ssm)) + EPS      # ensure > 0
-        b = F.softplus(self.v_b(ssm)) + EPS
-        a = a.clamp(min=EPS, max=MAX_AB)
-        b = b.clamp(min=EPS, max=MAX_AB)
+        a = F.softplus(self.v_a(ssm)).clamp(min=EPS, max=MAX_AB)
+        b = F.softplus(self.v_b(ssm)).clamp(min=EPS, max=MAX_AB)
         # reparam sampling: u ~ Uniform(0,1)
         u = torch.rand_like(a)
         u = u.clamp(min=1e-3, max=1.0 - 1e-3)  
