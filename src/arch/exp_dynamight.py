@@ -136,7 +136,7 @@ class ExpDynamight(god_dynamight):
             #print('we are in joint finetune mode')
             self.unfreeze_encoder_decoder()
             return self._finetune_step(x, feats, batch_idx)
-        self.freeze_encoder_decoder()
+        #self.freeze_encoder_decoder()
         return self._diffusion_step(x, feats, batch_idx)
 
 
@@ -228,6 +228,8 @@ class ExpDynamight(god_dynamight):
             mask[:, :-self.prediction_length, :] = 1.0
             loss = self.step(x, torch.randint(0, self.timesteps, (B,), device=self.device), feats, loss_mask=(1-mask))
         elif self.diffusion_mode == "traditional" or self.diffusion_mode == "reconstruction":
+            # if self.mode=="finetune":
+            #     self.unfreeze_encoder_decoder()
             loss, _, _, stats = self.cond_step(x , feats, batch_idx)
             self.log_dict(stats, on_step=True, prog_bar=False)
 

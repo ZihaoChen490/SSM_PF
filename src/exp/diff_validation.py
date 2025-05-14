@@ -40,18 +40,18 @@ def autoregressive_vali(model, x_context, features=None):
     AR sampling: x_context is [B, C, D], future is all zeros.
     Returns generated [B, S, D].
     """
-    B, Ltot, D     = x_context.shape
-    T, S, K        = model.context_length, model.prediction_length, model.timesteps
-    device      = x_context.device
-    chunk_len   = math.ceil(S / K)
-
-    # 1) build full input with zero‐pad future
-    x_in       = x_context
-    #t0         = torch.full((B,),model.timesteps - 1, dtype=torch.long, device=device)
-    t0  = torch.zeros(x_in.shape[0], dtype=torch.long, device=x_in.device)
-    z_0 = model.encoder(x_in, t0, features=features)[0]
     with torch.no_grad():
-    # 2) chunked reverse diffusion (same as above)
+        B, Ltot, D     = x_context.shape
+        T, S, K        = model.context_length, model.prediction_length, model.timesteps
+        device      = x_context.device
+        chunk_len   = math.ceil(S / K)
+
+        # 1) build full input with zero‐pad future
+        x_in       = x_context
+        #t0         = torch.full((B,),model.timesteps - 1, dtype=torch.long, device=device)
+        t0  = torch.zeros(x_in.shape[0], dtype=torch.long, device=x_in.device)
+        z_0 = model.encoder(x_in, t0, features=features)[0]
+        # 2) chunked reverse diffusion (same as above)
         for k in range(K):
             t_k = torch.full((B,), K-k-1, dtype=torch.long, device=device)
             
