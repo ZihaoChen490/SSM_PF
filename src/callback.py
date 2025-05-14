@@ -470,7 +470,14 @@ class EvalExpPretrainCallback(Callback):
         epoch = pl_module.current_epoch
         if (epoch + 1) % self.eval_every != 0:
             return
-
+        # 保存模型
+        save_dir = self.save_dir / self.mode
+        save_dir.mkdir(exist_ok=True)
+        if self.mode == "diffusion":
+            ckpt_path = save_dir / f"{self.mode}_{pl_module.diffusion_mode}-epoch={epoch:02d}.ckpt"
+        else:
+            ckpt_path = save_dir / f"{self.mode}-epoch={epoch:02d}.ckpt"
+        trainer.save_checkpoint(str(ckpt_path))
         device = pl_module.device
         pl_module.eval()
 
@@ -533,7 +540,7 @@ class EvalExpPretrainCallback(Callback):
                     else:
                         if pl_module.diffusion_mode == "autoregressive":
                             out = autoregressive_vali(pl_module, x_chunk, f)
-                        elif pl_module.diffusion_mode == "diffusion" or pl_module.diffusion_mode == "reconstruction":
+                        elif pl_module.diffusion_mode == "traditional" or pl_module.diffusion_mode == "reconstruction":
                             out = traditional_vali(pl_module, x_chunk, f)
                         elif pl_module.diffusion_mode == "no_latent":
                             out = no_latent_vali(pl_module, x_chunk, f)
@@ -567,14 +574,7 @@ class EvalExpPretrainCallback(Callback):
         mae, mse, rmse, mape, mspe = metric(preds, trues)
         print(f"[Epoch {epoch}] {self.mode.upper()} ⇒ MSE={mse:.4f}, MAE={mae:.4f}")
 
-        # 保存模型
-        save_dir = self.save_dir / self.mode
-        save_dir.mkdir(exist_ok=True)
-        if self.mode == "diffusion":
-            ckpt_path = save_dir / f"{self.mode}_{pl_module.diffusion_mode}-epoch={epoch:02d}.ckpt"
-        else:
-            ckpt_path = save_dir / f"{self.mode}-epoch={epoch:02d}.ckpt"
-        trainer.save_checkpoint(str(ckpt_path))
+
 
         # log to WandB if available
         if isinstance(trainer.logger, WandbLogger):

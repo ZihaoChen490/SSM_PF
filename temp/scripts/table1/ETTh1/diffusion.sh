@@ -56,7 +56,7 @@ for pred_length in 720; do
         model.params.use_features=true \
         model.params.num_components=${num_components} \
         diffusion.epochs=${max_epochs} \
-        diffusion.load_epochs=${max_epochs} \
+        diffusion.load_epochs=null \
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
         model.params.diffusion_mode=${diffusion_mode} \
