@@ -35,7 +35,6 @@ def traditional_vali(model, x, features):
     return outputs
 
 
-@torch.jit.script
 def autoregressive_vali(model, x_context, features=None):
     """
     AR sampling: x_context is [B, C, D], future is all zeros.
