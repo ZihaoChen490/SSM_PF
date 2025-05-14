@@ -49,12 +49,13 @@ def autoregressive_vali(model, x_context, features=None):
     # 1) build full input with zero‐pad future
     x_in       = x_context
     #t0         = torch.full((B,),model.timesteps - 1, dtype=torch.long, device=device)
-    
+    t0  = torch.zeros(x_in.shape[0], dtype=torch.long, device=x_in.device)
+    z_0 = model.encoder(x_in, t0, features=features)[0]
     with torch.no_grad():
     # 2) chunked reverse diffusion (same as above)
         for k in range(K):
             t_k = torch.full((B,), K-k-1, dtype=torch.long, device=device)
-            z_0      = model.encoder(x_in, t_k, features=features)[0]
+            
             pos = T + k*chunk_len
             start = k*chunk_len   # compute end‐of‐this‐trunk by clipping at the end of the future window
             end = min(T + S, pos + chunk_len)
@@ -65,14 +66,55 @@ def autoregressive_vali(model, x_context, features=None):
             noise = torch.randn_like(z_0)
             z_noisy_k = model.q_sample(z_0, t_k, noise)
             # 2a) initialize this chunk from pure noise
-            eps_pred       = model.denoiser(z_noisy_k, t_k, features)
-            eps_chunk = eps_pred[:, pos:pos+Lk, :]         
+            eps_pred_K       = model.denoiser(z_noisy_k, t_k, features)
+            eps_chunk = eps_pred_K[:, pos:pos+Lk, :]         
             sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_k, noise.shape )
             alpha_t   = extract(model.alphas, t_k, eps_chunk.shape)
             betas_t = extract(model.betas, t_k, noise.shape)
             
-            z_denoised_K   = sqrt_recip_alphas_t * (z_noisy_k - betas_t * eps_pred / alpha_t)
+            z_denoised_K   = sqrt_recip_alphas_t * (z_noisy_k - betas_t * eps_pred_K / alpha_t)
             x_hat = model.decoder(z_denoised_K, features)  # [B, Lk, D]
             x_in[:, chunk_pos:chunk_pos+Lk, :] = x_hat[:, pos:pos+Lk, :]
     # return only the forecast part:
     return x_in
+# #@torch.jit.script
+# def autoregressive_vali(model, x_context, features=None):
+#     """
+#     AR sampling: x_context is [B, C, D], future is all zeros.
+#     Returns generated [B, S, D].
+#     """
+#     B, Ltot, D     = x_context.shape
+#     T, S, K        = model.context_length, model.prediction_length, model.timesteps
+#     device      = x_context.device
+#     chunk_len   = math.ceil(S / K)
+
+#     # 1) build full input with zero‐pad future
+#     x_in       = x_context
+#     #t0         = torch.full((B,),model.timesteps - 1, dtype=torch.long, device=device)
+    
+#     with torch.no_grad():
+#     # 2) chunked reverse diffusion (same as above)
+#         for k in range(K):
+#             t_k = torch.full((B,), K-k-1, dtype=torch.long, device=device)
+#             z_0      = model.encoder(x_in, t_k, features=features)[0]
+#             pos = T + k*chunk_len
+#             start = k*chunk_len   # compute end‐of‐this‐trunk by clipping at the end of the future window
+#             end = min(T + S, pos + chunk_len)
+#             Lk  = end - pos
+#             if Lk <= 0:
+#                 break
+#             chunk_pos = T + start
+#             noise = torch.randn_like(z_0)
+#             z_noisy_k = model.q_sample(z_0, t_k, noise)
+#             # 2a) initialize this chunk from pure noise
+#             eps_pred       = model.denoiser(z_noisy_k, t_k, features)
+#             eps_chunk = eps_pred[:, pos:pos+Lk, :]         
+#             sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_k, noise.shape )
+#             alpha_t   = extract(model.alphas, t_k, eps_chunk.shape)
+#             betas_t = extract(model.betas, t_k, noise.shape)
+            
+#             z_denoised_K   = sqrt_recip_alphas_t * (z_noisy_k - betas_t * eps_pred / alpha_t)
+#             x_hat = model.decoder(z_denoised_K, features)  # [B, Lk, D]
+#             x_in[:, chunk_pos:chunk_pos+Lk, :] = x_hat[:, pos:pos+Lk, :]
+#     # return only the forecast part:
+#     return x_in

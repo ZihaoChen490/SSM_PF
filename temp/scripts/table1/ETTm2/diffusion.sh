@@ -19,12 +19,12 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTm2 \
-    run_mode=pretrain \
+    run_mode=test_pretrain \
     pretrain.load_pretrain_epochs=1 \
-    model.encoder_type=dpvae \
+    model.encoder_type=mixture \
     model.params.diffusion_mode=traditional \
     device_config.use_multi_gpu=true \
-    device_config.devices=\'2,3\' \
+    device_config.devices=\'0,1\' \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=ETTm2_pred${pred_length}_cont${context_length}_s${seed}_M \

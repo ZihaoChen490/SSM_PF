@@ -19,8 +19,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTm2 \
     run_mode=pretrain \
-    pretrain.load_pretrain_epochs=1 \
-    model.encoder_type=dpvae \
+    pretrain.load_pretrain_epochs=null \
+    model.encoder_type=mixture \
     model.params.diffusion_mode=traditional \
     device_config.use_multi_gpu=true \
     device_config.devices=\'0,1\' \

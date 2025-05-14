@@ -8,7 +8,7 @@ root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
 target="OT"
 features="M"
-encoder_type="dpvae"
+encoder_type="mixture"
 
 # 超参数
 batch_size=32
@@ -16,14 +16,14 @@ num_batches_per_epoch=100
 hidden_size=128
 num_layers=4
 dropout=0.1
-num_components=10
-max_epochs=400
+num_components=7
+max_epochs=180
 learning_rate=1e-3
 gradient_clip_val=1.0
 
 # 循环 sweep 设置
-for pred_length in 336; do
-  for seed in 64; do
+for pred_length in 720; do
+  for seed in 11; do
     for diffusion_mode in traditional; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
@@ -34,8 +34,8 @@ for pred_length in 336; do
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
         --config-path configs/god_dynamight/exp/pretrain/ \
         --config-name train_ETTh1 \
-        run_mode=test_pretrain \
-        pretrain.load_pretrain_epochs=null \
+        run_mode=diffusion \
+        pretrain.load_pretrain_epochs=180 \
         device_config.device=cuda:0 \
         device_config.use_multi_gpu=true \
         device_config.gpu_type=cuda \
@@ -56,7 +56,7 @@ for pred_length in 336; do
         model.params.use_features=true \
         model.params.num_components=${num_components} \
         diffusion.epochs=${max_epochs} \
-        diffusion.load_epochs=${max_epochs} \
+        diffusion.load_epochs=null \
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
         model.params.diffusion_mode=${diffusion_mode} \

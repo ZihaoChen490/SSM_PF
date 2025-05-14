@@ -10,7 +10,6 @@ from lightning.pytorch.loggers import WandbLogger
 from lightning.pytorch.callbacks import ModelCheckpoint, EarlyStopping, LearningRateMonitor
 import lightning
 
-from src.utils.data_utils import prepare_train_dataloader, prepare_test_dataloader, create_dynamight_model
 from src.exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
 # from src.god_dynamight import GodDynaLightningModule  # your import here
 # from src.utils.metric import metric                # if you need later
@@ -36,6 +35,7 @@ def train_pipeline(cfg: DictConfig, mode: str):
     # pick your dataloaders
 
     if cfg.model.type == 'god_dynamight':
+        from src.utils.data_utils import prepare_train_dataloader, prepare_test_dataloader, create_dynamight_model
         train_loader, val_loader = prepare_train_dataloader(cfg, mode=mode)
         # instantiate your LightningModule
         model = create_dynamight_model(cfg )
@@ -100,6 +100,7 @@ def test_pipeline(cfg: DictConfig, mode: str):
     logger = get_logger(cfg, f"test-{mode}")
 
     if cfg.model.type == 'god_dynamight':
+        from src.utils.data_utils import prepare_train_dataloader, prepare_test_dataloader, create_dynamight_model
         # pick the right checkpoint
         test_loader = prepare_test_dataloader(cfg, mode=mode.split('_')[-1])  # e.g. 'test_pretrain'→'pretrain'
         ckpt_name = {

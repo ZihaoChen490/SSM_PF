@@ -115,9 +115,9 @@ class ExpDynamight(god_dynamight):
         self.diffusion_mode = diffusion_mode
         print(f"Diffusion mode is: {self.diffusion_mode}")
         self.ema = EMA(beta=0.9999)
-        # self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
-        # for p in self.ema_denoiser.parameters():
-        #     p.requires_grad_(False)
+        self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
+        for p in self.ema_denoiser.parameters():
+            p.requires_grad_(False)
     def _extract_features(self, batch):
         """重写特征提取方法，适配实验模式的数据结构"""
         # 实验模式下的数据结构是 (seq_x, seq_y, seq_x_mark, seq_y_mark)
@@ -139,40 +139,6 @@ class ExpDynamight(god_dynamight):
         self.freeze_encoder_decoder()
         return self._diffusion_step(x, feats, batch_idx)
 
-    # def _pretrain_step(self, x, feats, batch_idx):
-    #     if self.use_features:
-    #         feats = feats.unsqueeze(1).expand(-1, x.size(2), -1, -1).reshape(x.size(0) * x.size(2), feats.shape[1], feats.shape[2])
-    #     x = x.permute(0, 2, 1).reshape(x.size(0) * x.size(2), x.size(1), 1)
-    #     # print('x.shape',x.shape)
-    #     # print('feats.shape',feats.shape)
-    #     B = x.size(0)        
-    #     x_masked = x.clone()
-    #     #if torch.rand(1).item() < self.mask_prob():
-    #     x_masked[:, -self.prediction_length:, :] = torch.randn_like(x[:, -self.prediction_length:, :])
-    #     t0 = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
-    #     tk = torch.zeros(B, dtype=torch.long, device=self.device)
-    #     # encode & reconstruct
-        
-    #     outputs_0 = self.encoder(x, t=t0, features=feats)
-    #     z_0, *enc_0 = outputs_0
-    #     outputs_k = self.encoder(x_masked, t=tk, features=feats)
-    #     z_k, *enc_k = outputs_k
-    #     mu_0, log_var_0 = enc_0[-2], enc_0[-1]
-    #     mu_k, log_var_k = enc_k[-2], enc_k[-1]
-    #     rep_weight = 0.1
-    #     repulsion = self._repulsion_loss(mu_k) + self._repulsion_loss(mu_0) 
-    #     x_recon_0 = self.decoder(z_0, feats)
-    #     x_recon_k = self.decoder(z_k, feats)
-    #     recon = 0.5* F.mse_loss(x_recon_0, x) + F.mse_loss(x_recon_k, x)
-    #     adv = self._adv_loss(x, x_recon_k, t0,feats)
-    #     kl = self._kl_loss(enc_k, mu_k, log_var_k)
-    #     loss = recon + self.adv_weight * adv + 0.8 * kl #+  rep_weight * repulsion
-    #     self._log_pretrain(recon, adv, kl)
-    #     #if self.current_epoch % 30  == 1 and batch_idx==0:
-    #         #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
-    #         #meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
-    #         #Figure_2_plot_pretrain(self, x, x_recon_0, features=feats)
-    #     return loss
 
     def _pretrain_step(self, x, feats, batch_idx):
         if self.use_features:
@@ -188,20 +154,14 @@ class ExpDynamight(god_dynamight):
         # encode & reconstruct
         z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
-        rep_weight = 0.1
-        repulsion = self._repulsion_loss(mu_k) 
-        
+        # rep_weight = 0.1
+        # repulsion = self._repulsion_loss(mu_k) 
         x_recon_k = self.decoder(z_k, feats)
-        
         recon = F.mse_loss(x_recon_k, x)
         adv = self._adv_loss(x, x_recon_k, tk,feats)
         kl = self._kl_loss(enc_k, mu_k, log_var_k)
         loss = recon + self.adv_weight * adv + 0.8 * kl #+  rep_weight * repulsion
         self._log_pretrain(recon, adv, kl)
-        #if self.current_epoch % 30  == 1 and batch_idx==0:
-            #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
-            #meta_pretrain(self, x, x_recon,recon_loss , batch, batch_idx, t, features=features)
-            #Figure_2_plot_pretrain(self, x, x_recon_0, features=feats)
         return loss
 
 
@@ -661,10 +621,10 @@ class ExpDynamight(god_dynamight):
             sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t_k, noise.shape )
             betas_t = extract(self.betas, t_k, noise.shape)
             z_denoised_k = sqrt_recip_alphas_t * (z_noisy_k - betas_t * eps_pred_k / sqrt_one_minus_alphas_cumprod_t)
-            x_hat = self.decoder(z_denoised_k, feats)[:, pos:pos+Lk, :]  # [B, Lk, D]
+            x_hat = self.decoder(z_denoised_k, feats)  # [B, Lk, D]
 
             # 5) DSM loss on just this chunk
-            total_loss = F.mse_loss(eps_chunk, noise_chunk) + F.mse_loss(x_hat, x[:, pos:pos+Lk, :])
+            total_loss = F.mse_loss(eps_chunk, noise_chunk) + F.mse_loss(x_hat[:, pos:pos+Lk, :], x[:, pos:pos+Lk, :])
             # z_buf[:, T + k*chunk_len : T + (k+1)*chunk_len, :] = self.encoder(
             #     denoised, t0, features=(feats[:, T + k*chunk_len : T + (k+1)*chunk_len, :] if feats is not None else None)
             # )[0]

@@ -1,6 +1,6 @@
 # 设置基础参数
 context_length=96
-device_id=0,1 # 使用GPU 5
+device_id=6,7 # 使用GPU 5
 seed=13     # 设置随机种子
 
 # 设置数据集参数
@@ -24,7 +24,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.encoder_type=dpvae \
     model.params.diffusion_mode=traditional \
     device_config.use_multi_gpu=true \
-    device_config.devices=\'0,1\' \
+    device_config.devices=\'6,7\' \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=ETTh2_pred${pred_length}_cont${context_length}_s${seed}_M \
@@ -38,8 +38,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=10 \
-    train.max_epochs=120 \
-    pretrain.epochs=120 \
+    train.max_epochs=200 \
+    pretrain.epochs=200 \
     diffusion.epochs=10 \
     finetune.epochs=10 \
     train.learning_rate=1e-3 \
