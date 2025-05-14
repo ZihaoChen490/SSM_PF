@@ -8,9 +8,9 @@ git clone git@github.com:nerdslab/great_explosion_murder_god_dynamight.git
 cd great_explosion_murder_god_dynamight
 ./temp/scripts/table1/electricity/pretrain.sh
 
-
-conda create --name tsdiff --yes python=3.11 && conda activate tsdiff
-conda activate tsdiff
+#conda create --name tsdiff --yes python=3.11 && conda activate tsdiff
+#conda activate tsdiff
+python3.10 -m venv tsdiff310
 pip install gluonts==0.12.8
 pip install aeon torch einops omegaconf  lightning hydra-core matplotlib seaborn 
 pip install wandb==0.18.7

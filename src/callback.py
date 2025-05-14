@@ -9,9 +9,7 @@ import torch
 
 from pytorch_lightning import Callback
 
-from .sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance, latentDDPMAutoReGuidance
 import os
-from src.exp.evaluator import light_Evaluator
 import wandb
 from pytorch_lightning.loggers import WandbLogger
 import random
@@ -622,6 +620,7 @@ class EvalDiffusionCallback(Callback):
             "NRMSE",
         }
         self.save_dir = save_dir
+        from src.sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance, latentDDPMAutoReGuidance
 
         if sampler == "ddpm":
             self.Guidance = latentDDPMGuidance
@@ -777,6 +776,7 @@ class EvalAutoregressiveDiffusionCallback(Callback):
             "NRMSE",
         }
         self.save_dir = save_dir
+        from src.sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance, latentDDPMAutoReGuidance
 
         if sampler == "ddpm":
             self.Guidance = latentDDPMGuidance

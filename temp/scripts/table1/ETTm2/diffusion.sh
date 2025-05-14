@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
-device_id=2,3 # 使用GPU 5
-seed=1     # 设置随机种子
+device_id=0,1 # 使用GPU 5
+seed=45     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/ETT-small"
@@ -19,12 +19,12 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTm2 \
-    run_mode=pretrain \
+    run_mode=test_pretrain \
     pretrain.load_pretrain_epochs=1 \
-    model.encoder_type=dpvae \
+    model.encoder_type=mixture \
     model.params.diffusion_mode=traditional \
     device_config.use_multi_gpu=true \
-    device_config.devices=\'2,3\' \
+    device_config.devices=\'0,1\' \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=ETTm2_pred${pred_length}_cont${context_length}_s${seed}_M \
@@ -38,8 +38,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=7 \
-    train.max_epochs=100 \
-    pretrain.epochs=100 \
+    train.max_epochs=1500 \
+    pretrain.epochs=1500 \
     diffusion.epochs=10 \
     finetune.epochs=10 \
     train.learning_rate=1e-3 \

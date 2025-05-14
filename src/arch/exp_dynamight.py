@@ -188,11 +188,9 @@ class ExpDynamight(god_dynamight):
         # encode & reconstruct
         z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
-        rep_weight = 0.1
-        repulsion = self._repulsion_loss(mu_k) 
-        
+        # rep_weight = 0.1
+        # repulsion = self._repulsion_loss(mu_k) 
         x_recon_k = self.decoder(z_k, feats)
-        
         recon = F.mse_loss(x_recon_k, x)
         adv = self._adv_loss(x, x_recon_k, tk,feats)
         kl = self._kl_loss(enc_k, mu_k, log_var_k)

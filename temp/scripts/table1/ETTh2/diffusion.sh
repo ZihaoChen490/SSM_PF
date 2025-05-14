@@ -1,6 +1,6 @@
 # 设置基础参数
 context_length=96
-device_id=1 # 使用GPU 5
+device_id=0 # 使用GPU 5
 seed=45     # 设置随机种子
 
 # 设置数据集参数
@@ -11,7 +11,7 @@ features="M"  # 多变量模式
 dataset="ETTh2"  # 数据集名称
 
 
-for pred_length in 192; do
+for pred_length in 96; do
 # 运行预训练d
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/ETTh2_pred${pred_length}_cont${context_length}_s${seed}_M
@@ -19,7 +19,7 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTh2 \
-    run_mode=diffusion \
+    run_mode=pretrain \
     model.encoder_type=mixture \
     model.params.diffusion_mode=traditional \
     device_config.device=cuda:0 \
@@ -36,10 +36,10 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=5 \
-    train.max_epochs=1000 \
-    pretrain.epochs=1000 \
-    diffusion.epochs=1000 \
-    finetune.epochs=1000 \
+    train.max_epochs=100 \
+    pretrain.epochs=100 \
+    diffusion.epochs=10 \
+    finetune.epochs=10 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=0.5 \
     train.inverse=false \

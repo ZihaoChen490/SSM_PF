@@ -65,7 +65,7 @@ class DynamightGaussianEncoder(nn.Module):
         eps = torch.randn_like(std)
         z = mu + eps * std
         return z, mu, log_var
-
+import torch.nn.init as init
 
 class DynamightEncoder(nn.Module):
     def __init__(
@@ -99,11 +99,16 @@ class DynamightEncoder(nn.Module):
         # 下面三个线性层分别用于输出混合模型参数：
         # 输出混合权重的 logits，shape: [B, num_components]
         self.pi_linear = nn.Linear(output_dim, num_components)
+        init.constant_(self.pi_linear.bias, -math.log(self.num_components))
         # 输出均值，输出维度为 num_components * latent_dim
         self.mu_linear = nn.Linear(output_dim, num_components * output_dim)
         # 输出对数方差，输出维度为 num_components * latent_dim
         self.log_var_linear = nn.Linear(output_dim, num_components * output_dim)
-    
+        for lin in (self.pi_linear, self.mu_linear, self.log_var_linear):
+            init.xavier_uniform_(lin.weight, gain=1e-2)
+    # 3) Biases for μ start at 0, for log-var start slightly negative => σ≈0.6
+        init.zeros_(self.mu_linear.bias)
+        init.constant_(self.log_var_linear.bias, -1.0)
     def forward(self, x, t, features=None):
         """
         x: [B, T, input_dim]
@@ -247,7 +252,7 @@ def safe(t: torch.Tensor, name: str) -> torch.Tensor:
 class DPVAEEncoder(nn.Module):
     def __init__(self,
                  input_dim, hidden_dim, output_dim, step_emb,
-                 num_residual_blocks, num_features,  residual_block="s4",dropout=0.0,  init_skip=False, num_components=5,
+                 num_residual_blocks, num_features,  residual_block="s4",dropout=0.0,  init_skip=True, num_components=5,
                  stick_alpha=1.0):
         super().__init__()
         self.K = num_components #truncation_K
@@ -267,11 +272,19 @@ class DPVAEEncoder(nn.Module):
         # 3) The Gaussian heads remain as before:
         self.mu_linear     = nn.Linear(output_dim, self.K * output_dim)
         self.logvar_linear = nn.Linear(output_dim, self.K * output_dim)
+        # 输出对数方差，输出维度为 num_components * latent_dim
+        for lin in (self.mu_linear, self.logvar_linear):
+            init.xavier_uniform_(lin.weight, gain=1e-2)
+    # 3) Biases for μ start at 0, for log-var start slightly negative => σ≈0.6
+        init.zeros_(self.mu_linear.bias)
+        init.constant_(self.logvar_linear.bias, -1.0)
+
+
 
     def forward(self, x, t, features=None):
         B, T, _ = x.shape
         ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
-
+        #ssm = torch.clamp(ssm, -10.0, +10.0)
         # --- 1) sample stick-breaking weights via Kumaraswamy ---
         a = F.softplus(self.v_a(ssm)).clamp(min=EPS, max=MAX_AB)
         b = F.softplus(self.v_b(ssm)).clamp(min=EPS, max=MAX_AB)
@@ -286,14 +299,20 @@ class DPVAEEncoder(nn.Module):
         # shift cumprod to right and insert ones for π₁ denominator:
         pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
         denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
-        pi = (v * denom).clamp(min=0.0, max=1.0)  # [B,T,K], sums approximately to 1
-        pi = torch.clamp(pi, min=1e-6)                  # no zeros or negatives
+
+
+        pi = (v * denom).clamp(min=1e-5, max=1.0)  # [B,T,K], sums approximately to 1
+        pi = torch.nan_to_num(pi,
+                      nan=1.0/self.K,      # if nan, fall back to uniform
+                      posinf=1.0,          # if +inf
+                      neginf=1e-6)         # if -inf                  # no zeros or negatives
         sum_pi = pi.sum(dim=-1, keepdim=True).clamp(min=1e-5)
         pi = pi / sum_pi
         #pi = pi / pi.sum(dim=-1, keepdim=True)   
         # --- 2) the Gaussian parameters as before ---
         latent_dim = ssm.size(-1)
         mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)        
+        mu_flat = torch.clamp(mu_flat, min=-10.0, max=10.0)
         logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
         log_var = torch.clamp(logvar_flat, min=-8.0, max=8.0)
         std        = (0.5 * log_var).exp().clamp(min=1e-3, max=10.0)

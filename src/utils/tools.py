@@ -14,7 +14,6 @@ import numpy as np
 import pandas as pd
 from pandas.tseries import offsets
 from pandas.tseries.frequencies import to_offset
-from pydantic import BaseModel
 
 
 TimeFeature = Callable[[pd.PeriodIndex], np.ndarray]
@@ -250,16 +249,16 @@ def week_of_year_index(index: pd.PeriodIndex) -> np.ndarray:
         week = index.week
     return week.astype(float).values - 1
 
+# from pydantic import BaseModel
+# class Constant(BaseModel):
+#     """
+#     Constant time feature using a predefined value.
+#     """
 
-class Constant(BaseModel):
-    """
-    Constant time feature using a predefined value.
-    """
+#     value: float = 0.0
 
-    value: float = 0.0
-
-    def __call__(self, index: pd.PeriodIndex) -> np.ndarray:
-        return np.full(index.shape, self.value)
+#     def __call__(self, index: pd.PeriodIndex) -> np.ndarray:
+#         return np.full(index.shape, self.value)
 
 
 def norm_freq_str(freq_str: str) -> str:
