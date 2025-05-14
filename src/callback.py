@@ -253,7 +253,7 @@ class EvalDiffusionCallback(Callback):
                 pred_f  = out_f[:, -self.prediction_length:, :].cpu().numpy()
 
                 # --- true values ---
-                true = by.permute(0,2,1).reshape(B*C, self.prediction_length, -1)
+                true =  by[:, -self.prediction_length:, :].permute(0,2,1).reshape(B*C, self.prediction_length, 1)
                 true = true[:, -self.prediction_length:, :].cpu().numpy()
 
                 all_diff.append(pred_d)
