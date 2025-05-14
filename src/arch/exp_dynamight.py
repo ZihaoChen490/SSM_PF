@@ -148,7 +148,7 @@ class ExpDynamight(god_dynamight):
         B = x.size(0)        
         x_masked = x.clone()
         if torch.rand(1).item() < self.mask_prob():
-            x_masked[:, -self.prediction_length:, :] = torch.zero_like(x[:, -self.prediction_length:, :])
+            x_masked[:, -self.prediction_length:, :] = torch.zeros_like(x[:, -self.prediction_length:, :])
         t0 = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
         tk = torch.zeros(B, dtype=torch.long, device=self.device)
         # encode & reconstruct
@@ -248,7 +248,7 @@ class ExpDynamight(god_dynamight):
             
             true = x[:, -self.prediction_length:,:]
             x_0 = x.clone()            
-            x_0[:, -self.prediction_length:, :] = torch.zero_like(x_0[:, -self.prediction_length:, :])
+            x_0[:, -self.prediction_length:, :] = torch.zeros_like(x_0[:, -self.prediction_length:, :])
             B, Ltot, D = x.shape
             T = self.context_length
             S = self.prediction_length
@@ -425,7 +425,7 @@ class ExpDynamight(god_dynamight):
         """
         B = x.size(0)
         x_ctx = x.clone()
-        x_ctx[:, -self.prediction_length:, :] = torch.zero_like(x_ctx[:, -self.prediction_length:, :])
+        x_ctx[:, -self.prediction_length:, :] = torch.zeros_like(x_ctx[:, -self.prediction_length:, :])
         t0 = torch.zeros(B, dtype=torch.long, device=self.device)
         tk = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
         #t = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
@@ -467,7 +467,7 @@ class ExpDynamight(god_dynamight):
     
     def validation_step(self, batch, batch_idx):
         bx, by, x_marks, y_marks, feats = self._extract_features(batch)
-        x_in = torch.concat([bx,torch.zero_like(by)],dim=1)
+        x_in = torch.concat([bx,torch.zeros_like(by)],dim=1)
         B, T, C = x_in.shape
         x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
         if self.use_features:
@@ -591,7 +591,7 @@ class ExpDynamight(god_dynamight):
         One forward+loss computation for AR diffusion over K chunks.
         """
         x_mask = x.clone()
-        x_mask[:, -self.prediction_length:, :] =torch.zero_like(x_mask[:, -self.prediction_length:, :])
+        x_mask[:, -self.prediction_length:, :] =torch.zeros_like(x_mask[:, -self.prediction_length:, :])
         B, Ltot, D = x.shape
         T, S, K = self.context_length, self.prediction_length, self.timesteps
         device = x.device
@@ -599,7 +599,7 @@ class ExpDynamight(god_dynamight):
         total_loss = 0.0
         # 0) Initial buffer: context only (future all zero)
         xt = x.clone()
-        xt[:, T:] = torch.zero_like(xt[:, T:])
+        xt[:, T:] = torch.zeros_like(xt[:, T:])
         # 2) iterate over chunks
         z_0 = self.encoder(x_mask, torch.full((B,),self.timesteps - 1, dtype=torch.long, device=device), features=feats)[0]
         for k in reversed(range(K)):
@@ -637,7 +637,7 @@ class ExpDynamight(god_dynamight):
         Compute and log evaluation metrics for all modes.
         """
         bx, by,_,_, feats = self._extract_features(batch)
-        x_in = torch.cat([bx, torch.zero_like(by)], dim=1)
+        x_in = torch.cat([bx, torch.zeros_like(by)], dim=1)
         if self.diffusion_mode == "reconstruction":
             x_in = torch.cat([bx, by], dim=1)
         B, T, C = x_in.shape
@@ -663,7 +663,7 @@ class ExpDynamight(god_dynamight):
             # no direct preds available, skip metrics
             return { 'test_finetune_loss': output }
         elif self.diffusion_mode == "no_latent":
-            seq = torch.zero_like(x)
+            seq = torch.zeros_like(x)
             for i in reversed(range(self.timesteps)):
                 mask_obs = self._mask(x)
                 if not self.noise_observed:
