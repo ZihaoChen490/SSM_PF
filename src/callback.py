@@ -507,7 +507,7 @@ class EvalPretrainCallback(Callback):
                     #batch["future_time_feat"] = None
                     batch_y, _, features = pl_module._extract_features(batch)
                     true = batch_y[:, -pl_module.prediction_length:, :].detach().cpu().numpy()
-                    batch_y[:, -self.prediction_length:, 0:] =  torch.randn_like(batch_y[:, -self.prediction_length:, :])
+                    batch_y[:, -self.prediction_length:, 0:] =  torch.zero_like(batch_y[:, -self.prediction_length:, :])
                     #print(features["past_observed_values"].shape)
                     t = torch.zeros(batch_y.shape[0], device=device, dtype=torch.long)  # t=0
                     z_start, pi, mu, log_var, comp_idx  = pl_module.encoder(batch_y,t, features) 
@@ -803,7 +803,7 @@ class EvalExpPretrainCallback(Callback):
 #                     # batch_y = batch_y.to(device)
 #                     # t = torch.randint(0, pl_module.timesteps, (batch_y.shape[0],), device=device).long()
 #                     # z_start, pi, mu, log_var, comp_idx = pl_module.encoder(batch_y, t=t, features=features)            
-#                     # noise = torch.randn_like(z_start, device=device)
+#                     # noise = torch.zero_like(z_start, device=device)
 #                     # z_noisy = pl_module.q_sample(z_start=z_start, t=t, noise=noise)
 #                     # predicted_noise = pl_module.denoiser(z_noisy, t, features)
 #                     # sqrt_recip_alphas_t = extract(pl_module.sqrt_recip_alphas, t, z_start.shape)
@@ -954,7 +954,7 @@ class EvalAutoregressiveDiffusionCallback(Callback):
                 #         reconstruction, final_latent = autoregressive_stitching_reconstruction(pl_module, batch_y, z_start, features, device)
                 #         outputs = reconstruction[:, -self.prediction_length:, :]
                 #     elif pl_module.diffusion_mode == "traditional":
-                #         batch_y[:, -self.prediction_length:, 0:] =  torch.randn_like(batch_y[:, -self.prediction_length:, :])
+                #         batch_y[:, -self.prediction_length:, 0:] =  torch.zero_like(batch_y[:, -self.prediction_length:, :])
                 #         z_start, pi, mu, log_var, comp_idx  = pl_module.encoder(batch_y,t, features) 
                 #         z_estimate = pl_module.fast_denoise(z_start, t, features)
                 #         x_recon = pl_module.decoder(z_estimate, features)
