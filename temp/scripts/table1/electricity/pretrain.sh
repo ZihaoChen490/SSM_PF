@@ -1,6 +1,5 @@
 # 设置基础参数
 context_length=96
-pred_length=720
 device_id=6,7  # 使用GPU 0和1
 seed=64     # 设置随机种子
 
@@ -21,7 +20,7 @@ mkdir -p "$OUTDIR"
     --config-name train_electricity \
     run_mode=pretrain \
     model.encoder_type=dpvae \
-    pretrain.load_pretrain_epochs=null \
+    pretrain.load_pretrain_epochs=1 \
     model.params.diffusion_mode=traditional \
     device_config.use_multi_gpu=true \
     device_config.devices=\'6,7\' \
