@@ -621,10 +621,10 @@ class ExpDynamight(god_dynamight):
             sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t_k, noise.shape )
             betas_t = extract(self.betas, t_k, noise.shape)
             z_denoised_k = sqrt_recip_alphas_t * (z_noisy_k - betas_t * eps_pred_k / sqrt_one_minus_alphas_cumprod_t)
-            x_hat = self.decoder(z_denoised_k, feats)[:, pos:pos+Lk, :]  # [B, Lk, D]
+            x_hat = self.decoder(z_denoised_k, feats)  # [B, Lk, D]
 
             # 5) DSM loss on just this chunk
-            total_loss = F.mse_loss(eps_chunk, noise_chunk) + F.mse_loss(x_hat, x[:, pos:pos+Lk, :])
+            total_loss = F.mse_loss(eps_chunk, noise_chunk) + F.mse_loss(x_hat[:, pos:pos+Lk, :], x[:, pos:pos+Lk, :])
             # z_buf[:, T + k*chunk_len : T + (k+1)*chunk_len, :] = self.encoder(
             #     denoised, t0, features=(feats[:, T + k*chunk_len : T + (k+1)*chunk_len, :] if feats is not None else None)
             # )[0]

@@ -19,7 +19,7 @@ from src.arch.god_dynamight import god_dynamight
 from src import diff_configs
 from src.exp.exp_basic import Exp_Basic
 from src.arch.exp_dynamight import ExpDynamight
-from src.callback import  EvalExpPretrainCallback
+from src.callback import  EvalExpPretrainCallback, EvalDiffusionCallback
 from src.utils.dtw_metric import accelerated_dtw
 from src.exp.diff_validation import no_latent_vali, traditional_vali, autoregressive_vali
 
@@ -217,16 +217,28 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             raise ValueError(f"Unknown mode: {mode}")
         cbs = []
         if self.args.train.use_validation_set:
-            eval_cb = EvalExpPretrainCallback(
-                test_loader=test_loader,
-                val_dataset=val_dataset,                # not used here
-                context_length=self.args.data.context_length,
-                prediction_length=self.args.data.prediction_length,
-                eval_every=5,
-                save_dir=self.save_dir,
-                mode =mode,
-                test_data = test_dataset,
-            )
+            if mode == 'diffusion':
+                eval_cb = EvalDiffusionCallback(
+                    test_loader=test_loader,
+                    val_dataset=val_dataset,
+                    context_length=self.args.data.context_length,
+                    prediction_length=self.args.data.prediction_length,
+                    eval_every=5,
+                    save_dir=self.save_dir,
+                    mode =mode,
+                    test_data = test_dataset,
+                )
+            else:            
+                eval_cb = EvalExpPretrainCallback(
+                    test_loader=test_loader,
+                    val_dataset=val_dataset,                # not used here
+                    context_length=self.args.data.context_length,
+                    prediction_length=self.args.data.prediction_length,
+                    eval_every=5,
+                    save_dir=self.save_dir,
+                    mode =mode,
+                    test_data = test_dataset,
+                )
             cbs =[eval_cb]
         ckpt_cb = ModelCheckpoint(
             dirpath=self.save_dir,
