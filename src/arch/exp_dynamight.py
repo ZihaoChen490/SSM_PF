@@ -122,7 +122,7 @@ class ExpDynamight(god_dynamight):
     def _extract_features(self, batch):
         """重写特征提取方法，适配实验模式的数据结构"""
         # 实验模式下的数据结构是 (seq_x, seq_y, seq_x_mark, seq_y_mark)
-        bx, by, bxm, bym = (b.float().to(self.device) for b in batch)
+        bx, by, bxm, bym = (b.double().to(self.device) for b in batch)
         feats = torch.cat([bxm, bym], dim=1) if bxm is not None else None
         #print("features.shape:", features.shape)
         return bx, by, bxm, bym, feats 
@@ -137,7 +137,7 @@ class ExpDynamight(god_dynamight):
             #print('we are in joint finetune mode')
             self.unfreeze_encoder_decoder()
             return self._finetune_step(x, feats, batch_idx)
-        #self.freeze_encoder_decoder()
+        self.freeze_encoder_decoder()
         return self._diffusion_step(x, feats, batch_idx)
 
 
@@ -381,68 +381,98 @@ class ExpDynamight(god_dynamight):
 
 
     def _finetune_step(self, x, feats, batch_idx):
-        # 1) pull apart your batch
-        device = x.device
-        B = x.size(0)
+        B, L, _ = x.shape
+        P        = self.prediction_length
 
-        # 2) optionally mask your future, as before
-        mask_prob = self._mask_prob
-        if torch.rand(()) < mask_prob:
-            x[:, -self.prediction_length:, :] = 0
+        # optionally mask the future
+        if torch.rand(()) < self._mask_prob:
+            x[:, -P:, :] = 0
 
-        # 3) encode at t=0
-        t0 = torch.zeros(B, dtype=torch.long, device=device)
+        # encode at t=0
+        t0 = torch.zeros(B, dtype=torch.long, device=x.device)
         if self.encoder_type == "gaussian":
             z0, mu, log_var = self.encoder(x, t=t0, features=feats)
-            comp_idx = pi = None
+            pi = comp_idx = None
         else:
             z0, pi, mu, log_var, comp_idx = self.encoder(x, t=t0, features=feats)
 
-        # 4) one‐step diffusion
-        t = torch.randint(0, self.timesteps, (B,), device=device)
-        z_masked = z0.clone()
-        # fill masked region with last context step
-        z_masked[:, -self.prediction_length:, :] = 0
-        # predict noise & denoise
-        noise_pred = self.denoiser(z_masked, t, feats)
-        α  = extract(self.sqrt_recip_alphas,        t, z0.shape)
-        β  = extract(self.betas,                    t, z0.shape)
-        γ  = extract(self.sqrt_one_minus_alphas_cumprod, t, z0.shape)
-        z_denoised = α * (z_masked - β * noise_pred) / γ
+        # pick a random diffusion time for finetune
+        t  = torch.randint(0, self.timesteps, (B,), device=x.device)
 
-        # 5) decode back
-        x_recon = self.decoder(z_denoised, feats)
+        # choose the branch
+        if self.diffusion_mode == "traditional":
+            # guided single‐step diffusion in latent space
+            loss_diff, z_hat, z_noisy, stats = self.cond_step(x, feats, batch_idx)
+            # cond_step already returns DSM + latent recon + KL
+            diff_loss = loss_diff
+            self.log_dict({ f"fin_{k}":v for k,v in stats.items() }, 
+                        on_step=True, on_epoch=True)
 
-        # 6) compute all the pieces of your joint loss
+        elif self.diffusion_mode == "no_latent":
+            mask = torch.zeros_like(x)
+            mask[:, :-P, :] = 1
+            loss_diff = self.step(x, t, feats, loss_mask=(1-mask))
+
+        elif self.diffusion_mode == "autoregressive":
+            loss_diff = self._ar_step(x, feats, batch_idx)
+
+        elif self.diffusion_mode == "no_latent_auto":
+            # iterative sampling, then MSE on the final future chunk
+            seq = torch.randn_like(x)
+            for i in reversed(range(self.timesteps)):
+                mask_obs = torch.zeros_like(x)
+                mask_obs[:, :-P, :] = 1
+                if not self.noise_observed:
+                    seq = mask_obs * x + (1-mask_obs) * seq
+                seq = self.p_sample(seq,
+                                    torch.full((B,), i, dtype=torch.long, device=x.device),
+                                    i, feats)
+            pred = seq[:, -P:, :]
+            true = x[:, -P:, :]
+            loss_diff = F.mse_loss(pred, true)
+
+        else:
+            raise ValueError(f"Unknown diffusion mode: {self.diffusion_mode}")
+
+        # now decode back to data space
+        x_recon = self.decoder(z0 if self.diffusion_mode=="no_latent" else
+                            (z_hat if self.diffusion_mode=="traditional" else z0),
+                            feats)
+
+        # reconstruction loss on the full window
         recon_loss = F.l1_loss(x_recon, x, reduction="mean")
-        D_real_logits, D_real = self.discriminator(x, t)
-        D_fake_logits, D_fake = self.discriminator(x_recon.detach(), t)
-        adv_loss = -torch.mean(torch.log(D_real.clamp(min=1e-8)) +
-                               torch.log((1 - D_fake).clamp(min=1e-8)))
+
+        # adversarial loss
+        real_logits, D_real = self.discriminator(x, t, feats)
+        fake_logits, D_fake = self.discriminator(x_recon.detach(), t, feats)
+        adv_loss = -torch.mean(torch.log(D_real.clamp(min=1e-8))
+                            + torch.log((1-D_fake).clamp(min=1e-8)))
+
+        # KL if you’re doing a mixture/gaussian encoder
         if self.regularization == "kl":
             if self.encoder_type == "gaussian":
                 kl_loss = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp()) / B
             else:
-                chosen_mu   = torch.gather(mu,      1, comp_idx)
-                chosen_lv   = torch.gather(log_var, 1, comp_idx)
-                kl_loss     = kl_divergence_mixture(chosen_mu, chosen_lv, pi)
+                chosen_mu = torch.gather(mu,      1, comp_idx)
+                chosen_lv = torch.gather(log_var,1, comp_idx)
+                kl_loss   = kl_divergence_mixture(chosen_mu, chosen_lv, pi)
         else:
-            kl_loss = torch.zeros((), device=device)
+            kl_loss = torch.zeros((), device=x.device)
 
-        diff_loss = F.mse_loss(z_denoised, z0, reduction="mean")
+        # final weighted sum
+        total_loss = (
+            recon_loss
+        + self.adv_weight * adv_loss
+        + self.kl_weight  * kl_loss
+        + self.diff_weight* loss_diff
+        )
 
-        total_loss = (recon_loss
-                      + self.adv_weight * adv_loss
-                      + self.kl_weight  * kl_loss
-                      + self.diff_weight* diff_loss)
-
-        # 7) log everything at once
         self.log_dict({
-            "finetune_recon": recon_loss,
-            "finetune_adv":   adv_loss,
-            "finetune_kl":    kl_loss,
-            "finetune_diff":  diff_loss,
-            "finetune_loss": total_loss
+        "finetune_recon": recon_loss,
+        "finetune_adv":   adv_loss,
+        "finetune_kl":    kl_loss,
+        "finetune_diff":  loss_diff,
+        "finetune_loss":  total_loss
         }, on_step=True, on_epoch=True, prog_bar=True)
 
         return total_loss

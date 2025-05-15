@@ -1,8 +1,8 @@
 # 设置基础参数
 context_length=96
 pred_length=720
-device_id=4,5,6,7  # 使用GPU 0和1
-seed=64     # 设置随机种子
+device_id=2,3  # 使用GPU 0和1
+seed=123     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/traffic"
@@ -24,12 +24,12 @@ mkdir -p "$OUTDIR"
     pretrain.load_pretrain_epochs=2 \
     model.params.diffusion_mode=traditional \
     device_config.use_multi_gpu=true \
-    device_config.devices=\'4,5,6,7\' \
+    device_config.devices=\'2,3\' \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=traffic_pred${pred_length}_cont${context_length}_s${seed}_M \
-    data.batch_size=32 \
+    data.batch_size=256 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
     data.num_batches_per_epoch=100 \
@@ -37,8 +37,8 @@ mkdir -p "$OUTDIR"
     model.params.hidden_size=128 \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
-    train.max_epochs=100 \
-    pretrain.epochs=100 \
+    train.max_epochs=1800 \
+    pretrain.epochs=1800 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=1.0 \
     train.use_validation_set=true \

@@ -292,30 +292,28 @@ class DPVAEEncoder(nn.Module):
         u = torch.rand_like(a)
         u = u.clamp(min=1e-3, max=1.0 - 1e-3)  
         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
-        v = v.clamp(min=EPS, max=MAX_V)
+        #v = v.clamp(min=EPS, max=MAX_V)
         one_minus_v = 1 - v
         # cumulative product of (1−v) along K axis:
         cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)  # [B,T,K]
         # shift cumprod to right and insert ones for π₁ denominator:
         pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
         denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
-
-
-        pi = (v * denom).clamp(min=1e-5, max=1.0)  # [B,T,K], sums approximately to 1
-        pi = torch.nan_to_num(pi,
-                      nan=1.0/self.K,      # if nan, fall back to uniform
-                      posinf=1.0,          # if +inf
-                      neginf=1e-6)         # if -inf                  # no zeros or negatives
+        pi = (v * denom)#.clamp(min=1e-5, max=1.0)  # [B,T,K], sums approximately to 1
+        # pi = torch.nan_to_num(pi,
+        #               nan=1.0/self.K,      # if nan, fall back to uniform
+        #               posinf=1.0,          # if +inf
+        #               neginf=1e-6)         # if -inf                  # no zeros or negatives
         sum_pi = pi.sum(dim=-1, keepdim=True).clamp(min=1e-5)
         pi = pi / sum_pi
         #pi = pi / pi.sum(dim=-1, keepdim=True)   
         # --- 2) the Gaussian parameters as before ---
         latent_dim = ssm.size(-1)
         mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)        
-        mu_flat = torch.clamp(mu_flat, min=-10.0, max=10.0)
+        #mu_flat = torch.clamp(mu_flat, min=-10.0, max=10.0)
         logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
         log_var = torch.clamp(logvar_flat, min=-8.0, max=8.0)
-        std        = (0.5 * log_var).exp().clamp(min=1e-3, max=10.0)
+        std        = (0.5 * log_var).exp()#.clamp(min=1e-3, max=10.0)
 
         # 3) draw a component index per time step
         comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
