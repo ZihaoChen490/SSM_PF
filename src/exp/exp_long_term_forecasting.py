@@ -89,7 +89,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
     def _get_data(self, flag: str) -> Tuple[Any, Any]:
         # returns (dataset, dataloader)
-        return data_provider(self.args, flag)
+        dataset, dataloader = data_provider(self.args, flag)
+        # 确保数据使用double类型
+        if dataset is not None:
+            dataset.data = dataset.data.double()
+        return dataset, dataloader
 
     def _select_optimizer(self):
         return optim.Adam(self.model.parameters(), lr=self.args.lr)
@@ -286,7 +290,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             enable_progress_bar=True,
             gradient_clip_val=self.args.train.get("gradient_clip_val", None),
             log_every_n_steps=100,
-            precision=64,
+            precision=64,  # 使用64位精度(double)
             check_val_every_n_epoch=5 if self.args.train.use_validation_set else 0,
             limit_train_batches=1000,
             limit_val_batches=10)
