@@ -44,6 +44,38 @@ class GradNormCallback(Callback):
         return total_norm
 
 
+
+class NanRollbackCallback(Callback):
+    def __init__(self, warmup_epochs: int = 3, monitor: str = "pretrain_loss"):
+        super().__init__()
+        self.warmup_epochs = warmup_epochs
+        self.monitor       = monitor
+
+    def on_validation_epoch_end(self, trainer, pl_module):
+        # get the last logged val metric
+        metrics = trainer.callback_metrics  
+        val_loss = metrics.get(self.monitor)
+        # if it's NaN, roll back to last checkpoint
+        if val_loss is not None and torch.isnan(val_loss):
+            ckpt = trainer.checkpoint_callback.best_model_path
+            if ckpt:
+                print(f" NaN detected in {self.monitor}, restoring {ckpt} and enabling padding")
+                # restore weights
+                pl_module.load_from_checkpoint(ckpt, **pl_module.hparams)
+                # tell the module to pad for the next few epochs
+                pl_module._pad_epochs_left = self.warmup_epochs
+                # rewind the epoch counter by 1 so we re‐run with padding
+                trainer.current_epoch -= 1
+        else:
+            # if we are warming up, count down
+            if hasattr(pl_module, "_pad_epochs_left") and pl_module._pad_epochs_left>0:
+                pl_module._pad_epochs_left -= 1
+
+        # after 5 epochs of normal training, disable padding for good
+        # (you could also tie this to trainer.current_epoch)
+        # if trainer.current_epoch >= 5:
+        #     pl_module._pad_epochs_left = 0
+
 class PredictiveScoreCallback(Callback):
     
 

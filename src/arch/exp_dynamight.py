@@ -118,7 +118,8 @@ class ExpDynamight(god_dynamight):
         self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
         for p in self.ema_denoiser.parameters():
             p.requires_grad_(False)
-        self.warmup_epochs = 5
+        self._pad_epochs_left     = 3
+        self._warmup_padding_epochs = 3
     def _extract_features(self, batch):
         """重写特征提取方法，适配实验模式的数据结构"""
         # 实验模式下的数据结构是 (seq_x, seq_y, seq_x_mark, seq_y_mark)
@@ -154,10 +155,7 @@ class ExpDynamight(god_dynamight):
         B, L, _ = x.shape           # L = context + P
         # decide whether to pad or not
         P       = self.prediction_length
-        do_padding = (
-           self.current_epoch < self.warmup_epochs
-           and self.context_length == self.prediction_length == 96
-        )
+        do_padding = (self._pad_epochs_left > 0)
         # if we’re _not_ in the 96→96 case, just do the old logic:
         if not do_padding:
             # — exactly your original pretrain, no extra pad —

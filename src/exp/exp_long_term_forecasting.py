@@ -19,7 +19,7 @@ from src.arch.god_dynamight import god_dynamight
 from src import diff_configs
 from src.exp.exp_basic import Exp_Basic
 from src.arch.exp_dynamight import ExpDynamight
-from src.callback import  EvalExpPretrainCallback, EvalDiffusionCallback
+from src.callback import  EvalExpPretrainCallback, EvalDiffusionCallback, NanRollbackCallback
 from src.utils.dtw_metric import accelerated_dtw
 from src.exp.diff_validation import no_latent_vali, traditional_vali, autoregressive_vali
 
@@ -215,7 +215,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             monitor, max_epochs = 'val_finetune_loss', self.args.finetune.get('epochs', 1000)
         else:
             raise ValueError(f"Unknown mode: {mode}")
-        cbs = []
+        cbs = [NanRollbackCallback(warmup_epochs=3, monitor="val_pretrain_loss")]
         if self.args.train.use_validation_set:
             if mode == 'diffusion':
                 eval_cb = EvalDiffusionCallback(
@@ -239,7 +239,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     mode =mode,
                     test_data = test_dataset,
                 )
-            cbs =[eval_cb]
+            cbs = cbs + [eval_cb]
         ckpt_cb = ModelCheckpoint(
             dirpath=self.save_dir,
             filename=f"{mode}-best",
@@ -293,7 +293,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         best_path = ckpt_cb.best_model_path
         print("🎉 best model saved at:", best_path)
 
-        pretrain_epochs = self.args.pretrain.epochs
+        pretrain_epochs = int(self.args.pretrain.epochs)
         pretrain_ckpt = Path(self.save_dir) / 'pretrain' / f"pretrain-epoch={pretrain_epochs-1:02d}.ckpt"
 
         if mode == "pretrain":

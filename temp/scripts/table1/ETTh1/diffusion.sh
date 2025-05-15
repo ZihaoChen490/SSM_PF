@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=4,5  # 对应 CUDA 设备编号
+device_id=6,1  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -24,11 +24,11 @@ gradient_clip_val=1.0
 # 循环 sweep 设置
 for pred_length in 720; do
   for seed in 11; do
-    for diffusion_mode in traditional; do
+    for diffusion_mode in autoregressive; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
-      OUTDIR=./temp/logs/exp_dynamight/${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_${diffusion_mode}_s${seed}_M
-      WANDB_NAME=${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_${diffusion_mode}_s${seed}_M
+      OUTDIR=./temp/logs/exp_dynamight/${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_s${seed}_M
+      WANDB_NAME=${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_s${seed}_M
       mkdir -p "$OUTDIR"
       # 执行训练命令
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
@@ -40,7 +40,8 @@ for pred_length in 720; do
         device_config.use_multi_gpu=true \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
-        device_config.devices=\'4,5\' \
+        device_config.devices=\'6,1\' \
+        model.params.diffusion_mode=${diffusion_mode} \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \
@@ -59,7 +60,6 @@ for pred_length in 720; do
         diffusion.load_epochs=null \
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
-        model.params.diffusion_mode=${diffusion_mode} \
         train.max_epochs=${max_epochs} \
         pretrain.epochs=${max_epochs} \
         train.learning_rate=${learning_rate} \
