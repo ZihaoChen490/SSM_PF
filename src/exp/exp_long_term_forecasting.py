@@ -54,7 +54,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 num_components=self.args.model.params.num_components,
                 diffusion_mode=self.args.model.params.diffusion_mode,
                 encoder_type=self.args.model.encoder_type,
-                encoder_kwargs=self.args.model.encoder_kwargs).to(self.device).double()
+                encoder_kwargs=self.args.model.encoder_kwargs).to(self.device).float()
         else:
             # fall back to the TimesNet code
             # 1) grab the dict from diff_configs and make a shallow copy
@@ -82,18 +82,14 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 diffusion_mode=self.args.model.params.diffusion_mode,
                 task_feat=self.args.data.features,
                 encoder_type=self.args.model.encoder_type,
-                encoder_kwargs=self.args.model.encoder_kwargs).to(self.device).double()
+                encoder_kwargs=self.args.model.encoder_kwargs).to(self.device).float()
 
         self.model.save_dir = self.save_dir
         return self.model
 
     def _get_data(self, flag: str) -> Tuple[Any, Any]:
         # returns (dataset, dataloader)
-        dataset, dataloader = data_provider(self.args, flag)
-        # 确保数据使用double类型
-        if dataset is not None:
-            dataset.data = dataset.data.double()
-        return dataset, dataloader
+        return data_provider(self.args, flag)
 
     def _select_optimizer(self):
         return optim.Adam(self.model.parameters(), lr=self.args.lr)
@@ -117,7 +113,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         preds, trues = [], []
         with torch.no_grad():
             for batch in loader:
-                bx, by, x_mark, y_mark = [a.double().to(self.device) for a in batch]
+                bx, by, x_mark, y_mark = [a.float().to(self.device) for a in batch]
                 dec_inp = torch.cat([
                         by[:, : self.args.data.label_length, :],
                         torch.zeros_like(by[:, -self.args.data.prediction_length :, :])
@@ -290,7 +286,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             enable_progress_bar=True,
             gradient_clip_val=self.args.train.get("gradient_clip_val", None),
             log_every_n_steps=100,
-            precision=64,  # 使用64位精度(double)
+            precision=64,
             check_val_every_n_epoch=5 if self.args.train.use_validation_set else 0,
             limit_train_batches=1000,
             limit_val_batches=10)
@@ -505,7 +501,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 preds, trues = [], []
                 with torch.no_grad():
                     for i, batch in enumerate(test_loader):
-                        bx, by, x_mark, y_mark = [a.double().to(self.device) for a in batch]
+                        bx, by, x_mark, y_mark = [a.float().to(self.device) for a in batch]
                         dec_inp = torch.cat([torch.zeros_like(by[:, -self.args.data.prediction_length :, :])], dim=1).to(self.device)
                         x_in = torch.cat([bx, dec_inp], dim=1)
                         if self.model.diffusion_mode == "reconstruction":
