@@ -123,7 +123,7 @@ class ExpDynamight(god_dynamight):
     def _extract_features(self, batch):
         """重写特征提取方法，适配实验模式的数据结构"""
         # 实验模式下的数据结构是 (seq_x, seq_y, seq_x_mark, seq_y_mark)
-        bx, by, bxm, bym = (b.double().to(self.device) for b in batch)
+        bx, by, bxm, bym = (b.float().to(self.device) for b in batch)
         feats = torch.cat([bxm, bym], dim=1) if bxm is not None else None
         #print("features.shape:", features.shape)
         return bx, by, bxm, bym, feats 

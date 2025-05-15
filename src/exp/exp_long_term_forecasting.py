@@ -103,7 +103,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         loader, 
         criterion: nn.Module,
         mode="pretrain",
-    ):
+    ) -> float:
         """
         Validation step outside Lightning: computes avg loss over loader
         """
@@ -178,7 +178,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
 
         self.model.train()
-        return np.mean(losses)
+        return float(np.mean(losses))
 
 
 
@@ -285,10 +285,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             strategy="ddp" if self.args.device_config.use_multi_gpu else None,  # ℹ️ :contentReference[oaicite:1]{index=1}
             enable_progress_bar=True,
             gradient_clip_val=self.args.train.get("gradient_clip_val", None),
-            log_every_n_steps=100,
-            precision=64,
+            log_every_n_steps=5,
+            precision=32,
             check_val_every_n_epoch=5 if self.args.train.use_validation_set else 0,
-            limit_train_batches=1000,
+            #limit_train_batches=1000,
             limit_val_batches=10)
         best_path = ckpt_cb.best_model_path
         print("🎉 best model saved at:", best_path)
@@ -400,7 +400,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
     def test(
         self, 
         mode: str = 'pretrain'
-    ):
+    ) -> Dict[str, float]:
         """
         Run inference & metrics on test set, using PyTorch Lightning's test method for large datasets.
         """
