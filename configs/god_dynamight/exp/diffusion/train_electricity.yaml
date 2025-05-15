@@ -57,6 +57,7 @@ pretrain:
   load_pretrain_epochs: 100
 
 diffusion:
+  joint_finetune_mode: false
   epochs: 100
   load_epochs: 0
   sampler: ddpm

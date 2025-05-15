@@ -199,7 +199,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
         # set model modes
         self.model.pretrain_mode = (mode=='pretrain')
-        self.model.joint_finetune_mode = (mode=='finetune')
+        self.model.joint_finetune_mode = (mode=='finetune') or getattr(self.args.model.params, 'joint_finetune_mode', False)
         # callbacks & epochs
         os.makedirs(self.save_dir, exist_ok=True)
         ckpt_resume= None
@@ -301,7 +301,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             self.model.pretrain_mode = True
             if pretrain_ckpt.exists():
                 print(f"Loading pretrained checkpoint: {pretrain_ckpt}")
-                self.model = type(self.model).load_from_checkpoint(str(pretrain_ckpt), model_type="exp_dynamight")
+                self.model = type(self.model).load_from_checkpoint(str(pretrain_ckpt), model_type="exp_dynamight", strict=False)
                 trainer.test(self.model, dataloaders=test_loader)
             else:
                 print(f"Starting pretraining for {max_epochs} epochs…")

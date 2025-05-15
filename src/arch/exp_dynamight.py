@@ -118,6 +118,7 @@ class ExpDynamight(god_dynamight):
         self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
         for p in self.ema_denoiser.parameters():
             p.requires_grad_(False)
+        self.warmup_epochs = 5
     def _extract_features(self, batch):
         """重写特征提取方法，适配实验模式的数据结构"""
         # 实验模式下的数据结构是 (seq_x, seq_y, seq_x_mark, seq_y_mark)
@@ -141,28 +142,75 @@ class ExpDynamight(god_dynamight):
 
 
     def _pretrain_step(self, x, feats, batch_idx):
+        # reshape feats & x
         if self.use_features:
-            feats = feats.unsqueeze(1).expand(-1, x.size(2), -1, -1).reshape(x.size(0) * x.size(2), feats.shape[1], feats.shape[2])
-        x = x.permute(0, 2, 1).reshape(x.size(0) * x.size(2), x.size(1), 1)
+            feats = (
+                feats
+                .unsqueeze(1)
+                .expand(-1, x.size(2), -1, -1)
+                .reshape(x.size(0) * x.size(2), feats.shape[1], feats.shape[2])
+            )
+        x = x.permute(0,2,1).reshape(x.size(0)*x.size(2), x.size(1), 1)
+        B, L, _ = x.shape           # L = context + P
+        # decide whether to pad or not
+        P       = self.prediction_length
+        do_padding = (
+           self.current_epoch < self.warmup_epochs
+           and self.context_length == self.prediction_length == 96
+        )
+        # if we’re _not_ in the 96→96 case, just do the old logic:
+        if not do_padding:
+            # — exactly your original pretrain, no extra pad —
+            x_masked = x.clone()
+            if torch.rand(1).item() < self.mask_prob():
+                x_masked[:, -self.prediction_length:, :] = torch.randn_like(x_masked[:, -self.prediction_length:, :])
+            t0 = torch.full((B,), self.timesteps - 1, dtype=torch.long, device=x.device)
+            tk = torch.zeros(B,      dtype=torch.long, device=x.device)
 
-        B = x.size(0)        
+            z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
+            x_recon_k   = self.decoder(z_k,              feats)
+
+            recon = F.mse_loss(x_recon_k, x)
+            adv   = self._adv_loss(x, x_recon_k, tk, feats)
+            mu_k, log_var_k = enc_k[-2], enc_k[-1]
+            kl    = self._kl_loss(enc_k, mu_k, log_var_k)
+
+            loss  = recon + self.adv_weight * adv + 0.8 * kl
+            self._log_pretrain(recon, adv, kl)
+            return loss
+        # — otherwise, the 96→96 warm-up padded version —
+        pad_x = torch.zeros(B, P, 1, device=x.device, dtype=x.dtype)
         x_masked = x.clone()
         if torch.rand(1).item() < self.mask_prob():
-            x_masked[:, -self.prediction_length:, :] = torch.zeros_like(x[:, -self.prediction_length:, :])
-        t0 = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
-        tk = torch.zeros(B, dtype=torch.long, device=self.device)
-        # encode & reconstruct
-        z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
-        mu_k, log_var_k = enc_k[-2], enc_k[-1]
-        # rep_weight = 0.1
-        # repulsion = self._repulsion_loss(mu_k) 
-        x_recon_k = self.decoder(z_k, feats)
-        recon = F.mse_loss(x_recon_k, x)
-        adv = self._adv_loss(x, x_recon_k, tk,feats)
-        kl = self._kl_loss(enc_k, mu_k, log_var_k)
-        loss = recon + self.adv_weight * adv + 0.8 * kl #+  rep_weight * repulsion
+            x_masked[:, -P:, :] = torch.randn_like(x_masked[:, -P:, :])
+
+        x_padded        = torch.cat([x,         pad_x], dim=1)
+        x_masked_padded = torch.cat([x_masked,  pad_x], dim=1)
+
+        if self.use_features:
+            pad_f       = torch.zeros(B, P, feats.size(-1), device=feats.device)
+            feats_padded= torch.cat([feats, pad_f], dim=1)
+        else:
+            feats_padded= None
+
+        tk = torch.zeros(B, dtype=torch.long, device=x.device)
+        # encode/decode on the padded sequences
+        z_k, *enc_k    = self.encoder(x_masked_padded, t=tk, features=feats_padded)
+        x_recon_k      = self.decoder(z_k,                feats_padded)
+
+        start = L - P
+        recon = F.mse_loss(
+           x_recon_k[:, start:start+P],
+           x_padded[:,    start:start+P]
+        )
+
+        adv   = self._adv_loss(x_padded, x_recon_k, tk, feats_padded)
+        kl    = self._kl_loss(enc_k, *enc_k[-2:])
+
+        loss  = recon + self.adv_weight * adv + 0.8 * kl
         self._log_pretrain(recon, adv, kl)
         return loss
+
 
 
     def _repulsion_loss(self, mu_k: torch.Tensor) -> torch.Tensor:
