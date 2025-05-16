@@ -19,7 +19,8 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTh2 \
-    run_mode=test_pretrain \
+    run_mode=diffusion \
+    model.params.joint_finetune_mode=true \
     pretrain.load_pretrain_epochs=1 \
     model.encoder_type=dpvae \
     model.params.diffusion_mode=traditional \
@@ -40,8 +41,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.num_components=4 \
     train.max_epochs=200 \
     pretrain.epochs=200 \
-    diffusion.epochs=10 \
-    finetune.epochs=10 \
+    diffusion.epochs=20 \
+    finetune.epochs=20 \
     train.learning_rate=1e-3 \
     train.gradient_clip_val=1.0 \
     train.inverse=false \
