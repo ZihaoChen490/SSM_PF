@@ -1,12 +1,14 @@
 
 
-# TSDiff: An Unconditional Diffusion Model for Time Series
-This is the repo we based on the the official implementation of the NeurIPS 2023 paper [*Predict, Refine, Synthesize: Self-Guiding Diffusion Models for Probabilistic Time Series Forecasting*](https://arxiv.org/abs/2307.11494). In this paper, we propose *TSDiff*, an unconditional diffusion model for time series. Our proposed self-guidance mechanism enables conditioning TSDiff for downstream tasks during inference, without requiring auxiliary networks or altering the training procedure. Furthermore, our refinement scheme leverages the implicit density learned by the diffusion model to iteratively refine the predictions of base forecasters. Finally, we demonstrate the high quality of the synthetic time series by training downstrain models solely on generated data and introducing the *Linear Predictive Score (LPS)*.
+# MeLD: Mixtures of Latent Diffusion Processes for Time Series Forecasting and Disentanglement
+MeLD (Mixtures of Latent Diffusions) is a generative framework for time series forecasting that models data as the superposition of independently evolving latent diffusion processes. Built on top of the official implementation of TSDiff from NeurIPS 2023, MeLD introduces a Dirichlet mixture prior in the latent space, enabling disentangled, interpretable dynamics across multiple generative sources. Unlike standard diffusion models with a single latent trajectory, MeLD produces forecasts as the sum of latent components, each governed by its own dynamics. It achieves state-of-the-art performance on benchmarks like ETTh and Electricity while revealing meaningful structure through spectral analysis of its latents.
 
+
+## Installation
 ```bash
+#This settings is good for 3090 or 4090 GPUs
 git clone git@github.com:nerdslab/great_explosion_murder_god_dynamight.git
 cd great_explosion_murder_god_dynamight
-./temp/scripts/table1/electricity/pretrain.sh
 
 #conda create --name tsdiff --yes python=3.11 && conda activate tsdiff
 #conda activate tsdiff
@@ -21,16 +23,12 @@ pip install pytorch-lightning==1.9.5
 pip install imageio patool sktime pykeops orjson
 ```
 
-
-
-# Running Summary:
-We find that use a good pre-trained methods to obtain the model is important, so we go to the patchTST.
-
-
 ---
 
 ## Usage
 
 ### Training Models
-
-Now usage is all change, I leave the scripts under the temp/scripts/
+We have two stage of training:
+```bash
+./temp/scripts/table1/electricity/pretrain.sh
+```

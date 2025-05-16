@@ -683,6 +683,9 @@ class EvalExpPretrainCallback(Callback):
                     t0 = torch.zeros(x_chunk.size(0), dtype=torch.long, device=device)
                     # forward pass (switch on your mode)
                     if self.mode == "pretrain":
+                        x_chunk = x_chunk.double()
+                        f = f.double() if f is not None else None
+                        t0 = t0.double()
                         z, *_ = pl_module.encoder(x_chunk, t=t0, features=f)
                         out   = pl_module.decoder(z, f)
                         out   = out[:, -self.prediction_length:, :]           # [B*B_chunk, pred_len, 1]

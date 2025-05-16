@@ -132,6 +132,8 @@ class ExpDynamight(god_dynamight):
         bx, by, bxm, bym, feats = self._extract_features(batch)
         x = torch.cat([bx, by], dim=1)
         if self.pretrain_mode:
+            x =x.double()
+            feats = feats.double() if feats is not None else None
             #print('we are in pretrain mode')
             return self._pretrain_step(x, feats,batch_idx)
         if self.joint_finetune_mode:
@@ -143,6 +145,7 @@ class ExpDynamight(god_dynamight):
 
 
     def _pretrain_step(self, x, feats, batch_idx):
+        
         # reshape feats & x
         if self.use_features:
             feats = (
@@ -559,6 +562,8 @@ class ExpDynamight(god_dynamight):
             return {"val_finetune_loss": fin_loss}
         
         if self.pretrain_mode:
+            x =x.double()
+            feats = feats.double() if feats is not None else None
             loss = self._pretrain_step(x, feats, batch_idx)
             self.log("val_pretrain_loss", loss)
             return {"val_pretrain_loss": loss}
@@ -607,7 +612,7 @@ class ExpDynamight(god_dynamight):
             preds = autoregressive_vali(self, x, feats)
 
             preds = preds[:, -self.prediction_length:, :]
-            true  = by
+            true  = by.permute(0, 2, 1).reshape(B * C, self.prediction_length, 1)
             # print('preds',preds.shape)
             # print('by',by.shape)
             # 4) compute all metrics in torch
@@ -638,7 +643,7 @@ class ExpDynamight(god_dynamight):
             z = self.encoder(self._mask(x)*x, torch.full((B,),self.timesteps - 1, dtype=torch.long, device=self.device), features=feats)[0]
             full_pred = self.decoder(z, feats)
             preds = full_pred[:, -self.prediction_length:]
-            true  = by
+            true  = by.permute(0, 2, 1).reshape(B * C, self.prediction_length, 1)
             # 4) compute all metrics in torch
             mae   = F.l1_loss(preds, true)
             mse   = F.mse_loss(preds, true)
@@ -730,7 +735,9 @@ class ExpDynamight(god_dynamight):
         if self.pretrain_mode:
             # autoencoder reconstructs full sequence
             t0 = torch.zeros((x.size(0),), dtype=torch.long, device=self.device)
-
+            x = x.double()
+            feats = feats.double() if feats is not None else None
+            t0 = t0.double()
             z, *_ = self.encoder(x, t=t0, features=feats)
             preds = self.decoder(z, feats)
             preds = preds[:, -self.prediction_length:, :]
