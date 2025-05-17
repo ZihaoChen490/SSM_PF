@@ -1,0 +1,42 @@
+2025-05-08 21:40:39,927 | INFO | Args in experiment:
+2025-05-08 21:40:39,928 | INFO | Namespace(root_path='/nethome/aandre8/great_explosion_murder_god_dynamight/temp/datasets//ETTm2/', data_path='ETTm2.csv', target='OT', features='S', freq='h', checkpoints='./temp/logs/d3vae/ETTm2/ctx96_pred96', arch_instance='res_mbconv', sequence_length=96, prediction_length=96, percentage=1.0, target_dim=1, input_dim=1, hidden_size=128, embedding_dimension=64, gpu_type='cuda', diff_steps=1000, dropout_rate=0.1, beta_schedule='linear', beta_start=0.0, beta_end=0.1, scale=0.1, psi=0.5, lambda1=1, gamma=0.01, mult=1, num_layers=2, num_channels_enc=32, channel_mult=2, num_preprocess_blocks=1, num_preprocess_cells=3, groups_per_scale=2, num_postprocess_blocks=1, num_postprocess_cells=2, num_channels_dec=32, num_latent_per_group=8, num_workers=8, patience=5, itr=1, dim=-1, train_epochs=20, batch_size=16, learning_rate=0.005, weight_decay=0.0, loss_type='kl', inverse=False, augmentation_ratio=0, use_gpu=True, gpu=0, use_multi_gpu=False, devices='0,1,2,3', log_dir='./temp/logs/d3vae/ETTm2/ctx96_pred96/train.log', detail_freq='h')
+2025-05-08 21:40:41,010 | INFO | self.device : cuda:0
+2025-05-08 21:40:41,011 | INFO | All parameters and buffers on  cuda:0
+2025-05-08 21:40:41,011 | INFO | >>>>>>>start training : ETTm2.csv_sl_96_pl96_0_dim-1_scale0.1_diffsteps1000_itr0>>>>>>>>>>>>>>>>>>>>>>>>>>
+2025-05-08 21:40:41,128 | INFO | train, 48585
+2025-05-08 21:40:41,223 | INFO | val, 6873
+2025-05-08 21:40:41,309 | INFO | test, 13841
+2025-05-08 21:50:43,850 | INFO | vali_mse: 0.6969583, test_mse: 0.6071086
+2025-05-08 21:50:43,850 | INFO | Epoch: 1, Steps: 3036 | Train Loss1: 58.3924880 Train loss2: 258.4268016 Train loss3: 3.0966348 Train loss:319.9134793
+2025-05-08 21:50:43,851 | INFO | Validation loss decreased (inf --> 0.696958).  Saving model ...
+2025-05-08 21:50:44,004 | INFO | Updating learning rate to 0.005
+2025-05-08 22:00:44,767 | INFO | vali_mse: 0.2373177, test_mse: 0.3032877
+2025-05-08 22:00:44,767 | INFO | Epoch: 2, Steps: 3036 | Train Loss1: 57.0706160 Train loss2: 250.7373192 Train loss3: 3.0275655 Train loss:310.8330566
+2025-05-08 22:00:44,767 | INFO | Validation loss decreased (0.696958 --> 0.237318).  Saving model ...
+2025-05-08 22:00:44,959 | INFO | Updating learning rate to 0.0025
+2025-05-08 22:10:45,299 | INFO | vali_mse: 1.5191763, test_mse: 0.9297894
+2025-05-08 22:10:45,300 | INFO | Epoch: 3, Steps: 3036 | Train Loss1: 56.3026618 Train loss2: 247.5491855 Train loss3: 2.9958933 Train loss:306.8451984
+2025-05-08 22:10:45,300 | INFO | EarlyStopping counter: 1 out of 5
+2025-05-08 22:10:45,300 | INFO | Updating learning rate to 0.00125
+2025-05-08 22:20:44,726 | INFO | vali_mse: 1.6363135, test_mse: 0.9738575
+2025-05-08 22:20:44,726 | INFO | Epoch: 4, Steps: 3036 | Train Loss1: 56.0395912 Train loss2: 246.0609279 Train loss3: 2.9873393 Train loss:305.0852712
+2025-05-08 22:20:44,727 | INFO | EarlyStopping counter: 2 out of 5
+2025-05-08 22:20:44,727 | INFO | Updating learning rate to 0.000625
+2025-05-08 22:30:44,737 | INFO | vali_mse: 1.8682638, test_mse: 0.9734578
+2025-05-08 22:30:44,738 | INFO | Epoch: 5, Steps: 3036 | Train Loss1: 55.9302899 Train loss2: 246.7065641 Train loss3: 2.9822388 Train loss:305.6164975
+2025-05-08 22:30:44,738 | INFO | EarlyStopping counter: 3 out of 5
+2025-05-08 22:30:44,738 | INFO | Updating learning rate to 0.0003125
+2025-05-08 22:40:44,138 | INFO | vali_mse: 2.2469585, test_mse: 1.1785373
+2025-05-08 22:40:44,138 | INFO | Epoch: 6, Steps: 3036 | Train Loss1: 55.7075216 Train loss2: 245.8507068 Train loss3: 2.9741870 Train loss:304.5298104
+2025-05-08 22:40:44,138 | INFO | EarlyStopping counter: 4 out of 5
+2025-05-08 22:40:44,138 | INFO | Updating learning rate to 0.00015625
+2025-05-08 22:50:43,961 | INFO | vali_mse: 2.2981236, test_mse: 1.1412722
+2025-05-08 22:50:43,961 | INFO | Epoch: 7, Steps: 3036 | Train Loss1: 55.7491982 Train loss2: 246.0201158 Train loss3: 2.9796911 Train loss:304.7463823
+2025-05-08 22:50:43,961 | INFO | EarlyStopping counter: 5 out of 5
+2025-05-08 22:50:43,961 | INFO | Early stopping
+2025-05-08 22:50:44,058 | INFO | Loading the best model from the checkpoint!
+2025-05-08 22:50:44,065 | INFO | >>>>>>>start testing : ETTm2.csv_sl_96_pl96_0_dim-1_scale0.1_diffsteps1000_itr0>>>>>>>>>>>>>>>>>>>>>>>>>>
+2025-05-08 22:50:44,168 | INFO | test, 13841
+2025-05-08 22:51:33,821 | INFO | mse:0.30284133553504944, mae:0.4280225932598114
+2025-05-08 22:51:33,964 | INFO | Final performance, mean MAE: 0.4280225932598114, mean MSE: 0.30284133553504944
+2025-05-08 22:51:33,964 | INFO | Final performance, std MAE: 0.0, std MSE: 0.0

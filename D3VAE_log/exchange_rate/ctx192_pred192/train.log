@@ -1,0 +1,42 @@
+2025-05-09 17:16:25,379 | INFO | Args in experiment:
+2025-05-09 17:16:25,380 | INFO | Namespace(root_path='/nethome/aandre8/great_explosion_murder_god_dynamight/temp/datasets//exchange_rate/', data_path='exchange_rate.csv', target='OT', features='S', freq='h', checkpoints='./temp/logs/d3vae/exchange_rate/ctx192_pred192', arch_instance='res_mbconv', sequence_length=192, prediction_length=192, percentage=1.0, target_dim=1, input_dim=1, hidden_size=128, embedding_dimension=64, gpu_type='cuda', diff_steps=1000, dropout_rate=0.1, beta_schedule='linear', beta_start=0.0, beta_end=0.1, scale=0.1, psi=0.5, lambda1=1, gamma=0.01, mult=1, num_layers=2, num_channels_enc=32, channel_mult=2, num_preprocess_blocks=1, num_preprocess_cells=3, groups_per_scale=2, num_postprocess_blocks=1, num_postprocess_cells=2, num_channels_dec=32, num_latent_per_group=8, num_workers=8, patience=5, itr=1, dim=-1, train_epochs=20, batch_size=16, learning_rate=0.005, weight_decay=0.0, loss_type='kl', inverse=False, augmentation_ratio=0, use_gpu=True, gpu=0, use_multi_gpu=True, devices='0,1', log_dir='./temp/logs/d3vae/exchange_rate/ctx192_pred192/train.log', device_ids=[0, 1], detail_freq='h')
+2025-05-09 17:16:25,867 | INFO | self.device : cuda:0
+2025-05-09 17:16:25,868 | INFO | All parameters and buffers on  cuda:0
+2025-05-09 17:16:25,869 | INFO | >>>>>>>start training : exchange_rate.csv_sl_192_pl192_0_dim-1_scale0.1_diffsteps1000_itr0>>>>>>>>>>>>>>>>>>>>>>>>>>
+2025-05-09 17:16:25,884 | INFO | train, 4928
+2025-05-09 17:16:25,894 | INFO | val, 569
+2025-05-09 17:16:25,904 | INFO | test, 1326
+2025-05-09 17:18:02,919 | INFO | vali_mse: 1.3671945, test_mse: 1.2956528
+2025-05-09 17:18:02,919 | INFO | Epoch: 1, Steps: 308 | Train Loss1: 133.3221008 Train loss2: 576.8220869 Train loss3: 3.5758442 Train loss:713.7175767
+2025-05-09 17:18:02,919 | INFO | Validation loss decreased (inf --> 1.367194).  Saving model ...
+2025-05-09 17:18:03,080 | INFO | Updating learning rate to 0.005
+2025-05-09 17:19:38,747 | INFO | vali_mse: 1.2713342, test_mse: 1.2991705
+2025-05-09 17:19:38,747 | INFO | Epoch: 2, Steps: 308 | Train Loss1: 128.4178256 Train loss2: 558.2517430 Train loss3: 3.3861457 Train loss:690.0534251
+2025-05-09 17:19:38,747 | INFO | Validation loss decreased (1.367194 --> 1.271334).  Saving model ...
+2025-05-09 17:19:38,945 | INFO | Updating learning rate to 0.0025
+2025-05-09 17:21:14,330 | INFO | vali_mse: 1.7444841, test_mse: 1.9244775
+2025-05-09 17:21:14,331 | INFO | Epoch: 3, Steps: 308 | Train Loss1: 127.2956369 Train loss2: 548.5302155 Train loss3: 3.3548483 Train loss:679.1783539
+2025-05-09 17:21:14,331 | INFO | EarlyStopping counter: 1 out of 5
+2025-05-09 17:21:14,331 | INFO | Updating learning rate to 0.00125
+2025-05-09 17:22:49,913 | INFO | vali_mse: 1.9722710, test_mse: 1.9999677
+2025-05-09 17:22:49,914 | INFO | Epoch: 4, Steps: 308 | Train Loss1: 126.1345669 Train loss2: 552.7350634 Train loss3: 3.3350439 Train loss:682.2023324
+2025-05-09 17:22:49,914 | INFO | EarlyStopping counter: 2 out of 5
+2025-05-09 17:22:49,914 | INFO | Updating learning rate to 0.000625
+2025-05-09 17:24:25,501 | INFO | vali_mse: 1.8561248, test_mse: 2.0291290
+2025-05-09 17:24:25,501 | INFO | Epoch: 5, Steps: 308 | Train Loss1: 125.3529129 Train loss2: 543.1601679 Train loss3: 3.3056286 Train loss:671.8163451
+2025-05-09 17:24:25,502 | INFO | EarlyStopping counter: 3 out of 5
+2025-05-09 17:24:25,502 | INFO | Updating learning rate to 0.0003125
+2025-05-09 17:26:01,429 | INFO | vali_mse: 2.1412430, test_mse: 2.3439620
+2025-05-09 17:26:01,429 | INFO | Epoch: 6, Steps: 308 | Train Loss1: 125.5879119 Train loss2: 553.4435895 Train loss3: 3.3160282 Train loss:682.3451585
+2025-05-09 17:26:01,429 | INFO | EarlyStopping counter: 4 out of 5
+2025-05-09 17:26:01,429 | INFO | Updating learning rate to 0.00015625
+2025-05-09 17:27:36,755 | INFO | vali_mse: 2.0430194, test_mse: 2.2716507
+2025-05-09 17:27:36,755 | INFO | Epoch: 7, Steps: 308 | Train Loss1: 125.6480206 Train loss2: 550.0380838 Train loss3: 3.3277235 Train loss:679.0114475
+2025-05-09 17:27:36,756 | INFO | EarlyStopping counter: 5 out of 5
+2025-05-09 17:27:36,756 | INFO | Early stopping
+2025-05-09 17:27:36,849 | INFO | Loading the best model from the checkpoint!
+2025-05-09 17:27:36,857 | INFO | >>>>>>>start testing : exchange_rate.csv_sl_192_pl192_0_dim-1_scale0.1_diffsteps1000_itr0>>>>>>>>>>>>>>>>>>>>>>>>>>
+2025-05-09 17:27:36,871 | INFO | test, 1326
+2025-05-09 17:27:47,709 | INFO | mse:1.2982428073883057, mae:0.9529257416725159
+2025-05-09 17:27:48,022 | INFO | Final performance, mean MAE: 0.9529257416725159, mean MSE: 1.2982428073883057
+2025-05-09 17:27:48,022 | INFO | Final performance, std MAE: 0.0, std MSE: 0.0

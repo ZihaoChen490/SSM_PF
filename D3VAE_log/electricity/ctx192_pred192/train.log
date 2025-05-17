@@ -1,0 +1,38 @@
+2025-05-09 10:10:14,362 | INFO | Args in experiment:
+2025-05-09 10:10:14,362 | INFO | Namespace(root_path='/nethome/aandre8/great_explosion_murder_god_dynamight/temp/datasets//electricity/', data_path='electricity.csv', target='OT', features='S', freq='h', checkpoints='./temp/logs/d3vae/electricity/ctx192_pred192', arch_instance='res_mbconv', sequence_length=192, prediction_length=192, percentage=1.0, target_dim=1, input_dim=1, hidden_size=128, embedding_dimension=64, gpu_type='cuda', diff_steps=1000, dropout_rate=0.1, beta_schedule='linear', beta_start=0.0, beta_end=0.1, scale=0.1, psi=0.5, lambda1=1, gamma=0.01, mult=1, num_layers=2, num_channels_enc=32, channel_mult=2, num_preprocess_blocks=1, num_preprocess_cells=3, groups_per_scale=2, num_postprocess_blocks=1, num_postprocess_cells=2, num_channels_dec=32, num_latent_per_group=8, num_workers=8, patience=5, itr=1, dim=-1, train_epochs=20, batch_size=16, learning_rate=0.005, weight_decay=0.0, loss_type='kl', inverse=False, augmentation_ratio=0, use_gpu=True, gpu=0, use_multi_gpu=True, devices='0,1', log_dir='./temp/logs/d3vae/electricity/ctx192_pred192/train.log', device_ids=[0, 1], detail_freq='h')
+2025-05-09 10:10:14,828 | INFO | self.device : cuda:0
+2025-05-09 10:10:14,829 | INFO | All parameters and buffers on  cuda:0
+2025-05-09 10:10:14,830 | INFO | >>>>>>>start training : electricity.csv_sl_192_pl192_0_dim-1_scale0.1_diffsteps1000_itr0>>>>>>>>>>>>>>>>>>>>>>>>>>
+2025-05-09 10:10:15,707 | INFO | train, 18029
+2025-05-09 10:10:16,548 | INFO | val, 2441
+2025-05-09 10:10:17,383 | INFO | test, 5069
+2025-05-09 10:16:05,912 | INFO | vali_mse: 0.2711754, test_mse: 0.3648726
+2025-05-09 10:16:05,913 | INFO | Epoch: 1, Steps: 1126 | Train Loss1: 128.8503660 Train loss2: 561.2562836 Train loss3: 3.4344678 Train loss:693.5387390
+2025-05-09 10:16:05,913 | INFO | Validation loss decreased (inf --> 0.271175).  Saving model ...
+2025-05-09 10:16:06,075 | INFO | Updating learning rate to 0.005
+2025-05-09 10:21:53,169 | INFO | vali_mse: 0.3684336, test_mse: 0.4794217
+2025-05-09 10:21:53,169 | INFO | Epoch: 2, Steps: 1126 | Train Loss1: 121.0890592 Train loss2: 534.2816939 Train loss3: 3.2372166 Train loss:658.6055984
+2025-05-09 10:21:53,169 | INFO | EarlyStopping counter: 1 out of 5
+2025-05-09 10:21:53,169 | INFO | Updating learning rate to 0.0025
+2025-05-09 10:27:39,672 | INFO | vali_mse: 0.3824012, test_mse: 0.4945110
+2025-05-09 10:27:39,672 | INFO | Epoch: 3, Steps: 1126 | Train Loss1: 119.4345727 Train loss2: 527.2783320 Train loss3: 3.1986273 Train loss:649.9091824
+2025-05-09 10:27:39,672 | INFO | EarlyStopping counter: 2 out of 5
+2025-05-09 10:27:39,672 | INFO | Updating learning rate to 0.00125
+2025-05-09 10:33:26,076 | INFO | vali_mse: 0.4897786, test_mse: 0.6240957
+2025-05-09 10:33:26,076 | INFO | Epoch: 4, Steps: 1126 | Train Loss1: 118.8146637 Train loss2: 527.6086231 Train loss3: 3.1871179 Train loss:649.6080463
+2025-05-09 10:33:26,076 | INFO | EarlyStopping counter: 3 out of 5
+2025-05-09 10:33:26,077 | INFO | Updating learning rate to 0.000625
+2025-05-09 10:39:12,298 | INFO | vali_mse: 0.6000095, test_mse: 0.7156138
+2025-05-09 10:39:12,299 | INFO | Epoch: 5, Steps: 1126 | Train Loss1: 117.7364047 Train loss2: 521.4586112 Train loss3: 3.1660938 Train loss:642.3587539
+2025-05-09 10:39:12,299 | INFO | EarlyStopping counter: 4 out of 5
+2025-05-09 10:39:12,299 | INFO | Updating learning rate to 0.0003125
+2025-05-09 10:44:58,771 | INFO | vali_mse: 0.5708815, test_mse: 0.7082048
+2025-05-09 10:44:58,772 | INFO | Epoch: 6, Steps: 1126 | Train Loss1: 116.8497282 Train loss2: 520.1462890 Train loss3: 3.1525758 Train loss:640.1462464
+2025-05-09 10:44:58,772 | INFO | EarlyStopping counter: 5 out of 5
+2025-05-09 10:44:58,772 | INFO | Early stopping
+2025-05-09 10:44:58,864 | INFO | Loading the best model from the checkpoint!
+2025-05-09 10:44:58,872 | INFO | >>>>>>>start testing : electricity.csv_sl_192_pl192_0_dim-1_scale0.1_diffsteps1000_itr0>>>>>>>>>>>>>>>>>>>>>>>>>>
+2025-05-09 10:44:59,766 | INFO | test, 5069
+2025-05-09 10:45:39,742 | INFO | mse:0.36459365487098694, mae:0.4381145238876343
+2025-05-09 10:45:40,067 | INFO | Final performance, mean MAE: 0.4381145238876343, mean MSE: 0.36459365487098694
+2025-05-09 10:45:40,067 | INFO | Final performance, std MAE: 0.0, std MSE: 0.0

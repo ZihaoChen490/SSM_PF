@@ -1,0 +1,42 @@
+2025-05-08 19:27:33,594 | INFO | Args in experiment:
+2025-05-08 19:27:33,594 | INFO | Namespace(root_path='/nethome/aandre8/great_explosion_murder_god_dynamight/temp/datasets//electricity/', data_path='electricity.csv', target='OT', features='S', freq='h', checkpoints='./temp/logs/d3vae/electricity/ctx96_pred96', arch_instance='res_mbconv', sequence_length=96, prediction_length=96, percentage=1.0, target_dim=1, input_dim=1, hidden_size=128, embedding_dimension=64, gpu_type='cuda', diff_steps=1000, dropout_rate=0.1, beta_schedule='linear', beta_start=0.0, beta_end=0.1, scale=0.1, psi=0.5, lambda1=1, gamma=0.01, mult=1, num_layers=2, num_channels_enc=32, channel_mult=2, num_preprocess_blocks=1, num_preprocess_cells=3, groups_per_scale=2, num_postprocess_blocks=1, num_postprocess_cells=2, num_channels_dec=32, num_latent_per_group=8, num_workers=8, patience=5, itr=1, dim=-1, train_epochs=20, batch_size=16, learning_rate=0.005, weight_decay=0.0, loss_type='kl', inverse=False, augmentation_ratio=0, use_gpu=True, gpu=0, use_multi_gpu=False, devices='0,1,2,3', log_dir='./temp/logs/d3vae/electricity/ctx96_pred96/train.log', detail_freq='h')
+2025-05-08 19:27:34,384 | INFO | self.device : cuda:0
+2025-05-08 19:27:34,385 | INFO | All parameters and buffers on  cuda:0
+2025-05-08 19:27:34,385 | INFO | >>>>>>>start training : electricity.csv_sl_96_pl96_0_dim-1_scale0.1_diffsteps1000_itr0>>>>>>>>>>>>>>>>>>>>>>>>>>
+2025-05-08 19:27:35,272 | INFO | train, 18221
+2025-05-08 19:27:36,157 | INFO | val, 2537
+2025-05-08 19:27:37,011 | INFO | test, 5165
+2025-05-08 19:31:23,015 | INFO | vali_mse: 0.4928800, test_mse: 0.6858209
+2025-05-08 19:31:23,015 | INFO | Epoch: 1, Steps: 1138 | Train Loss1: 65.8029257 Train loss2: 280.9074094 Train loss3: 3.4853620 Train loss:350.1932635
+2025-05-08 19:31:23,016 | INFO | Validation loss decreased (inf --> 0.492880).  Saving model ...
+2025-05-08 19:31:23,218 | INFO | Updating learning rate to 0.005
+2025-05-08 19:35:09,373 | INFO | vali_mse: 0.4854193, test_mse: 0.7039823
+2025-05-08 19:35:09,373 | INFO | Epoch: 2, Steps: 1138 | Train Loss1: 63.6796323 Train loss2: 275.5186054 Train loss3: 3.3704268 Train loss:342.5663532
+2025-05-08 19:35:09,373 | INFO | Validation loss decreased (0.492880 --> 0.485419).  Saving model ...
+2025-05-08 19:35:09,560 | INFO | Updating learning rate to 0.0025
+2025-05-08 19:38:55,439 | INFO | vali_mse: 0.5397479, test_mse: 0.7546054
+2025-05-08 19:38:55,440 | INFO | Epoch: 3, Steps: 1138 | Train Loss1: 62.1706739 Train loss2: 270.0710025 Train loss3: 3.2890172 Train loss:335.5284176
+2025-05-08 19:38:55,440 | INFO | EarlyStopping counter: 1 out of 5
+2025-05-08 19:38:55,440 | INFO | Updating learning rate to 0.00125
+2025-05-08 19:42:41,382 | INFO | vali_mse: 0.4943460, test_mse: 0.6972001
+2025-05-08 19:42:41,382 | INFO | Epoch: 4, Steps: 1138 | Train Loss1: 61.3348366 Train loss2: 268.6661310 Train loss3: 3.2573432 Train loss:333.2560053
+2025-05-08 19:42:41,383 | INFO | EarlyStopping counter: 2 out of 5
+2025-05-08 19:42:41,383 | INFO | Updating learning rate to 0.000625
+2025-05-08 19:46:26,618 | INFO | vali_mse: 0.4871642, test_mse: 0.7378418
+2025-05-08 19:46:26,618 | INFO | Epoch: 5, Steps: 1138 | Train Loss1: 60.7305756 Train loss2: 266.0479635 Train loss3: 3.2265278 Train loss:330.0027851
+2025-05-08 19:46:26,618 | INFO | EarlyStopping counter: 3 out of 5
+2025-05-08 19:46:26,619 | INFO | Updating learning rate to 0.0003125
+2025-05-08 19:50:11,677 | INFO | vali_mse: 0.5290819, test_mse: 0.7409822
+2025-05-08 19:50:11,677 | INFO | Epoch: 6, Steps: 1138 | Train Loss1: 60.3807905 Train loss2: 265.4252496 Train loss3: 3.2157375 Train loss:329.0194838
+2025-05-08 19:50:11,678 | INFO | EarlyStopping counter: 4 out of 5
+2025-05-08 19:50:11,678 | INFO | Updating learning rate to 0.00015625
+2025-05-08 19:53:56,751 | INFO | vali_mse: 0.5320800, test_mse: 0.7649442
+2025-05-08 19:53:56,751 | INFO | Epoch: 7, Steps: 1138 | Train Loss1: 60.1643617 Train loss2: 266.2780502 Train loss3: 3.2122442 Train loss:329.6523662
+2025-05-08 19:53:56,751 | INFO | EarlyStopping counter: 5 out of 5
+2025-05-08 19:53:56,751 | INFO | Early stopping
+2025-05-08 19:53:56,835 | INFO | Loading the best model from the checkpoint!
+2025-05-08 19:53:56,841 | INFO | >>>>>>>start testing : electricity.csv_sl_96_pl96_0_dim-1_scale0.1_diffsteps1000_itr0>>>>>>>>>>>>>>>>>>>>>>>>>>
+2025-05-08 19:53:57,719 | INFO | test, 5165
+2025-05-08 19:54:16,328 | INFO | mse:0.7055150866508484, mae:0.6490407586097717
+2025-05-08 19:54:16,452 | INFO | Final performance, mean MAE: 0.6490407586097717, mean MSE: 0.7055150866508484
+2025-05-08 19:54:16,452 | INFO | Final performance, std MAE: 0.0, std MSE: 0.0
