@@ -19,17 +19,18 @@ mkdir -p "$OUTDIR"
     CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_traffic \
-    run_mode=test_pretrain \
+    run_mode=pretrain \
     model.encoder_type=mixture \
     pretrain.load_pretrain_epochs=2 \
     model.params.diffusion_mode=traditional \
+    model.params.joint_finetune_mode=true\
     device_config.use_multi_gpu=true \
     device_config.devices=\'2,3\' \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=traffic_pred${pred_length}_cont${context_length}_s${seed}_M \
-    data.batch_size=256 \
+    data.batch_size=32 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
     data.num_batches_per_epoch=100 \
