@@ -154,7 +154,15 @@ smux*
 */*/logs
 */*/outputs
 
-temp/
+temp/*
+!temp/scripts/
+!temp/scripts/**
+
+!temp/exp
+!temp/exp/D3VAE/
+
+
+
 diffbyol/
 outputs/
 latent_exploration/
