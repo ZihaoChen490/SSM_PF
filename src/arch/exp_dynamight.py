@@ -108,15 +108,25 @@ class ExpDynamight(god_dynamight):
         self.use_warmup_padding   = use_warmup_padding
         self._pad_epochs_left     = warmup_padding_epochs if use_warmup_padding else 0
         self._warmup_padding_epochs = warmup_padding_epochs
-
+        
     def _extract_features(self, batch):
+        # pull everything onto the right device first
         bx, by, bxm, bym = (b.to(self.device) for b in batch)
+
+        # 1) Figure out what dtype the model parameters actually are:
+        model_dtype = next(self.parameters()).dtype
+
+        # 2) Cast your inputs to that dtype:
+        bx = bx.to(model_dtype)
+        by = by.to(model_dtype)
+        if self.use_features and bxm is not None:
+            bxm = bxm.to(model_dtype)
+            bym = bym.to(model_dtype)
+
+        # 3) Build the feats tensor if requested
         feats = torch.cat([bxm, bym], dim=1) if self.use_features and bxm is not None else None
-        if self.use_features:
-             feats = torch.cat([bxm, bym], dim=1) if bxm is not None else None
-        else:
-             feats = None
-        return bx, by, bxm, bym, feats 
+
+        return bx, by, bxm, bym, feats
 
     def training_step(self, batch, batch_idx):
         bx, by, bxm, bym, feats = self._extract_features(batch)

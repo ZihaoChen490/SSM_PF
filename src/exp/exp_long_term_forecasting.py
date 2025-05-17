@@ -28,7 +28,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
     def __init__(self, args):
         self.precision_mode = args.train.precision_mode
         super().__init__(args)
-       
+        self.precision_map = {
+            "float32": 32,     # plain fp32
+            "float64": 64,     # full fp64
+            "mixed16": 16,     # AMP fp16
+        }
         
         
     def _build_model(self) -> torch.nn.Module:
@@ -274,11 +278,12 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             accelerator="gpu" if torch.cuda.is_available() else None,
             devices=devices,
             strategy=strategy,
-            precision=32 if self.precision_mode == "float32" else 64,
+            precision=self.precision_map[self.precision_mode],
             gradient_clip_val=self.args.train.get("gradient_clip_val"),
             check_val_every_n_epoch=5 if self.args.train.use_validation_set else 0,
             limit_val_batches=limit_val,
             limit_train_batches=limit_train,
+            amp_backend = "native" if self.precision_mode == "mixed16" else None,
         )
         if resume_ckpt and self._load_checkpoint(resume_ckpt):
             # resume training
@@ -429,7 +434,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                      if self.args.device_config.use_multi_gpu 
                      else 1),
             strategy="ddp" if self.args.device_config.use_multi_gpu else None,
-            precision=16,
+            precision=self.precision_map[self.precision_mode],
             logger=False,
         )
         # returns e.g. [{'test/mse': …, 'test/mae': …, …}]
