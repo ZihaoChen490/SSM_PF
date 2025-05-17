@@ -19,6 +19,8 @@ model:
     use_lags:          false     # whether to append lagged inputs
     normalization:     none      # “none” | “mean” | “zscore”
     init_skip:         false     # whether to add skip‐connection at decoder init
+    use_warmup_padding: false # whether to use warmup padding
+    warmup_padding_epochs: 3      # number of epochs to apply padding
 
 num_features: 4
 
@@ -53,6 +55,7 @@ train:
   lradj:                  type1
   inverse:                false
   use_dtw:                false
+  precision_mode:         float32 # float64
 
 pretrain:
   epochs:  100

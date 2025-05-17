@@ -14,7 +14,7 @@ import wandb
 from pytorch_lightning.loggers import WandbLogger
 import random
 from tqdm import tqdm
-from src.exp.diff_validation import no_latent_vali, traditional_vali, autoregressive_vali
+from src.exp.diff_validation import no_latent_vali, cond_vali, ar_vali
 from src.utils.metrics import metric
 from src.utils.plot_utils import plot_diffusion_outputs, autoregressive_stitching_reconstruction,plot_worst_pretrain_sample
 class GradNormCallback(Callback):
@@ -267,9 +267,9 @@ class EvalDiffusionCallback(Callback):
 
                 # --- diffusion or AR prediction ---
                 if dm == "traditional":
-                    pred_d = traditional_vali(pl_module, x_d, feats)
+                    pred_d = cond_vali(pl_module, x_d, feats)
                 elif dm == "autoregressive":
-                    pred_d = autoregressive_vali(pl_module, x_d, feats)
+                    pred_d = ar_vali(pl_module, x_d, feats)
                 else:
                     raise ValueError(f"Unknown diffusion mode: {dm}")
                 pred_d = pred_d[:, -self.prediction_length:, :].cpu().numpy()
@@ -691,9 +691,9 @@ class EvalExpPretrainCallback(Callback):
                         out   = out[:, -self.prediction_length:, :]           # [B*B_chunk, pred_len, 1]
                     else:
                         if pl_module.diffusion_mode == "autoregressive":
-                            out = autoregressive_vali(pl_module, x_chunk, f)
+                            out = ar_vali(pl_module, x_chunk, f)
                         elif pl_module.diffusion_mode == "traditional" or pl_module.diffusion_mode == "reconstruction":
-                            out = traditional_vali(pl_module, x_chunk, f)
+                            out = cond_vali(pl_module, x_chunk, f)
                         elif pl_module.diffusion_mode == "no_latent":
                             out = no_latent_vali(pl_module, x_chunk, f)
                         out = out[:, -self.prediction_length:, :]

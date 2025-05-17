@@ -13,13 +13,16 @@ model:
     dropout:           0.1       # dropout within backbone
     enc_in:            1         # input channels (here 1 univariate)
     c_out:             1         # output channels
-    diffusion_mode:    traditional  # traditional vs autoregressive
+    diffusion_mode:    conditional  # conditional vs autoregressive
     num_components:    5         # mixture components in encoder
     use_features:      true     # whether to condition on extra features
     use_lags:          false     # whether to append lagged inputs
     normalization:     none      # “none” | “mean” | “zscore”
     init_skip:         false     # whether to add skip‐connection at decoder init
+    use_warmup_padding: false      # toggle on/off the warm-up pad behavior
+    warmup_padding_epochs: 3      # number of epochs to apply padding
 
+    
 num_features: 4
 
 # === Data ===
@@ -53,6 +56,7 @@ train:
   lradj:                  type1
   inverse:                false
   use_dtw:                false
+  precision_mode:         float32
 
 pretrain:
   epochs:  1000
@@ -63,7 +67,7 @@ diffusion:
   epochs: 100
   load_epochs: 0
   sampler: ddpm
-  mode: traditional
+  mode: conditional
   sampler_params:
     num_samples: 100
 

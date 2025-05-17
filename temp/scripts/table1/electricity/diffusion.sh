@@ -1,6 +1,6 @@
 # 设置基础参数
 context_length=96
-device_id=0,1  # 使用GPU 0和1
+device_id=4,5  # 使用GPU 0和1
 seed=64     # 设置随机种子
 
 # 设置数据集参数
@@ -19,9 +19,10 @@ mkdir -p "$OUTDIR"
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_electricity \
     run_mode=diffusion \
+    train.precision_mode=float64 \
     model.encoder_type=dpvae \
     pretrain.load_pretrain_epochs=1 \
-    model.params.diffusion_mode=autoregressive \
+    model.params.diffusion_mode=conditional \
     device_config.use_multi_gpu=true \
     device_config.devices=\'0,1\' \
     device_config.device=cuda:0 \

@@ -6,15 +6,14 @@ def no_latent_vali(model, x, features):
     seq = torch.randn_like(x)
     observation_mask = torch.zeros_like(x, device=model.device)
     observation_mask[:, : -model.prediction_length,:] = 1.0
-    loss_mask = 1 - observation_mask
     for i in reversed(range(0, model.timesteps)):
         if not model.noise_observed:
-            seq = observation_mask * x + seq * loss_mask
+            seq = observation_mask * x + seq * ( 1 - observation_mask)
         seq = model.p_sample(seq, torch.full((observation_mask.shape[0],), i, device=model.device, dtype=torch.long),i,features,)
     return seq
 
 
-def traditional_vali(model, x, features):
+def cond_vali(model, x, features):
     with torch.no_grad():
         seq = torch.randn_like(x)
         observation_mask = torch.zeros_like(x, device=model.device)
@@ -35,7 +34,7 @@ def traditional_vali(model, x, features):
     return outputs
 
 
-def autoregressive_vali(model, x_context, features=None):
+def ar_vali(model, x_context, features=None):
     """
     AR sampling: x_context is [B, C, D], future is all zeros.
     Returns generated [B, S, D].
@@ -75,8 +74,61 @@ def autoregressive_vali(model, x_context, features=None):
             x_in[:, chunk_pos:chunk_pos+Lk, :] = x_hat[:, pos:pos+Lk, :]
     # return only the forecast part:
     return x_in
+
+def no_latent_ar(model, x_context: torch.Tensor, features: torch.Tensor | None = None) -> torch.Tensor:
+    """
+    Chunked, autoregressive DDPM sampling in data space (no encoder).
+    
+    Args:
+      model: your god_dynamight/ExpDynamight instance
+      x_context: [B, T+S, D] tensor where the first T are the true context
+                 and the last S positions should be zero-padded.
+      features: optional conditioning [B, T+S, F]
+    
+    Returns:
+      [B, S, D] the generated future window.
+    """
+    B, Ltot, D = x_context.shape
+    T, S, K    = model.context_length, model.prediction_length, model.timesteps
+    device     = x_context.device
+
+    # how many future points per diffusion chunk
+    chunk_len = math.ceil(S / K)
+
+    # we'll keep a running “best guess” in x_cur
+    x_cur = x_context.clone()
+
+    with torch.no_grad():
+        for k in range(K):
+            t_k = K - 1 - k
+            start = k * chunk_len
+            end   = min(S, (k + 1) * chunk_len)
+            if start >= end:
+                break
+
+            # 1) fill in fresh noise in this chunk
+            noisy = x_cur.clone()
+            noise  = torch.randn((B, end - start, D), device=device)
+            noisy[:, T + start : T + end, :] = noise
+
+            # 2) run one reverse‐diffusion step at time t_k
+            t_vec = torch.full((B,), t_k, dtype=torch.long, device=device)
+            denoised = model.p_sample(
+                noisy,
+                t_vec,
+                t_k,
+                features
+            )
+
+            # 3) extract and write back just that chunk
+            x_cur[:, T + start : T + end, :] = denoised[:, T + start : T + end, :]
+
+    # return only the generated future
+    return x_cur[:, T:, :]
+
+
 # # #@torch.jit.script
-# def autoregressive_vali(model, x_context, features=None):
+# def ar_vali(model, x_context, features=None):
 #     """
 #     AR sampling: x_context is [B, C, D], future is all zeros.
 #     Returns generated [B, S, D].

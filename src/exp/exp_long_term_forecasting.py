@@ -21,71 +21,62 @@ from src.exp.exp_basic import Exp_Basic
 from src.arch.exp_dynamight import ExpDynamight
 from src.callback import  EvalExpPretrainCallback, EvalDiffusionCallback, NanRollbackCallback
 from src.utils.dtw_metric import accelerated_dtw
-from src.exp.diff_validation import no_latent_vali, traditional_vali, autoregressive_vali
-
+from src.exp.diff_validation import no_latent_vali, cond_vali, ar_vali
+from typing import Union
 
 class Exp_Long_Term_Forecast(Exp_Basic):
     def __init__(self, args):
+        self.precision_mode = args.train.precision_mode
         super().__init__(args)
-
+       
         
         
     def _build_model(self) -> torch.nn.Module:
         # build god_dynamight or fallback model
-        if self.args.model in ("god_dynamight", "unconditional"):
-            base = getattr(diff_configs, self.args.diffusion_config).copy()
-            bp = base["backbone_parameters"].copy()
-            bp.update({
-                "input_dim": self.args.model.params.enc_in,
-                "output_dim": self.args.model.params.c_out,
-            })
-            base["backbone_parameters"] = bp
-            self.model = god_dynamight(
-                **base,
-                freq=self.args.data.freq,
-                model_type="god_dynamight",
-                use_features=self.args.model.params.use_features,
-                use_lags=self.args.model.params.use_lags,
-                normalization=self.args.model.params.normalization,
-                context_length=self.args.data.context_length,
-                prediction_length=self.args.data.prediction_length,
-                lr=self.args.lr,
-                init_skip=self.args.model.params.init_skip,
-                num_components=self.args.model.params.num_components,
-                diffusion_mode=self.args.model.params.diffusion_mode,
-                encoder_type=self.args.model.encoder_type,
-                encoder_kwargs=self.args.model.encoder_kwargs).to(self.device).float()
-        else:
-            # fall back to the TimesNet code
-            # 1) grab the dict from diff_configs and make a shallow copy
-            base = getattr(diff_configs, self.args.diffusion_config)
-            # 2) copy its backbone_parameters sub‐dict so we don't clobber the global
-            bp = base["backbone_parameters"].copy()
-            bp.update({
-                "input_dim": self.args.model.params.enc_in,
-                "output_dim": self.args.model.params.c_out,
-            })
-            base["backbone_parameters"] = bp
-            self.model = ExpDynamight(
-                **base,
-                freq=self.args.data.freq,
-                model_type="exp_dynamight",
-                use_features=self.args.model.params.use_features,
-                num_features = self.args.num_features,
-                use_lags=False,
-                normalization=self.args.model.params.normalization,
-                context_length=self.args.data.context_length,
-                prediction_length=self.args.data.prediction_length,
-                lr=self.args.train.learning_rate,
-                init_skip=self.args.model.params.init_skip,
-                num_components=self.args.model.params.num_components,
-                diffusion_mode=self.args.model.params.diffusion_mode,
-                task_feat=self.args.data.features,
-                encoder_type=self.args.model.encoder_type,
-                encoder_kwargs=self.args.model.encoder_kwargs).to(self.device).float()
+        base = getattr(diff_configs, self.args.diffusion_config).copy()
+        bp = base["backbone_parameters"].copy()
+        bp.update({
+            "input_dim":  self.args.model.params.enc_in,
+            "output_dim": self.args.model.params.c_out,
+        })
+        base["backbone_parameters"] = bp
+        common = dict(
+            **base,
+            freq               = self.args.data.freq,
+            context_length     = self.args.data.context_length,
+            prediction_length  = self.args.data.prediction_length,
+            lr                 = self.args.train.learning_rate,
+            init_skip          = self.args.model.params.init_skip,
+            num_components     = self.args.model.params.num_components,
+            diffusion_mode     = self.args.model.params.diffusion_mode,
+            encoder_type       = self.args.model.encoder_type,
+            encoder_kwargs     = self.args.model.encoder_kwargs,
+            use_features       = self.args.model.params.use_features,
+            normalization      = self.args.model.params.normalization,
+        )
 
-        self.model.save_dir = self.save_dir
-        return self.model
+        if self.args.model in ("god_dynamight", "unconditional"):
+            ModelClass = god_dynamight
+            extras = dict(
+                model_type = "god_dynamight",
+                use_lags   = self.args.model.params.use_lags,
+            )
+        else:
+            ModelClass = ExpDynamight
+            extras = dict(
+                model_type   = "exp_dynamight",
+                num_features = self.args.num_features,
+                use_lags     = False,
+                task_feat    = self.args.data.features,
+                use_warmup_padding= self.args.model.params.use_warmup_padding,
+                warmup_padding_epochs=self.args.model.params.warmup_padding_epochs,
+ 
+            )
+        # 5) instantiate and send to device
+        model = ModelClass(**common, **extras).to(self.device)
+        model.save_dir = self.save_dir            
+        return  model.double() if self.precision_mode == "float64" else model.float()
+
 
     def _get_data(self, flag: str) -> Tuple[Any, Any]:
         # returns (dataset, dataloader)
@@ -97,88 +88,91 @@ class Exp_Long_Term_Forecast(Exp_Basic):
     def _select_criterion(self):
         return nn.MSELoss()
 
-    def vali(
-        self, 
-        test_data,
-        loader, 
-        criterion: nn.Module,
-        mode="pretrain",
-    ) -> float:
+    def vali( self, test_data, loader, mode: str = "pretrain",) -> dict[str, float]:
         """
-        Validation step outside Lightning: computes avg loss over loader
+        Compute predictions on `loader` and return a dict of metrics (mae/mse/etc).
+        Mirrors the manual test loop but for validation.
         """
         self.model.eval()
-        losses = []
-        # get preds/trues
         preds, trues = [], []
+
         with torch.no_grad():
             for batch in loader:
-                bx, by, x_mark, y_mark = [a.float().to(self.device) for a in batch]
+                bx, by, x_mark, y_mark = [t.float().to(self.device) for t in batch]
+
+                # build the input
                 dec_inp = torch.cat([
-                        by[:, : self.args.data.label_length, :],
-                        torch.zeros_like(by[:, -self.args.data.prediction_length :, :])
-                    ], dim=1).to(self.device)
+                    by[:, : self.args.data.label_length, :],
+                    torch.zeros_like(by[:, -self.args.data.prediction_length :, :])
+                ], dim=1).to(self.device)
                 x_in = torch.cat([bx, dec_inp], dim=1)
-                t = torch.randint(0, self.model.timesteps, (x.size(0),), device=self.device)
+
                 B, T, C = x_in.shape
-                x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+                x_flat = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+
+                # features
                 if self.args.model.params.use_features:
-                    features = torch.cat([x_mark, y_mark], dim=1)
-                    features = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])
+                    feats = torch.cat([x_mark, y_mark], dim=1)
+                    feats = feats.unsqueeze(1)\
+                                .expand(-1, C, -1, -1)\
+                                .reshape(B * C, feats.shape[2], feats.shape[3])
                 else:
-                    features = None
-                t0 = torch.zeros(x.size(0), dtype=torch.long, device=self.device)               
+                    feats = None
+
+                # run the right forward pass
                 if mode == "pretrain":
-                    z_start, *_ = self.model.encoder(x, t=t0, features=features)
-                    outputs = self.model.decoder(z_start,features)
-                    outputs = outputs.reshape(B, T, C)
-                    outputs = outputs[:, -self.args.data.prediction_length:, :]
-                    batch_y = by[:, -self.args.data.prediction_length:, :]
-                    outputs = outputs.detach().cpu().numpy()
-                    batch_y = batch_y.detach().cpu().numpy()
-                elif mode == "diffusion" or mode == "finetune":
-                    diffusion_mode = self.model.diffusion_mode
-                    if diffusion_mode == "no_latent":
-                        outputs =no_latent_vali(self.model, x, features) 
-                    elif diffusion_mode == "no_latent_auto":
-                        pass
-                    elif diffusion_mode == "traditional":
-                        outputs = traditional_vali(self.model, x, features)
-                    elif diffusion_mode == "autoregressive":
-                        outputs = autoregressive_vali(self.model, x, features)
-                    outputs = outputs.reshape(B, T, C)
-                    outputs = outputs[:, -self.args.data.prediction_length:, :]
-                    batch_y = by[:, -self.args.data.prediction_length:, :]
-                    outputs = outputs.detach().cpu().numpy()
-                    batch_y = batch_y.detach().cpu().numpy()
+                    t0 = torch.zeros(x_flat.size(0), dtype=torch.long, device=self.device)
+                    z, *_ = self.model.encoder(x_flat, t=t0, features=feats)
+                    out = self.model.decoder(z, features=feats)
+
+                elif mode in ("diffusion", "finetune"):
+                    dm = self.model.diffusion_mode
+                    if dm == "traditional":
+                        out = cond_vali(self.model, x_flat, feats)
+                    elif dm == "autoregressive":
+                        out = ar_vali(self.model, x_flat, feats)
+                    elif dm == "no_latent":
+                        out = no_latent_vali(self.model, x_flat, feats)
+                    else:
+                        raise ValueError(f"Unsupported diffusion mode: {dm}")
+
                 else:
                     raise ValueError(f"Unknown mode: {mode}")
 
-                if test_data.scale and self.args.inverse:
-                    shape = batch_y.shape
-                    outputs = test_data.inverse_transform(outputs.reshape(shape[0] * shape[1], -1)).reshape(shape)
-                    batch_y = test_data.inverse_transform(batch_y.reshape(shape[0] * shape[1], -1)).reshape(shape)
+                # keep only the last prediction_length steps
+                out = out[:, -self.args.data.prediction_length :, :]
 
-                fdim = -1 if self.args.features == 'S' else 0
+                # gather the ground truth
+                y_seq = torch.cat([bx, by], dim=1)\
+                        .permute(0, 2, 1)\
+                        .reshape(B * C, T, 1)
+                y_true = y_seq[:, -self.args.data.prediction_length :, :]
 
-                pred = outputs[:, :, fdim:]
-                true = batch_y[:, :, fdim:]
-                preds.append(pred)
-                trues.append(true)
-                
+                preds.append(out.detach().cpu().numpy())
+                trues.append(y_true.detach().cpu().numpy())
+
         preds = np.concatenate(preds, axis=0)
         trues = np.concatenate(trues, axis=0)
-        preds = preds.reshape(-1, T, C)
-        trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+
+        # inverse‐scale if needed
+        if test_data.scale and self.args.inverse:
+            shape = trues.shape
+            preds = test_data.inverse_transform(preds.reshape(-1, shape[-1])).reshape(shape)
+            trues = test_data.inverse_transform(trues.reshape(-1, shape[-1])).reshape(shape)
 
         # compute metrics
         mae, mse, rmse, mape, mspe = metric(preds, trues)
-        results = { 'mae': mae, 'mse': mse, 'rmse': rmse, 'mape': mape, 'mspe': mspe }
-        print(f"Test results ({mode}): {results}")
-
+        results = {
+            "mae": mae,
+            "mse": mse,
+            "rmse": rmse,
+            "mape": mape,
+            "mspe": mspe,
+        }
+        print(f"Validation results ({mode}): {results}")
 
         self.model.train()
-        return float(np.mean(losses))
+        return results
 
 
 
@@ -190,64 +184,62 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         """
         Unified training for pretrain, diffusion, and finetune modes
         """
-        # load data
-        _, train_loader = self._get_data('train')
-        val_dataset, val_loader   = self._get_data('val')
+        # ─── 1) Data ────────────────────────────────────────────────────────────────
+        _, train_loader = self._get_data("train")
+        val_dataset, val_loader = self._get_data("val")
         if self.args.train.use_validation_set:
-            test_dataset, test_loader  = self._get_data('test')
+            test_dataset, test_loader = self._get_data("test")
+        else:
+            test_loader = None
         val_loader   = val_loader if self.args.train.use_validation_set else None
 
         # set model modes
         self.model.pretrain_mode = (mode=='pretrain')
         self.model.joint_finetune_mode = (mode=='finetune') or getattr(self.args.model.params, 'joint_finetune_mode', False)
         # callbacks & epochs
-        os.makedirs(self.save_dir, exist_ok=True)
-        ckpt_resume= None
-        if mode == 'pretrain':
-            monitor, max_epochs = 'val_pretrain_loss', self.args.pretrain.get('epochs', 1000)
-            if self.args.pretrain.get("load_pretrain_epochs",None):
-                load_epochs = self.args.pretrain.get("load_pretrain_epochs",None)
-                ckpt_resume = f"{self.save_dir}/pretrain/pretrain-epoch={load_epochs-1:02d}.ckpt"
-                print('we load pretrain epochs:', load_epochs)
-        elif mode == 'diffusion':
-            monitor, max_epochs = 'diffusion_loss', self.args.diffusion.get('epochs', 1000)
-        elif mode == 'finetune': 
-            monitor, max_epochs = 'val_finetune_loss', self.args.finetune.get('epochs', 1000)
+        if mode == "pretrain":
+            monitor = "val_pretrain_loss"
+            max_epochs = self.args.pretrain.get("epochs", 1000)
+            ckpt_pattern = self.save_dir / "pretrain" / "pretrain-epoch={:02d}.ckpt"
+            load_epoch = self.args.pretrain.get("load_pretrain_epochs")
+        elif mode == "diffusion":
+            monitor = "diffusion_loss"
+            max_epochs = self.args.diffusion.get("epochs", 1000)
+            ckpt_pattern = self.save_dir / f"diffusion_{self.args.diffusion.mode}-epoch={{:02d}}.ckpt"
+            load_epoch = None
+        elif mode == "finetune":
+            monitor = "val_finetune_loss"
+            max_epochs = self.args.finetune.get("epochs", 1000)
+            ckpt_pattern = self.save_dir / f"diffusion_{self.args.diffusion.mode}-epoch={{:02d}}.ckpt"
+            load_epoch = None
         else:
             raise ValueError(f"Unknown mode: {mode}")
+        # optional resume-from-pretrain for pretrain-mode
+        resume_ckpt = None
+        if mode == "pretrain" and load_epoch:
+            resume_ckpt = str(ckpt_pattern).format(load_epoch - 1)
+            print(f"[Train] will resume pretrain from: {resume_ckpt}")
+
+        cbs =[]
         cbs = [NanRollbackCallback(warmup_epochs=3, monitor="val_pretrain_loss")]
         if self.args.train.use_validation_set:
             if mode == 'diffusion':
-                eval_cb = EvalDiffusionCallback(
-                    test_loader=test_loader,
-                    val_dataset=val_dataset,
-                    context_length=self.args.data.context_length,
-                    prediction_length=self.args.data.prediction_length,
-                    eval_every=5,
-                    save_dir=self.save_dir,
-                    mode =mode,
-                    test_data = test_dataset,
-                )
-            else:            
-                eval_cb = EvalExpPretrainCallback(
-                    test_loader=test_loader,
-                    val_dataset=val_dataset,                # not used here
-                    context_length=self.args.data.context_length,
-                    prediction_length=self.args.data.prediction_length,
-                    eval_every=5,
-                    save_dir=self.save_dir,
-                    mode =mode,
-                    test_data = test_dataset,
-                )
-            cbs = cbs + [eval_cb]
+                EvalCB = EvalDiffusionCallback if mode == "diffusion" else EvalExpPretrainCallback
+                cbs.append(EvalCB(
+                                test_loader=test_loader,
+                                val_dataset=val_dataset,
+                                context_length=self.args.data.context_length,
+                                prediction_length=self.args.data.prediction_length,
+                                eval_every=5,
+                                save_dir=self.save_dir,
+                                mode=mode,
+                                test_data=test_dataset,))
         ckpt_cb = ModelCheckpoint(
             dirpath=self.save_dir,
             filename=f"{mode}-best",
             monitor=monitor, mode='min', save_top_k=1,
             verbose=True, )
-        prog_cb = RichProgressBar()
-
-        cbs = cbs+[ckpt_cb, prog_cb]
+        cbs += [ckpt_cb, RichProgressBar()]
         if self.args.train.use_amp:
             early_cb = PLEarlyStopping(
                 monitor=monitor,
@@ -264,138 +256,97 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 name=f"{self.args.wandb.name}-{mode}",
                 save_dir=str(self.save_dir)
             )
+        # ─── 5) Devices & Strategy ─────────────────────────────────────────────────
         if self.args.device_config.use_multi_gpu:
-            # Assumes CUDA_VISIBLE_DEVICES is already set externally (e.g., to "6,7")
-            visible_devices = self.args.device_config.devices.split(',')
-            device_count = len(visible_devices)
-            device_ids = list(range(device_count))  # logical device ids, e.g., [0, 1]
+            devices = len(self.args.device_config.devices.split(","))
+            strategy = "ddp"
         else:
-            device_ids = [int(self.args.device_config.device.split(':')[-1])]
+            devices = [int(self.args.device_config.device.split(":")[-1])]
+            strategy = None
         # trainer
-
+        limit_train = self.args.train.get("limit_train_batches", None)
+        limit_val   = self.args.train.get("limit_val_batches",   10)
         trainer = pl.Trainer(
             logger=wandb_logger,
             default_root_dir=self.save_dir,
             max_epochs=max_epochs,
             callbacks=cbs,
-            num_sanity_val_steps=0,
-            fast_dev_run=self.args.train.fast_dev_run,
-            accelerator='gpu' if torch.cuda.is_available() else None,
-            devices=len(device_ids),
-            strategy="ddp" if self.args.device_config.use_multi_gpu else None,  # ℹ️ :contentReference[oaicite:1]{index=1}
-            enable_progress_bar=True,
-            gradient_clip_val=self.args.train.get("gradient_clip_val", None),
-            log_every_n_steps=5,
-            precision=64,
+            accelerator="gpu" if torch.cuda.is_available() else None,
+            devices=devices,
+            strategy=strategy,
+            precision=32 if self.precision_mode == "float32" else 64,
+            gradient_clip_val=self.args.train.get("gradient_clip_val"),
             check_val_every_n_epoch=5 if self.args.train.use_validation_set else 0,
-            #limit_train_batches=1000,
-            limit_val_batches=10)
-        best_path = ckpt_cb.best_model_path
-        print("🎉 best model saved at:", best_path)
-
-        pretrain_epochs = int(self.args.pretrain.epochs)
-        pretrain_ckpt = Path(self.save_dir) / 'pretrain' / f"pretrain-epoch={pretrain_epochs-1:02d}.ckpt"
-
-        if mode == "pretrain":
-            # 1) PRETRAIN: exactly as before
-            self.model.pretrain_mode = True
-            if pretrain_ckpt.exists():
-                print(f"Loading pretrained checkpoint: {pretrain_ckpt}")
-                self.model = type(self.model).load_from_checkpoint(str(pretrain_ckpt), model_type="exp_dynamight", strict=False)
-                trainer.test(self.model, dataloaders=test_loader)
-            else:
-                print(f"Starting pretraining for {max_epochs} epochs…")
-                if ckpt_resume:
-                    print(f"Continue training after checkpoint: {ckpt_resume}")
-                    # 先加载检查点
-                    checkpoint = torch.load(ckpt_resume, map_location=self.device)
-                    if "state_dict" in checkpoint:
-                        state_dict = checkpoint["state_dict"]
-                    else:
-                        state_dict = checkpoint
-                    # 加载状态字典
-                    self.model.load_state_dict(state_dict, strict=False)
-                    # 添加 model_type 属性
-                    self.model.model_type = "exp_dynamight"
-                    # 继续训练
-                    trainer.fit(self.model, train_loader, val_loader)
-                else:
-                    trainer.fit(self.model, train_loader, val_loader)
-                trainer.test(self.model, dataloaders=test_loader)
-
-        elif mode == "diffusion" or mode == "finetune":
-            # 2) DIFFUSION: first look for a diffusion checkpoint
-            max_epochs = getattr(self.args.diffusion, f"epochs")
-            ckpt_name = f"diffusion_{self.args.diffusion.mode}-epoch={max_epochs-1:02d}.ckpt"
-            ckpt_file = Path(self.save_dir) / ckpt_name
-            if ckpt_file.exists():
-                print(f"Loading diffusion checkpoint: {ckpt_file}")
-                self.model = type(self.model).load_from_checkpoint(str(ckpt_file))
-                trainer.test(self.model, dataloaders=test_loader)
-                if mode == "finetune":
-                    print(f"Loading pretrained weights for finetuning: {ckpt_file}")
-                    self.model = type(self.model).load_from_checkpoint(
-                        str(ckpt_file),
-                        diffusion_mode=self.args.model.params.diffusion_mode,
-                        prediction_length=self.args.data.prediction_length,
-                        context_length=self.args.data.context_length,
-                        encoder_type=self.args.model.encoder_type,
-                            num_components=self.args.model.params.num_components,
-                    )
-                    self.model.pretrain_mode = False
-                    self.model.joint_finetune_mode = True
-                    print(f"Starting finetuning for {max_epochs} epochs…")
-                    trainer.fit(self.model, train_loader, val_loader)
-                    trainer.test(self.model, dataloaders=test_loader)
-            else:
-                # if none, fall back to pretrain weights
-                if not pretrain_ckpt.exists() and mode=="diffusion" and self.model.diffusion_mode not in ["no_latent","no_latent_auto"]:
-                    raise FileNotFoundError(
-                        f"No diffusion ckpt found and no pretrain ckpt at {pretrain_ckpt}. "
-                        "Please run `pretrain` first."
-                    )
-                elif pretrain_ckpt.exists():
-                    if mode=="finetune":
-                        diffusion_ckpt = Path(self.save_dir) / 'diffusion' / f"diffusion-epoch={max_epochs-1:02d}.ckpt"
-                        print(f"Loading pretrained weights for finetuning: {diffusion_ckpt}")
-                        self.model = type(self.model).load_from_checkpoint(
-                            str(diffusion_ckpt),
-                            # any attributes you want to override
-                            diffusion_mode=self.args.model.params.diffusion_mode,
-                            prediction_length=self.args.data.prediction_length,
-                            context_length=self.args.data.context_length,
-                            encoder_type=self.args.model.encoder_type,
-                            num_components=self.args.model.params.num_components,
-                        )
-                        self.model.pretrain_mode = False
-                        self.model.joint_finetune_mode = True
-                    else:
-                        print(f"Initializing diffusion from pretrained weights: {pretrain_ckpt}")
-                        self.model = type(self.model).load_from_checkpoint(
-                            str(pretrain_ckpt),
-                            model_type="exp_dynamight",
-                            diffusion_mode=self.args.model.params.diffusion_mode,
-                            prediction_length=self.args.data.prediction_length,
-                            context_length=self.args.data.context_length,
-                            encoder_type=self.args.model.encoder_type,
-                            num_components=self.args.model.params.num_components,
-                             strict=False,
-                            # …and so on…
-                        )
-                        self.model.pretrain_mode = False
-                        self.model.joint_finetune_mode = False
-                        print(f"Starting diffusion training for {max_epochs} epochs…")
-                else:
-                    self.model.pretrain_mode = False
-                    if mode == "finetune":
-                        self.model.joint_finetune_mode = True
-                
-                trainer.fit(self.model, train_loader, val_loader)
-                trainer.test(self.model, dataloaders=test_loader)
-
+            limit_val_batches=limit_val,
+            limit_train_batches=limit_train,
+        )
+        if resume_ckpt and self._load_checkpoint(resume_ckpt):
+            # resume training
+            trainer.fit(self.model, train_loader, val_loader)
         else:
-            raise ValueError(f"Unknown mode: {mode}")
+            # fresh training
+            print(f"[Train] Starting {mode} for {max_epochs} epochs…")
+            trainer.fit(self.model, train_loader, val_loader)
+        best_ckpt = ckpt_cb.best_model_path
+        print("🎉 best model saved at:", best_ckpt)
+
+        if best_ckpt:
+            self.model = type(self.model).load_from_checkpoint(
+                best_ckpt, **vars(self.args)
+            )
+        if test_loader:
+            trainer.test(self.model, dataloaders=test_loader)
         return self.model, train_loader, test_loader, self.device, self.save_dir
+
+
+    def _manual_test(self, test_loader, test_data):
+        """Your hand‐rolled loop for small datasets."""
+        preds, trues = [], []
+        for bx, by, x_mark, y_mark in test_loader:
+            bx, by = bx.to(self.device), by.to(self.device)
+            x_mark, y_mark = x_mark.to(self.device), y_mark.to(self.device)
+            # build input
+            dec_inp = torch.zeros_like(by[:, -self.args.data.prediction_length:, :])
+            x_in = torch.cat([bx, dec_inp], dim=1)
+            if self.model.diffusion_mode == "reconstruction":
+                x_in = torch.cat([bx, by], dim=1)
+            B, T, C = x_in.shape
+            x = x_in.permute(0,2,1).reshape(B*C, T, 1)
+            if self.model.use_features:
+                feats = torch.cat([x_mark, y_mark], dim=1)
+                feats = feats.unsqueeze(1).expand(-1, C, -1, -1) \
+                             .reshape(B*C, feats.shape[2], feats.shape[3])
+            else:
+                feats = None
+
+            if self.model.pretrain_mode:
+                t0 = torch.zeros(x.size(0), dtype=torch.long, device=self.device)
+                z, *_ = self.model.encoder(x, t=t0, features=feats)
+                out   = self.model.decoder(z, features=feats)
+            else:
+                if self.model.diffusion_mode == "traditional":
+                    out = cond_vali(self.model, x, feats)
+                elif self.model.diffusion_mode == "autoregressive":
+                    out = ar_vali(self.model, x, feats)
+                else:
+                    raise ValueError(f"Unsupported mode {self.model.diffusion_mode}")
+            out = out[:, -self.args.data.prediction_length:, :]
+
+            # gather ground truth
+            y_seq = torch.cat([bx, by], dim=1) \
+                     .permute(0,2,1).reshape(B*C, T, 1)
+            y_true = y_seq[:, -self.args.data.prediction_length:, :]
+
+            pred_np = out.detach().cpu().numpy()
+            true_np = y_true.detach().cpu().numpy()
+            preds.append(pred_np)
+            trues.append(true_np)
+
+        preds = np.concatenate(preds, axis=0)
+        trues = np.concatenate(trues, axis=0)
+        mae, mse, _, _, _ = metric(preds, trues)
+        return {"mae": mae, "mse": mse}
+
 
     def test(
         self, 
@@ -405,180 +356,83 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         Run inference & metrics on test set, using PyTorch Lightning's test method for large datasets.
         """
         # load data
-        test_data, test_loader = self._get_data('test')
-        cfg_section = getattr(self.args, mode)
-        
-        # 检查是否是大型数据集
-        dataset = None
-        dataset = self.args.data.dataset
-        print('dataset_name:', dataset)
-        is_large_dataset = dataset in ['traffic', 'electricity','ETTh1', 'ETTh2', 'ETTm1', 'ETTm2', 'weather', 'exchange']
-        print('is_large_dataset:', is_large_dataset)
-        if mode == "train":
-            num_epochs = cfg_section.max_epochs
-        else:
-            num_epochs = cfg_section.epochs
-
-        # 加载检查点
-        ckpt_file = Path(self.save_dir) / mode / f"{mode}-epoch={num_epochs-1:02d}.ckpt"
-        if ckpt_file.exists():
-            print(f"Loading {mode} checkpoint: {ckpt_file}")
-            all_ckpts = [ckpt_file]
-        else:
-            if mode == "pretrain":
-                all_ckpts = sorted((Path(self.save_dir)/ mode).glob(f"{mode}-epoch=*.ckpt"))
-            else:
-                all_ckpts = sorted((Path(self.save_dir)/ mode).glob(f"{mode}_{self.model.diffusion_mode}-epoch=*.ckpt"))
-
-        assert len(all_ckpts) > 0, f"No checkpoints found for {mode} in {self.save_dir}"
+        test_data, test_loader = self._get_data('test')        
+        ds = self.args.data.dataset.lower()
+        large = ds in {'traffic','electricity','etth1','etth2','ettm1','ettm2','weather','exchange'}
+        # 2) find all checkpoints
+        ckpts = self._find_checkpoints(mode)
         all_metrics = []
-
-        # 加载模型
-        if is_large_dataset:
-            # 对于大型数据集，使用 PyTorch Lightning 的测试方法
- 
-            if self.args.device_config.use_multi_gpu:
-                # Assumes CUDA_VISIBLE_DEVICES is already set externally (e.g., to "6,7")
-                visible_devices = self.args.device_config.devices.split(',')
-                device_count = len(visible_devices)
-                device_ids = list(range(device_count))  # logical device ids, e.g., [0, 1]
+        # 3) loop over ckpts
+        for ckpt in ckpts:
+            epoch = int(ckpt.stem.split('=')[-1])
+            print(f"→ Testing {mode} @ epoch {epoch}")
+            self._load_model(ckpt)
+            if large:
+                metrics = self._lightning_test(test_loader)
             else:
-                device_ids = [int(self.args.device_config.device.split(':')[-1])]
-            # trainer
-            # 配置 trainer
-            trainer = pl.Trainer(
-                default_root_dir=self.save_dir,
-                accelerator='gpu' if torch.cuda.is_available() else None,
-                devices=len(device_ids),
-                strategy="ddp" if self.args.device_config.use_multi_gpu else None, 
-                log_every_n_steps=100,
-                precision=16,
-                logger=False,  
-                enable_progress_bar=True,
-                gradient_clip_val=self.args.get("gradient_clip_val", None)
-            )
+                metrics = self._manual_test(test_loader, test_data)
+            metrics['epoch'] = epoch
+            all_metrics.append(metrics)
+        # 4) save out
+        df = pd.DataFrame(all_metrics).sort_values('epoch')
+        out_csv = Path(self.save_dir) / f"{mode}-metrics.csv"
+        df.to_csv(out_csv, index=False)
+        print(f"Saved all test metrics to {out_csv}")
 
-        for ckpt_file in all_ckpts:
-            print('Loading checkpoint:', ckpt_file)
-            self.model = type(self.model).load_from_checkpoint(
-                    str(ckpt_file),
-                    model_type="exp_dynamight",
-                    diffusion_mode=self.args.model.params.diffusion_mode,
-                    prediction_length=self.args.data.prediction_length,
-                    context_length=self.args.data.context_length,
-                    encoder_type=self.args.model.encoder_type,
-                    num_components=self.args.model.params.num_components,
-                    strict=False
-                )
-            if is_large_dataset:
-                print('is_large_dataset:', is_large_dataset)
-                # 运行测试
-                results = trainer.test(self.model, dataloaders=test_loader)
-                # 收集所有设备上的指标
-                if trainer.is_global_zero:  # 只在主进程上执行
-                    # 聚合所有设备上的指标
-                    metrics = {}
-                    for key in results[0].keys():
-                        if key.startswith('test/'):
-                            # 计算所有设备上指标的平均值
-                            values = [r[key] for r in results]
-                            metrics[key.replace('test/', '')] = sum(values) / len(values)
-
-                    # 记录结果
-                    epoch = int(ckpt_file.stem.split("=")[-1])
-                    all_metrics.append({"epoch": epoch, **metrics})
-                    print(f"Test results ({mode}) for epoch {epoch}: {metrics}")
-            else:
-                # 对于小型数据集，使用原有的测试逻辑
-                ckpt = torch.load(ckpt_file, map_location=self.device)
-                if "state_dict" in ckpt:
-                    state_dict = ckpt["state_dict"]
-                else:
-                    state_dict = ckpt
-                self.model.load_state_dict(state_dict, strict=False)
-                self.model.eval()
-                self.model.to(self.device)
-                preds, trues = [], []
-                with torch.no_grad():
-                    for i, batch in enumerate(test_loader):
-                        bx, by, x_mark, y_mark = [a.float().to(self.device) for a in batch]
-                        dec_inp = torch.cat([torch.zeros_like(by[:, -self.args.data.prediction_length :, :])], dim=1).to(self.device)
-                        x_in = torch.cat([bx, dec_inp], dim=1)
-                        if self.model.diffusion_mode == "reconstruction":
-                            x_in = torch.cat([bx, by], dim=1)
-                        B, T, C = x_in.shape
-                        x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
-                        
-                        features = torch.cat([x_mark, y_mark], dim=1)
-                        if not self.model.use_features: 
-                            features = None
-                        else:
-                            features = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])
-                            
-                        if mode == "pretrain":
-                            t0 = torch.zeros(x.size(0), dtype=torch.long, device=self.device)
-                            z_start, *_ = self.model.encoder(x, t=t0, features=features)
-                            outputs = self.model.decoder(z_start, features)
-                        elif mode == "diffusion" or mode == "finetune":
-                            if self.model.diffusion_mode == "traditional":
-                                outputs = traditional_vali(self.model, x, features)
-                            elif self.model.diffusion_mode == "autoregressive":
-                                outputs = autoregressive_vali(self.model, x, features)
-                            else:
-                                raise ValueError(f"Unsupported diffusion mode: {self.model.diffusion_mode}")
-                        else:
-                            raise ValueError(f"Unknown mode: {mode}")
-
-                        outputs = outputs[:, -self.args.data.prediction_length:, :]
-                        batch_y = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
-                        batch_y = batch_y[:, -self.args.data.prediction_length:, :]
-
-                        fdim = -1 if self.args.data.features == 'S' else 0
-                        pred = outputs[:, :, fdim:].detach().cpu().numpy()
-                        true = batch_y[:, :, fdim:].detach().cpu().numpy()
-                        
-                        preds.append(pred)
-                        trues.append(true)
-                            # if i % 20 == 0:
-                            #     input = x[:, :self.args.data.context_length,:].detach().cpu().numpy()
-                            #     # move everything to numpy
-                            #     tru  = true   # [B, S, C]
-                            #     prd  = pred   # [B, S, C]
-                            # if test_data.scale and self.args.train.inverse:
-                            #     shape = input.shape
-                            #     input = test_data.inverse_transform(input.reshape(shape[0] * shape[1], -1)).reshape(shape)                        
-                            # seq_errors = np.mean( (prd[:, :, -1] - tru[:, :, -1])**2, axis=1 ) 
-                            # worst_idx = int(np.argmax(seq_errors))                       
-                            # gtr = np.concatenate((input[worst_idx, :, -1], tru[worst_idx, :, -1]), axis=0)
-                            # prd = np.concatenate((input[worst_idx, :, -1], prd[worst_idx, :, -1]), axis=0)
-                            # folder_path = Path(self.save_dir) / mode / 'visual'
-                            # os.makedirs(folder_path, exist_ok=True)
-                            # visual(gtr, prd, os.path.join(folder_path, str(i) + '.pdf'))
-                preds = np.concatenate(preds, axis=0)
-                trues = np.concatenate(trues, axis=0)
-                
-                # 计算指标
-                mae, mse, rmse, mape, mspe = metric(preds, trues)
-                metrics = {
-                    'mae': mae,
-                    'mse': mse,
-                    'rmse': rmse,
-                    'mape': mape,
-                    'mspe': mspe
-                }
-                
-                # 记录结果
-                epoch = int(ckpt_file.stem.split("=")[-1])
-                all_metrics.append({"epoch": epoch, **metrics})
-                print(f"Test results ({mode}) for epoch {epoch}: {metrics}")
-
-        # 只在主进程上保存结果
-        if not is_large_dataset or trainer.is_global_zero:
-            # 保存所有指标到 CSV
-            df = pd.DataFrame(all_metrics)
-            csv_path = Path(self.save_dir) / f"{mode}-metrics.csv"
-            df.to_csv(csv_path, index=False)
-            print(f"Saved aggregated metrics to {csv_path}")
-        
         return all_metrics
 
+    def _load_checkpoint(self, path: Union[str, Path]):
+        if Path(path).exists():
+            ckpt_data = torch.load(path, map_location=self.device)
+            state_dict = ckpt_data.get("state_dict", ckpt_data)
+            self.model.load_state_dict(state_dict, strict=False)
+            print(f"[Train] Loaded weights from {path}")
+            return True
+        return False
+
+    def _find_checkpoints(self, mode: str) -> list[Path]:
+        base = Path(self.save_dir) / mode
+        if mode == "pretrain":
+            pattern = f"{mode}-epoch=*.ckpt"
+        else:
+            pattern = f"{mode}_{self.model.diffusion_mode}-epoch=*.ckpt"
+        ckpts = sorted(base.glob(pattern))
+        if not ckpts:
+            raise FileNotFoundError(f"No checkpoints found for {mode} in {base}")
+        return ckpts
+
+    def _load_model(self, ckpt_path: Path):
+        """Load weights (non-strict) into self.model from ckpt_path."""
+        ckpt_args = dict(
+            model_type="exp_dynamight",
+            diffusion_mode=self.args.model.params.diffusion_mode,
+            prediction_length=self.args.data.prediction_length,
+            context_length=self.args.data.context_length,
+            encoder_type=self.args.model.encoder_type,
+            num_components=self.args.model.params.num_components,
+            strict=False,
+        )
+        self.model = type(self.model).load_from_checkpoint(str(ckpt_path), **ckpt_args)
+        self.model.to(self.device)
+        self.model.eval()
+
+
+    def _lightning_test(self, test_loader):
+        """Use Trainer.test for large datasets."""
+        # build a short‐lived trainer
+        cbs = [RichProgressBar()]
+        trainer = pl.Trainer(
+            default_root_dir=self.save_dir,
+            callbacks=cbs,
+            accelerator='gpu' if torch.cuda.is_available() else None,
+            devices=(len(self.args.device_config.devices.split(',')) 
+                     if self.args.device_config.use_multi_gpu 
+                     else 1),
+            strategy="ddp" if self.args.device_config.use_multi_gpu else None,
+            precision=16,
+            logger=False,
+        )
+        # returns e.g. [{'test/mse': …, 'test/mae': …, …}]
+        raw = trainer.test(self.model, dataloaders=test_loader, verbose=False)
+        # strip the 'test/' prefix
+        return {k.replace('test/', ''): v for k, v in raw[0].items()}

@@ -407,10 +407,10 @@ class Dataset_Custom(Dataset):
         seq_y_mark = self.data_stamp[r0:r1, :]      # [T+L+P, F]
 
         return (
-          torch.from_numpy(seq_x).float(),
-          torch.from_numpy(seq_y).float(),
-          torch.from_numpy(seq_x_mark).float(),
-          torch.from_numpy(seq_y_mark).float(),
+          torch.from_numpy(seq_x),
+          torch.from_numpy(seq_y),
+          torch.from_numpy(seq_x_mark),
+          torch.from_numpy(seq_y_mark),
         )
 
     def inverse_transform(self, data):

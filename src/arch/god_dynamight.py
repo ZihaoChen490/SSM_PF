@@ -11,17 +11,14 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-
-import functools
 import torch.nn.functional as F
 import pytorch_lightning as pl
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 from src.utils.tools import lagged_sequence_values, FeatureEmbedder, time_features_from_frequency_str
-from src.arch.TimeSeriesTransformer import TimeSeriesTransformer,TransformerEncoder
-from src.arch.StateSpaceModel import BackboneModel 
 from src.arch.discriminator import DynamightDisciminator
-from src.arch.encoder import DynamightEncoder , DPVAEEncoder, DynamightGaussianEncoder
+from src.arch.encoder import DynamightEncoder , DPVAEEncoder, DynamightGaussianEncoder, TransformerEncoder
 from src.arch.denoiser import DynamightDenoiser
+from src.arch.decoder import TimeSeriesTransformer
 
 from src.utils.model_utils import update_ema, compute_sample_weights, select_interesting_sample, safe_check
 from typing import Any, Dict
@@ -41,21 +38,26 @@ PREDICTION_INPUT_NAMES = [
     "past_time_feat",
     "future_time_feat",
 ]
-def kl_divergence_mixture(chosen_mu, chosen_log_var, pi, eps=1e-32):
+
+def kl_divergence_mixture(chosen_mu: torch.Tensor,   chosen_log_var: torch.Tensor,  pi: torch.Tensor,     eps: float = 1e-32) -> torch.Tensor:
     """
-    chosen_mu, chosen_log_var: [B, T, latent_dim]，对应选中组件的参数
-    pi: [B, T, num_components]，混合权重
-    计算：
-      KL = KL( q(z|x)_{chosen} || N(0,I) ) + KL( pi(x) || Uniform )
-    对于每个时间步，分别计算 KL，然后对 batch 和时间平均
+    Compute, per time-step and per batch:
+      KL[ N(mu, σ²) ‖ N(0,I) ] + KL[ Cat(pi) ‖ Uniform ]
+    Then average over batch & time.
+
+    chosen_mu:      [B, T, D]    — component-selected mean
+    chosen_log_var: [B, T, D]    — component-selected log-variance
+    pi:             [B, T, K]    — mixture weights (sum to 1)
     """
-    # 对于每个时间步，计算高斯 KL：对隐变量维度求和
-    kl_gaussian = -0.5 * torch.sum( 1 + chosen_log_var - chosen_mu.pow(2) - torch.exp(chosen_log_var), dim=-1).squeeze(-1)  # 形状 [B, T, 1]
-    # 混合权重与均匀分布的 KL：对最后一个维度（组件维度）求和
-    K = pi.shape[-1]
-    kl_pi = torch.sum(pi * torch.log(pi * K + eps), dim=-1)  # 形状 [B, T]
-    kl = torch.mean(kl_gaussian + kl_pi)    # 将两部分相加，然后对 batch 和时间维度取平均
-    return kl
+    # 1) clamp for stability
+    log_var = torch.clamp(chosen_log_var, min=-10.0, max=10.0)
+    # 2) Gaussian KL: ½ ∑ (μ² + exp(logσ²) − 1 − logσ²)
+    kl_gauss = 0.5 * torch.sum(log_var.exp() + chosen_mu.pow(2) - 1.0 - log_var,  dim=-1 ).squeeze(-1)
+    # 3) Mixture-weight KL to uniform: ∑ πᵢ log(πᵢ · K)
+    K = pi.size(-1)
+    kl_pi = torch.sum(pi * torch.log(pi * K + eps), dim=-1)  # [B, T]
+    # 4) mean over batch & time
+    return torch.mean(kl_gauss + kl_pi)
 
 
 
@@ -89,37 +91,23 @@ class god_dynamight(pl.LightningModule):
         noise_observed: bool=True,
     ):
         super().__init__()
+        # save raw configs
+        self.save_hyperparameters()
+        self._init_diffusion(timesteps, prediction_length, diffusion_scheduler)
+
         self.pretrain_mode=pretrain_mode
         self.diffusion_mode=diffusion_mode
         self.joint_finetune_mode=joint_finetune_mode
         self.lr = 1e-3
         self.weight_decay = 1e-5
-        self.betas = (0.9, 0.999)
+        self.adam_betas = (0.9, 0.999)
         self.noise_observed = noise_observed
         self.regularization = 'kl'
         self.kl_weight = 0.8
         self.adv_weight =0.2
         self.diff_weight = 0.2
         self.regularization_weight = 1.0
-        self.save_hyperparameters()
-        self.timesteps = min(timesteps, prediction_length)
-        self.betas = diffusion_scheduler(self.timesteps)
-        self.sqrt_one_minus_beta = torch.sqrt(1.0 - self.betas)
-        self.alphas = 1 - self.betas
-        self.alphas_cumprod = torch.cumprod(self.alphas, axis=0)
-        self.alphas_cumprod_prev = F.pad(
-            self.alphas_cumprod[:-1], (1, 0), value=1.0
-        )
-        self.sqrt_recip_alphas = torch.sqrt(1.0 / self.alphas)
-        self.sqrt_alphas_cumprod = torch.sqrt(self.alphas_cumprod)
-        self.sqrt_one_minus_alphas_cumprod = torch.sqrt(
-            1.0 - self.alphas_cumprod
-        )
-        self.posterior_variance = (
-            self.betas
-            * (1.0 - self.alphas_cumprod_prev)
-            / (1.0 - self.alphas_cumprod)
-        )
+
         self.logs = {}
         self.normalization = normalization
         if cardinalities is None:
@@ -167,14 +155,8 @@ class god_dynamight(pl.LightningModule):
                     + 1  
                 )
         print('num_features', num_features)
-
-       #Enc = registry[encoder_type]
-
-
-
         # 2) pick default encoder kwargs
         enc_kwargs = encoder_default_kwargs[encoder_type].copy()
-
         # 3) allow YAML to override defaults:
         enc_kwargs.update(encoder_kwargs or {})
         enc_kwargs["input_dim"] = backbone_parameters["input_dim"]
@@ -205,9 +187,7 @@ class god_dynamight(pl.LightningModule):
         self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=init_skip,    )
         # data_input_dim = self.encoder.input_dim
         # backbone_parameters["input_dim"] = self.encoder.output_dim
-
         print('self.encoder is',encoder_type)
-
         self.decoder = TimeSeriesTransformer(
             input_size=1,                   # Dimension of the input
             output_size=1,                 # Dimension of the output
@@ -240,9 +220,20 @@ class god_dynamight(pl.LightningModule):
         self.freeze_epochs = 40
 
 
-
-
-
+    def _init_diffusion(self, timesteps, prediction_length, scheduler_fn):
+        # limit timesteps to prediction horizon
+        T = min(timesteps, prediction_length)
+        self.timesteps = T
+        self.betas = scheduler_fn(T)
+        self.alphas = 1.0 - self.betas
+        self.alphas_cumprod = torch.cumprod(self.alphas, dim=0)
+        self.alphas_cumprod_prev = F.pad(self.alphas_cumprod[:-1], (1,0), value=1.0)
+        self.sqrt_alphas_cumprod = torch.sqrt(self.alphas_cumprod)
+        self.sqrt_one_minus_alphas_cumprod = torch.sqrt(1 - self.alphas_cumprod)
+        self.sqrt_recip_alphas = torch.sqrt(1.0 / self.alphas)
+        self.posterior_variance = (
+            self.betas * (1 - self.alphas_cumprod_prev) / (1 - self.alphas_cumprod)
+        )
 
     def mask_by_t(self,z,t):
         device = next(self.denoiser.parameters()).device
@@ -339,21 +330,12 @@ class god_dynamight(pl.LightningModule):
             total_steps = int(128) * int(self.trainer.max_epochs) //2
             scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps)
             return [optimizer], {"scheduler": scheduler, "monitor": monitor}
-        if self.joint_finetune_mode:
-            monitor = "finetune_loss"
-            params = (
-                list(self.denoiser.parameters()) +
-                list(self.encoder.parameters()) +
-                list(self.decoder.parameters()) +
-                list(self.discriminator.parameters())
-            )
-        else:
-            monitor = "diffusion_loss"
-            params = (
-                list(self.denoiser.parameters()) +
-                list(self.encoder.parameters()) +
-                list(self.decoder.parameters()) +
-                list(self.discriminator.parameters())
+        monitor = "finetune_loss" if self.joint_finetune_mode else "diffusion_loss"
+        params = (
+            list(self.denoiser.parameters()) +
+            list(self.encoder.parameters()) +
+            list(self.decoder.parameters()) +
+            list(self.discriminator.parameters())
             )
         optimizer = torch.optim.AdamW(
             params,
@@ -377,13 +359,10 @@ class god_dynamight(pl.LightningModule):
                 mode='min',
                 factor=0.5,
                 patience=5,
-                min_lr=1e-6,
-            ),
+                min_lr=1e-6,     ),
             'interval': 'epoch',
-            'monitor': monitor
-        }
+            'monitor': monitor     }
         return [optimizer], [scheduler_cosine, scheduler_plateau]
-            #return [optimizer], {"scheduler": scheduler, "monitor": monitor}
 
 
     def log(self, name, value, **kwargs):
