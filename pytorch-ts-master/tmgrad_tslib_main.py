@@ -5,6 +5,9 @@ time_grad_electricity.py
 
 Train & evaluate the TimeGrad model on your own electricity CSV
 (using a 0.7/0.2/0.1 split + 1-step sliding to mimic tslib.Dataset_Custom).
+
+This is not the new version, use newtry.py
+
 """
 from gluonts.transform import ExpectedNumInstanceSampler
 
