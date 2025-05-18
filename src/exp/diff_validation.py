@@ -1,6 +1,8 @@
 import torch
 from src.utils.tools import extract
 import math
+from typing import Optional
+from src.sampler.latent_guidance import LatentGuidance
 
 def no_latent_vali(model, x, features):
     seq = torch.randn_like(x)
@@ -13,16 +15,36 @@ def no_latent_vali(model, x, features):
     return seq
 
 
-def cond_vali(model, x, features):
-    with torch.no_grad():
-        t0 = torch.zeros(x.shape[0], dtype=torch.long, device=x.device)
-        z_start, *_ = model.encoder(x, t=t0, features=features)
-        seq = torch.randn_like(z_start)
-        seq[:, : model.context_length, :] = z_start[:, : model.context_length, :]
-        for i in reversed(range(0, model.timesteps)):
-            time = torch.full((x.size(0),), i, device=x.device, dtype=torch.long)
-            seq = model.p_sample(seq, time,i,features,)            
-        outputs = model.decoder(seq,features)
+def cond_vali(
+    model,
+    x: torch.Tensor,
+    features: Optional[torch.Tensor],
+    guidance: Optional[LatentGuidance] = None
+) -> torch.Tensor:
+    device = x.device
+    B = x.shape[0]
+    # 1) get z_start = encoder(x, t=0)
+    t0 = torch.zeros(B, dtype=torch.long, device=device)
+    z_start, *_ = model.encoder(x, t=t0, features=features)
+    if guidance is None:
+        with torch.no_grad():
+        # ─── original path ────────────────────────────────────────────────
+        # pure noise + inject context
+            seq = torch.randn_like(z_start, device=device)
+            seq[:, : model.context_length, :] = z_start[:, : model.context_length, :]
+            # reverse‐diffuse latent
+            for i in reversed(range(model.timesteps)):
+                ti = torch.full((B,), i, dtype=torch.long, device=device)
+                seq = model.p_sample(seq, ti, i, features)
+    else:
+        # ─── guided path ──────────────────────────────────────────────────
+        # build an observation‐mask that holds the context latent fixed
+        obs_mask = torch.zeros_like(z_start, device=device)
+        obs_mask[:, : model.context_length, :] = 1.0
+        seq = guidance.guide(z_start, obs_mask, features, guidance.scale
+        )
+    # 3) decode the latent trajectory to data‐space
+    outputs = model.decoder(seq, features)
     return outputs
 
 

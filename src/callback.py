@@ -16,6 +16,8 @@ import random
 from tqdm import tqdm
 from src.exp.diff_validation import no_latent_vali, cond_vali, ar_vali
 from src.utils.metrics import metric
+from src.sampler.latent_guidance import LatentGuidance
+
 from src.utils.plot_utils import plot_diffusion_outputs, autoregressive_stitching_reconstruction,plot_worst_pretrain_sample
 class GradNormCallback(Callback):
     def __init__(self) -> None:
@@ -211,6 +213,7 @@ class EvalDiffusionCallback(Callback):
         mode: str = "diffusion",
         test_data=None,
         label_len: int = 0,
+        use_latent_guidance: bool = True,
     ):
         super().__init__()
         self.test_loader       = test_loader
@@ -223,8 +226,21 @@ class EvalDiffusionCallback(Callback):
         self.test_data         = test_data
         self.max_eval_batches  = 20
         self.save_dir.mkdir(parents=True, exist_ok=True)
+        self.use_latent_guidance = use_latent_guidance
+
+
 
     def on_train_epoch_end(self, trainer, pl_module):
+        if self.use_latent_guidance:
+            self.guide = LatentGuidance(
+                model=pl_module,
+                prediction_length=self.prediction_length,
+                scale=1,
+                num_samples=100,
+                guidance="MSE",  # "quantile" or "MSE"
+            )
+        else:
+            self.guide = None
         epoch = pl_module.current_epoch
         if (epoch + 1) % self.eval_every != 0:
             return
@@ -238,42 +254,42 @@ class EvalDiffusionCallback(Callback):
 
         all_diff, all_pre, all_full, all_true = [], [], [], []
 
-        with torch.no_grad():
-            for i, batch in enumerate(self.test_loader):
-                if i >= self.max_eval_batches:
-                    break
+        for i, batch in enumerate(self.test_loader):
+            if i >= self.max_eval_batches:
+                break
 
-                bx, by, x_mark, y_mark = [t.float().to(device) for t in batch]
-                zero_pad = torch.zeros_like(by[:, -self.prediction_length:, :])
-                x_diff   = torch.cat([bx, zero_pad], dim=1)
-                x_pre    = x_diff.clone()
-                x_full   = torch.cat([bx, by[:, -self.prediction_length:, :]], dim=1)
+            bx, by, x_mark, y_mark = [t.float().to(device) for t in batch]
+            zero_pad = torch.zeros_like(by[:, -self.prediction_length:, :])
+            x_diff   = torch.cat([bx, zero_pad], dim=1)
+            x_pre    = x_diff.clone()
+            x_full   = torch.cat([bx, by[:, -self.prediction_length:, :]], dim=1)
 
-                B, T, C = x_diff.shape
-                def flatten(x): return x.permute(0,2,1).reshape(B*C, T, 1)
+            B, T, C = x_diff.shape
+            def flatten(x): return x.permute(0,2,1).reshape(B*C, T, 1)
 
-                x_d = flatten(x_diff)
-                x_p = flatten(x_pre)
-                x_f = flatten(x_full)
+            x_d = flatten(x_diff)
+            x_p = flatten(x_pre)
+            x_f = flatten(x_full)
 
-                if pl_module.use_features:
-                    feats = torch.cat([x_mark, y_mark], dim=1)
-                    feats = feats.unsqueeze(1).expand(-1, C, -1, -1)
-                    feats = feats.reshape(B*C, feats.shape[2], feats.shape[3])
-                else:
-                    feats = None
+            if pl_module.use_features:
+                feats = torch.cat([x_mark, y_mark], dim=1)
+                feats = feats.unsqueeze(1).expand(-1, C, -1, -1)
+                feats = feats.reshape(B*C, feats.shape[2], feats.shape[3])
+            else:
+                feats = None
 
-                t0 = torch.zeros(x_d.size(0), dtype=torch.long, device=device)
+            t0 = torch.zeros(x_d.size(0), dtype=torch.long, device=device)
 
-                # --- diffusion or AR prediction ---
-                if dm == "conditional":
-                    pred_d = cond_vali(pl_module, x_d, feats)
-                elif dm == "autoregressive":
+            # --- diffusion or AR prediction ---
+            if dm == "conditional":
+                pred_d = cond_vali(pl_module, x_d, feats,self.guide)
+            elif dm == "autoregressive":
+                with torch.no_grad():
                     pred_d = ar_vali(pl_module, x_d, feats)
-                else:
-                    raise ValueError(f"Unknown diffusion mode: {dm}")
+            else:
+                raise ValueError(f"Unknown diffusion mode: {dm}")
+            with torch.no_grad():
                 pred_d = pred_d[:, -self.prediction_length:, :].cpu().numpy()
-
                 # --- pretrain-only AE baseline ---
                 z_p, *_ = pl_module.encoder(x_p, t=t0, features=feats)
                 out_p   = pl_module.decoder(z_p, feats)
@@ -288,10 +304,10 @@ class EvalDiffusionCallback(Callback):
                 true =  by[:, -self.prediction_length:, :].permute(0,2,1).reshape(B*C, self.prediction_length, 1)
                 true = true[:, -self.prediction_length:, :].cpu().numpy()
 
-                all_diff.append(pred_d)
-                all_pre.append(pred_p)
-                all_full.append(pred_f)
-                all_true.append(true)
+            all_diff.append(pred_d)
+            all_pre.append(pred_p)
+            all_full.append(pred_f)
+            all_true.append(true)
 
         Yd = np.concatenate(all_diff, axis=0)
         Yp = np.concatenate(all_pre,  axis=0)
@@ -640,6 +656,9 @@ class EvalExpPretrainCallback(Callback):
 
         preds, trues = [], []
         chunk_size = 64
+
+
+
         with torch.no_grad():
             for i, batch in enumerate(test_loader):
                 if self.max_eval_batches is not None and i >= self.max_eval_batches:

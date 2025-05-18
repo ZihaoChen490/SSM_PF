@@ -36,8 +36,9 @@ for pred_length in 336; do
         --config-name train_ETTh1 \
         run_mode=diffusion \
         model.params.use_warmup_padding=false \
+        diffusion.joint_finetune_mode=true \
         train.precision_mode=mixed16 \
-        pretrain.load_pretrain_epochs=80 \
+        pretrain.load_pretrain_epochs=null \
         device_config.device=cuda:0 \
         device_config.use_multi_gpu=true \
         device_config.gpu_type=cuda \
@@ -63,7 +64,7 @@ for pred_length in 336; do
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
         train.max_epochs=${max_epochs} \
-        pretrain.epochs=${max_epochs} \
+        pretrain.epochs=410 \
         train.learning_rate=${learning_rate} \
         train.gradient_clip_val=${gradient_clip_val} \
         train.inverse=false \

@@ -23,7 +23,7 @@ from src.callback import  EvalExpPretrainCallback, EvalDiffusionCallback, NanRol
 from src.utils.dtw_metric import accelerated_dtw
 from src.exp.diff_validation import no_latent_vali, cond_vali, ar_vali
 from typing import Union
-
+from src.sampler.latent_guidance import LatentGuidance
 class Exp_Long_Term_Forecast(Exp_Basic):
     def __init__(self, args):
         self.precision_mode = args.train.precision_mode
@@ -33,7 +33,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             "float64": 64,     # full fp64
             "mixed16": 16,     # AMP fp16
         }
-        
+
         
     def _build_model(self) -> torch.nn.Module:
         # build god_dynamight or fallback model
@@ -199,7 +199,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
         # set model modes
         self.model.pretrain_mode = (mode=='pretrain')
-        self.model.joint_finetune_mode = (mode=='finetune') or getattr(self.args.model.params, 'joint_finetune_mode', False)
+        self.model.joint_finetune_mode = (mode=='finetune') or getattr(self.args.diffusion, 'joint_finetune_mode', False)
         # callbacks & epochs
         if mode == "pretrain":
             monitor = "val_pretrain_loss"

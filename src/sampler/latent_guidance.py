@@ -20,6 +20,76 @@ PREDICTION_INPUT_NAMES = [
     "stats",
 ]
 
+class LatentGuidance(torch.nn.Module):
+
+    def __init__(self,
+                 model,
+                 prediction_length:int,
+                 scale:float       = 1.0,
+                 num_samples:int   = 1,
+                 guidance:str      = "quantile",
+                 missing_scenario:str="none",
+                 missing_values:int = 0):
+        super().__init__()
+        self.model              = model
+        self.prediction_length  = prediction_length
+        self.scale              = scale
+        self.num_samples        = num_samples
+        self.guidance           = guidance
+        self.missing_scenario   = missing_scenario
+        self.missing_values     = missing_values
+
+    def quantile_loss(self, y_pred, y_targ):
+        # identical to yours…
+        bns, L, C = y_targ.shape
+        batch_size = bns // self.num_samples
+        q = (torch.arange(self.num_samples, device=y_targ.device)
+             .repeat(batch_size).float() + 1) / (self.num_samples + 1)
+        q = q[:,None,None]
+        e = y_targ - y_pred
+        return torch.max(q * e, (q-1)*e)
+
+    def energy_func(self, z, t, obs, obs_mask, feats):
+        # compute a scalar energy on just the observed positions
+        z_hat = self.model.fast_denoise(z, t, feats)
+        if self.guidance=="MSE":
+            per = F.mse_loss(z_hat, obs, reduction="none")
+        else:  # quantile
+            per = self.quantile_loss(z_hat, obs)
+        return per[obs_mask.bool()].sum()
+
+    def score_func(self, z, t, obs, obs_mask, feats):
+        # ∇_z [–energy] at current z
+        z = z.clone().requires_grad_(True)
+        E = self.energy_func(z, t, obs, obs_mask, feats)
+        return -torch.autograd.grad(E, z)[0]
+
+    def scale_func(self, z, t, base_scale):
+        # simple annealing schedule: later timesteps use smaller scale
+        return base_scale * (t / self.model.timesteps)
+
+    def guide(self, obs, obs_mask, feats, base_scale):
+        """
+        Run a *latent* reverse‐diffusion chain, injecting a small
+        gradient step of –∇E at each iteration.
+        """
+        B, L, C = obs.shape
+        device  = obs.device
+        # initialize with pure noise
+        z = torch.randn_like(obs, device=device)
+
+        for i in reversed(range(self.model.timesteps)):
+            ti = torch.full((B,), i, dtype=torch.long, device=device)
+            # one p_sample step
+            z = self.model.p_sample(z, ti, i, feats)
+
+            # compute score and take a tiny step
+            s = self.score_func(z, ti, obs, obs_mask, feats)
+            α = self.scale_func(z, i, base_scale)
+            z = z + α * s
+
+        return z
+
 
 class EvalNoGuidance(torch.nn.Module):
     _missing_scenarios = ["none", "RM", "BM-B", "BM-E"]

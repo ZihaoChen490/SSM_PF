@@ -5,7 +5,7 @@ diffusion_config: diffusion_small_config
 # === Model ===
 model:
   type: exp_dynamight
-  encoder_type: “mixture”      # “mixture”, “dpvae” or “transformer”, "gaussian"
+  encoder_type: dpvae      # “mixture”, “dpvae” or “transformer”, "gaussian"
   encoder_kwargs:
   params:
     hidden_size:       128       # number of hidden units in SSM blocks
@@ -19,6 +19,9 @@ model:
     use_lags:          false     # whether to append lagged inputs
     normalization:     none      # “none” | “mean” | “zscore”
     init_skip:         false     # whether to add skip‐connection at decoder init
+    use_warmup_padding: false      # toggle on/off the warm-up pad behavior
+    warmup_padding_epochs: 3      # number of epochs to apply padding
+
 
 num_features: 4
 
@@ -53,6 +56,7 @@ train:
   lradj:                  type1
   inverse:                false
   use_dtw:                false
+  precision_mode:         float32
 
 pretrain:
   epochs:  100

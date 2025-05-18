@@ -67,7 +67,8 @@ diffusion:
   epochs: 100
   load_epochs: 0
   sampler: ddpm
-  mode: traditional
+  mode: conditional
+  joint_finetune_mode: false
   sampler_params:
     num_samples: 100
 

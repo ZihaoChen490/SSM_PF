@@ -162,10 +162,12 @@ class ExpDynamight(god_dynamight):
 
             recon = F.mse_loss(x_recon_k, x)
             adv   = self._adv_loss(x, x_recon_k, tk, feats)
+            warmup_epochs = 10
+            alpha = min(1.0, self.current_epoch / warmup_epochs)
             mu_k, log_var_k = enc_k[-2], enc_k[-1]
             kl    = self._kl_loss(enc_k, mu_k, log_var_k)
 
-            loss  = recon + self.adv_weight * adv + 0.8 * kl
+            loss  = recon + self.adv_weight* alpha * adv + 0.8 * kl
             self._log_pretrain(recon, adv, kl)
             return loss
         # — otherwise, the 96→96 warm-up padded version —
@@ -240,12 +242,20 @@ class ExpDynamight(god_dynamight):
         self.log("ae_adv_loss", adv)
         self.log("ae_kl_loss", kl)
 
-    def _adv_loss(self, real, fake, t,feats):
-        eps = 1e-8
-        real_logits, D_real = self.discriminator(real, t, feats)
-        tf = torch.zeros_like(t, device=self.device)
-        fake_logits, D_fake = self.discriminator(fake.detach(), t, feats)
-        return -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
+    # def _adv_loss(self, real, fake, t,feats):
+    #     eps = 1e-8
+    #     real_logits, D_real = self.discriminator(real, t, feats)
+    #     tf = torch.zeros_like(t, device=self.device)
+    #     fake_logits, D_fake = self.discriminator(fake.detach(), t, feats)
+    #     return -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
+
+    def _adv_loss(self, real, fake, t, feats):
+        # hinge‐GAN objective
+        _, D_real = self.discriminator(real, t, feats)
+        _, D_fake = self.discriminator(fake.detach(), t, feats)
+        loss_real = torch.relu(1. - D_real).mean()
+        loss_fake = torch.relu(1. + D_fake).mean()
+        return loss_real + loss_fake
 
     def _kl_loss(self, enc, mu, log_var):
         if self.regularization == 'kl':
@@ -348,11 +358,11 @@ class ExpDynamight(god_dynamight):
 
 
     def _finetune_step(self, x, feats, batch_idx):
+        x = x.permute(0,2,1).reshape(x.size(0)*x.size(2), x.size(1), 1)
         B, L, _ = x.shape
         P        = self.prediction_length
-
         # optionally mask the future
-        if torch.rand(()) < self._mask_prob:
+        if torch.rand(1).item() < self.mask_prob():
             x[:, -P:, :] = 0
 
         # encode at t=0
@@ -365,7 +375,6 @@ class ExpDynamight(god_dynamight):
 
         # pick a random diffusion time for finetune
         t  = torch.randint(0, self.timesteps, (B,), device=x.device)
-
         # choose the branch
         if self.diffusion_mode == "conditional":
             # guided single‐step diffusion in latent space
@@ -475,7 +484,6 @@ class ExpDynamight(god_dynamight):
         x_ctx[:, -self.prediction_length:, :] = torch.zeros_like(x_ctx[:, -self.prediction_length:, :])
         t0 = torch.zeros(B, dtype=torch.long, device=self.device)
         tk = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
-        #t = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
         t = torch.randint(0, self.timesteps, (B,), device=self.device)
 
         z_hat_0, *_ = self.encoder(x_ctx, tk, features=features)
