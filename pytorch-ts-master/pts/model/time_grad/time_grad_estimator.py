@@ -118,6 +118,11 @@ class TimeGradEstimator(PyTorchEstimator):
             min_past=0 if pick_incomplete else self.history_length,
             min_future=prediction_length,
         )
+        self.test_sampler =  ExpectedNumInstanceSampler(
+            num_instances=1.0,
+            min_past=0 if pick_incomplete else self.history_length,
+            min_future=prediction_length,
+        )
 
     def create_transformation(self) -> Transformation:
         return Chain(
@@ -162,7 +167,7 @@ class TimeGradEstimator(PyTorchEstimator):
         instance_sampler = {
             "training": self.train_sampler,
             "validation": self.validation_sampler,
-            "test": TestSplitSampler(),
+            "test": self.test_sampler,
         }[mode]
 
         return InstanceSplitter(
