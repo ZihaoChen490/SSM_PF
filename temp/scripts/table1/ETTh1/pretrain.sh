@@ -17,18 +17,18 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=4
-max_epochs=400
+max_epochs=1400
 learning_rate=1e-3
 gradient_clip_val=1.0
 
 # 循环 sweep 设置
 for pred_length in 336; do
-  for seed in 100; do
+  for seed in 42; do
     for diffusion_mode in traditional; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
-      OUTDIR=./temp/logs/exp_dynamight/${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_${diffusion_mode}_s${seed}_M
-      WANDB_NAME=${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_${diffusion_mode}_s${seed}_M
+      OUTDIR=./temp/logs/exp_dynamight/${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_s${seed}_M
+      WANDB_NAME=${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_s${seed}_M
       mkdir -p "$OUTDIR"
       # 执行训练命令
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
@@ -59,7 +59,7 @@ for pred_length in 336; do
         diffusion.load_epochs=${max_epochs} \
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
-        model.params.diffusion_mode=traditional \
+        model.params.diffusion_mode=conditional \
         train.max_epochs=${max_epochs} \
         pretrain.epochs=${max_epochs} \
         train.learning_rate=${learning_rate} \

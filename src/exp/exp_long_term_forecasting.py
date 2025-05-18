@@ -131,7 +131,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
                 elif mode in ("diffusion", "finetune"):
                     dm = self.model.diffusion_mode
-                    if dm == "traditional":
+                    if dm == "conditional":
                         out = cond_vali(self.model, x_flat, feats)
                     elif dm == "autoregressive":
                         out = ar_vali(self.model, x_flat, feats)
@@ -329,7 +329,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 z, *_ = self.model.encoder(x, t=t0, features=feats)
                 out   = self.model.decoder(z, features=feats)
             else:
-                if self.model.diffusion_mode == "traditional":
+                if self.model.diffusion_mode == "conditional":
                     out = cond_vali(self.model, x, feats)
                 elif self.model.diffusion_mode == "autoregressive":
                     out = ar_vali(self.model, x, feats)
@@ -378,6 +378,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 metrics = self._manual_test(test_loader, test_data)
             metrics['epoch'] = epoch
             all_metrics.append(metrics)
+            print(f"   → results: {metrics}")
         # 4) save out
         df = pd.DataFrame(all_metrics).sort_values('epoch')
         out_csv = Path(self.save_dir) / f"{mode}-metrics.csv"

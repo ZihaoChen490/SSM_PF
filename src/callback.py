@@ -221,7 +221,7 @@ class EvalDiffusionCallback(Callback):
         self.prediction_length = prediction_length
         self.mode              = mode
         self.test_data         = test_data
-        self.max_eval_batches  = 10
+        self.max_eval_batches  = 20
         self.save_dir.mkdir(parents=True, exist_ok=True)
 
     def on_train_epoch_end(self, trainer, pl_module):
@@ -230,7 +230,7 @@ class EvalDiffusionCallback(Callback):
             return
 
         dm = pl_module.diffusion_mode
-        if dm not in ("traditional", "autoregressive"):
+        if dm not in ("conditional", "autoregressive"):
             return
 
         pl_module.eval()
@@ -266,7 +266,7 @@ class EvalDiffusionCallback(Callback):
                 t0 = torch.zeros(x_d.size(0), dtype=torch.long, device=device)
 
                 # --- diffusion or AR prediction ---
-                if dm == "traditional":
+                if dm == "conditional":
                     pred_d = cond_vali(pl_module, x_d, feats)
                 elif dm == "autoregressive":
                     pred_d = ar_vali(pl_module, x_d, feats)
@@ -309,7 +309,7 @@ class EvalDiffusionCallback(Callback):
                 })
 
         # label for the diffusion/AR curve
-        diff_label = "Traditional" if dm=="traditional" else "Autoregressive"
+        diff_label = "conditional" if dm=="conditional" else "Autoregressive"
         log(diff_label, Yd)
         log("Pretrain_AE",  Yp)
         log("FullInput_AE", Yf)
@@ -692,7 +692,7 @@ class EvalExpPretrainCallback(Callback):
                     else:
                         if pl_module.diffusion_mode == "autoregressive":
                             out = ar_vali(pl_module, x_chunk, f)
-                        elif pl_module.diffusion_mode == "traditional" or pl_module.diffusion_mode == "reconstruction":
+                        elif pl_module.diffusion_mode == "conditional" or pl_module.diffusion_mode == "reconstruction":
                             out = cond_vali(pl_module, x_chunk, f)
                         elif pl_module.diffusion_mode == "no_latent":
                             out = no_latent_vali(pl_module, x_chunk, f)
@@ -988,7 +988,7 @@ class EvalAutoregressiveDiffusionCallback(Callback):
                 #         z_start, pi, mu, log_var, comp_idx  = pl_module.encoder(batch_y,t, features) 
                 #         reconstruction, final_latent = autoregressive_stitching_reconstruction(pl_module, batch_y, z_start, features, device)
                 #         outputs = reconstruction[:, -self.prediction_length:, :]
-                #     elif pl_module.diffusion_mode == "traditional":
+                #     elif pl_module.diffusion_mode == "conditional":
                 #         batch_y[:, -self.prediction_length:, 0:] =  torch.zero_like(batch_y[:, -self.prediction_length:, :])
                 #         z_start, pi, mu, log_var, comp_idx  = pl_module.encoder(batch_y,t, features) 
                 #         z_estimate = pl_module.fast_denoise(z_start, t, features)

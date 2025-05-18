@@ -15,21 +15,13 @@ def no_latent_vali(model, x, features):
 
 def cond_vali(model, x, features):
     with torch.no_grad():
-        seq = torch.randn_like(x)
-        observation_mask = torch.zeros_like(x, device=model.device)
-        observation_mask[:, : -model.prediction_length,:] = 1.0
-        loss_mask = 1 - observation_mask
-        #t =  torch.full((x.shape[0],), model.timesteps, dtype=torch.long, device=x.device)
         t0 = torch.zeros(x.shape[0], dtype=torch.long, device=x.device)
         z_start, *_ = model.encoder(x, t=t0, features=features)
-        #time = torch.full((x.shape[0],), model.timesteps, dtype=torch.long, device=x.device)
-        #torch.full((observation_mask.shape[0],), i, device=model.device, dtype=torch.long)
+        seq = torch.randn_like(z_start)
+        seq[:, : model.context_length, :] = z_start[:, : model.context_length, :]
         for i in reversed(range(0, model.timesteps)):
-            if not model.noise_observed:
-                seq = z_start + seq * loss_mask
-            time = torch.full((observation_mask.shape[0],), i, device=model.device, dtype=torch.long)
+            time = torch.full((x.size(0),), i, device=x.device, dtype=torch.long)
             seq = model.p_sample(seq, time,i,features,)            
-            
         outputs = model.decoder(seq,features)
     return outputs
 

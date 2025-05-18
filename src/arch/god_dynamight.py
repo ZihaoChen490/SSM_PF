@@ -82,7 +82,7 @@ class god_dynamight(pl.LightningModule):
         lr: float = 1e-3,
         init_skip=True,
         pretrain_mode=True,
-        diffusion_mode="traditional",
+        diffusion_mode="conditional",
         joint_finetune_mode=False,
         num_components =5,
         num_features = None,
@@ -433,163 +433,80 @@ class god_dynamight(pl.LightningModule):
     #     elif self.current_epoch == self.freeze_epochs:
     #         self.unfreeze_encoder_decoder()
             
-            
-    def cond_step(
+                
+    def p_losses_cond(
         self,
-        z_start: torch.Tensor,      # [B, T, C], clean latent (context ∥ future)
-        t: torch.Tensor,            # [B], always 1 for one‑step
-        z_true: torch.Tensor,       # [B, T, C], “ground‑truth” latent from full sequence
-        features: torch.Tensor,     # [B, T, F]
-        loss_type: str = "l2",
-        reduction: str = "mean"
+        z_start:  torch.Tensor,       # [B,T,C], encoder output on masked input
+        t:        torch.Tensor,       # [B], diffusion times
+        z_true:   torch.Tensor,       # [B,T,C], encoder output on the *full* input
+        features: Optional[torch.Tensor],
+        noise:    Optional[torch.Tensor] = None,
+        *,
+        loss_type:       str   = "l2",
+        reduction:      str   = "mean",
+        guidance_scale: float = 0.0,       # 0=no guidance term (pure DSM)
     ):
         """
-        Single‑step guided diffusion loss that only noises & denoises the *future* region.
-
-        Returns
-        -------
-        total_loss: torch.Tensor
-        combined DSM + reconstruction loss
-        z_denoised: torch.Tensor
-        the one‑step denoised latent
-        z_noisy: torch.Tensor
-        the corrupted latent
+        If guidance_scale=0, this is just a plain one‐step DSM loss.
+        Otherwise it adds a second MSE loss on the difference
+        between z_denoised and z_true in the forecast window.
         """
-        import torch.nn.functional as F
-
+        B,T,C = z_start.shape
         device = z_start.device
-        B, T, C = z_start.shape
-        L = self.context_length
-        # 1) Create mask: 1 on forecast frames, 0 on context
-        mask = torch.zeros_like(z_start, device=device)
-        mask[:, L:, :] = 1.0
 
-        # 2) Sample fresh noise
-        ε = torch.randn_like(z_start)
-        # 3) One‑step forward q(z1 | z0)
-        #    assume alphas & betas are length‑T schedules, but we only use t=1
-        z_noisy = self.q_sample(z_start=z_start, t=t, noise=ε)
+        # 1) mask for forecast region only
+        mask = torch.zeros_like(z_start)
+        mask[:, self.context_length:, :] = 1.0
 
-        # 4) Denoiser predicts noise
+        # 2) sample forward‐step noise if needed
+        if noise is None:
+            noise = torch.randn_like(z_start, device=device)
+
+        # 3) q_sample
+        z_noisy = self.q_sample(z_start=z_start, t=t, noise=noise)
+
+        # 4) predict noise
         ε_pred = self.denoiser(z_noisy, t, features)
 
-        # helper: gather scalar schedules into shape [B,1,1]
-        def _gather(vals):
-            out = vals.gather(0, t.cpu())  # [B]
-            return out.view(B,1,1).to(device)
+        # 5) pick out the scalars for this t
+        def _gather(arr):
+            v = arr.gather(0, t.cpu()).view(B,1,1).to(device)
+            return v
+        α_t  = _gather(self.alphas)
+        β_t  = _gather(self.betas)
+        αc_t = _gather(self.alphas_cumprod)
+        σ_t  = (1-αc_t).sqrt()
 
-        α_t   = _gather(self.alphas)               # α₁
-        αc_t  = _gather(self.alphas_cumprod)       # α₁ (same for one step)
-        β_t   = _gather(self.betas)                # β₁
-        σ_t   = torch.sqrt(1 - αc_t)               # √(1-α₁)
+        # 6) reverse mean
+        z_denoised = (z_noisy - β_t*ε_pred) / α_t.sqrt()
 
-        # 5) Posterior mean µₚₒₛₜ = (z_noisy - σ_t * ε_pred) / √α_t
-        z_denoised = (z_true - σ_t * ε_pred) / torch.sqrt(α_t)
-
-        # 6) DSM loss on predicted noise, only on forecast region
+        # 7) DSM (denoising) loss over *all* timesteps or optionally masked
         if loss_type == "l1":
-            dsm = F.l1_loss(ε_pred, ε, reduction=reduction)
+            dsm = F.l1_loss(ε_pred, noise, reduction=reduction)
         elif loss_type == "l2":
-            dsm = F.mse_loss(ε_pred, ε, reduction=reduction)
+            dsm = F.mse_loss(ε_pred, noise, reduction=reduction)
         else:
-            dsm = F.smooth_l1_loss(ε_pred, ε, reduction=reduction)
+            dsm = F.smooth_l1_loss(ε_pred, noise, reduction=reduction)
 
-        # 7) Reconstruction loss: encourage z_denoised to match z_true on forecast
-        rec = F.mse_loss(z_denoised, z_start, reduction=reduction)
-
-        λ = getattr(self, "guidance_scale", 1.0)
-        total_loss = dsm + λ * rec 
-
-        return total_loss, z_denoised, z_noisy
-
-
-    def p_losses_traditional(self, z_start, t, z_true, features, noise=None, loss_type="l2", reduction="mean"):
-        """
-        Guided diffusion loss for the forecast branch.
-
-        Args:
-            z_start (torch.Tensor): The clean latent from the masked input, shape [B, T, C].
-            t (torch.Tensor): Diffusion time steps, shape [B].
-            z_true (torch.Tensor): The true latent from the full, unmasked input, shape [B, T, C].
-            features (torch.Tensor): Conditioning features.
-            noise (torch.Tensor, optional): Noise for forward process; if None, sample from standard Gaussian.
-            loss_type (str): Loss type ("l1", "l2", "huber"). Default is "l2".
-            reduction (str): Reduction method ("mean", "sum", etc.).
-        
-        Returns:
-            loss (torch.Tensor): The combined guided diffusion loss.
-            z_denoised_guided (torch.Tensor): The denoised latent after applying guidance.
-            z_noisy (torch.Tensor): The noisy latent from the forward process.
-        """
-        device = next(self.denoiser.parameters()).device
-        B, T, C = z_start.shape
-        context_length = self.context_length
-        # Create a binary mask: 1 for forecast (unobserved) region, 0 for context.
-        forecast_mask = torch.zeros_like(z_start, device=device)
-        forecast_mask[:, context_length:, :] = 1.0
-        
-        # Sample noise if not provided.
-        if noise is None:
-            noise = torch.randn_like(z_start, device=device)
-        
-        # Forward diffusion: generate the noisy latent.
-        z_noisy = self.q_sample(z_start=z_start, t=t, noise=noise)
-        
-        # Predict noise from the noisy latent.
-        predicted_noise = self.denoiser(z_noisy, t, features)
-        
-        # Extract diffusion scaling factors.
-        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z_start.shape)
-        betas_t = extract(self.betas, t, z_start.shape)
-        sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
-        
-        # Reverse update (denoising) with the initial predicted noise.
-        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / (sqrt_one_minus_alphas_cumprod_t + 1e-8)
-        
-        # Compute the guidance term as the difference between denoised latent and true latent, only in forecast region.
-        guidance = (z_denoised - z_true) * forecast_mask
-        
-        # Weight for guidance.
-        lambda_guide = self.guidance_scale if hasattr(self, 'guidance_scale') else 1.0
-        
-        # Modify the predicted noise using the guidance term.
-        guided_predicted_noise = predicted_noise + lambda_guide * guidance
-        
-        # Re-compute the reverse update using the guided noise prediction.
-        z_denoised_guided = sqrt_recip_alphas_t * (z_noisy - betas_t * guided_predicted_noise) / (sqrt_one_minus_alphas_cumprod_t + 1e-8)
-        
-        # Compute the denoising (DSM) loss on the forecast region.
-        if loss_type == "l1":
-            dsm_loss = F.l1_loss(guided_predicted_noise * forecast_mask, noise * forecast_mask, reduction=reduction)
-        elif loss_type == "l2":
-            dsm_loss = F.mse_loss(guided_predicted_noise * forecast_mask, noise * forecast_mask, reduction=reduction)
-        elif loss_type == "huber":
-            dsm_loss = F.smooth_l1_loss(guided_predicted_noise * forecast_mask, noise * forecast_mask, reduction=reduction)
+        # 8) optional guidance term (reconstruction in latent)
+        if guidance_scale > 0:
+            rec = F.mse_loss(z_denoised*mask, z_true*mask, reduction=reduction)
+            total = dsm + guidance_scale * rec
         else:
-            raise NotImplementedError(f"Loss type {loss_type} is not implemented.")
-        
-        # Compute the guidance (reconstruction) loss: encourage denoised latent to match the true latent.
-        guide_loss = F.mse_loss(z_denoised_guided * forecast_mask, z_true * forecast_mask, reduction=reduction)
-        
-        # Combine losses.
-        total_loss = dsm_loss + lambda_guide * guide_loss
-        
-        return total_loss, z_denoised_guided, z_noisy
+            total = dsm
+
+        return total, z_denoised, z_noisy
 
 
-    def p_losses(self,   z_start, t,        features=None,   noise=None,        loss_type="l2",  reduction="mean",    ):
+    def p_losses(self,   
+                 z_start, t,        
+                 features=None,   noise=None,        loss_type="l2",  reduction="mean",    ):
         device = next(self.denoiser.parameters()).device
         if noise is None:
             noise = torch.randn_like(z_start, device=device)
         z_noisy = self.q_sample(z_start=z_start, t=t, noise=noise)
-        # print('z_noisy', z_noisy.shape)
-        #print('features', features.shape)
         predicted_noise = self.denoiser(z_noisy, t, features)
-        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, z_start.shape)
-        betas_t =  extract(self.betas, t, z_start.shape)
-        sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
-        #raise NotImplementedError()
-        z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
+       #raise NotImplementedError()
         if loss_type == "l1":
             loss = F.l1_loss(noise, predicted_noise, reduction=reduction) 
         elif loss_type == "l2":
@@ -598,71 +515,8 @@ class god_dynamight(pl.LightningModule):
             loss = F.smooth_l1_loss(noise, predicted_noise, reduction=reduction) 
         else:
             raise NotImplementedError()
+        return loss, z_noisy, predicted_noise
 
-        return loss, z_denoised, z_noisy
-
-    # def p_losses_forecast(self, z_start, t, features, noise=None, loss_type="l2", reduction="mean", x= None):
-    #     device = next(self.denoiser.parameters()).device
-
-    #     B = z_start.shape[0]
-    #     mask = torch.zeros_like(z_start, device=device)
-    #     future_mask = torch.zeros_like(z_start, device=device)
-    #     T = self.timesteps
-    #     # Compute L (state slice length) and overlap.
-    #     L_float = (self.prediction_length) / (T-1)  # state slice length as float
-    #     L = int(round(L_float))
-    #     # For each sample in the batch, extract the state slices for diffusion
-    #     rearranged_z_start = []  # will be a list (length B) of lists (length T) of state slices.
-    #     rearranged_features = []
-    #     rearranged_z_future = []
-    #     rearranged_z_future_features = []
-    #     for i in range(B):
-    #         current_t = t[i].item() if isinstance(t, torch.Tensor) else t
-    #         mask_start = current_t * (L)
-    #         mask_end = self.context_length + mask_start
-    #         mask[i, mask_start:mask_end, :] = 1.0
-    #         future_mask_start = (current_t + 1) * (L)
-    #         future_mask_end = self.context_length + future_mask_start
-    #         if future_mask_end > self.prediction_length + self.context_length:
-    #             future_mask_end = self.prediction_length + self.context_length
-    #             future_mask_start = max(0, self.prediction_length)
-    #         future_mask[i, future_mask_start:future_mask_end, :] = 1.0
-    #         # rearranged_part = torch.cat([z_start[i, mask_start:, :], z_start[i, :mask_start, :]], dim=0)
-    #         # rearranged_features_part =  torch.cat([features[i, mask_start:, :], features[i, :mask_start, :]], dim=0)
-    #         # rearranged_z_start.append(rearranged_part)
-    #         # rearranged_features.append(rearranged_features_part)
-    #         # rearranged_z_future.append(torch.cat([z_start[i, future_mask_start:, :], z_start[i, :future_mask_start, :]], dim=0))
-    #         # rearranged_z_future_features.append(torch.cat([features[i, future_mask_start:, :], features[i, :future_mask_start, :]], dim=0))
-    #     rearranged_z_start = z_start * mask #torch.stack(rearranged_z_start, dim=0)
-    #     if features is not None:
-    #         rearranged_features = features#*mask
-    #     else:
-    #         rearranged_features = None
-    #     # rearranged_features = torch.stack(rearranged_features, dim=0)
-    #     # rearranged_z_future = torch.stack(rearranged_z_future, dim=0)
-    #     #rearranged_z_future_features = torch.stack(rearranged_z_future_features, dim=0)
-    #     if noise is None:
-    #         noise = torch.randn_like(z_start, device=device)
-    #     z_noisy = self.q_sample(z_start=rearranged_z_start, t=t, noise=noise)
-    #     #print('z_noisy', z_noisy.shape)
-    #     #print('rearranged_features', rearranged_features.shape)
-    #     #print('t', t.shape)
-    #     predicted_noise = self.denoiser(z_noisy, t, rearranged_features)
-    #     sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, rearranged_z_start.shape)
-    #     betas_t = extract(self.betas, t, rearranged_z_start.shape)
-    #     sqrt_one_minus_alphas_cumprod_t = extract(self.sqrt_one_minus_alphas_cumprod, t, rearranged_z_start.shape)
-    #     z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
-    #     #z_denoised = z_denoised*future_mask
-    #     # Compute loss based on the mask
-    #     if loss_type == "l1":
-    #         loss = F.l1_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction)
-    #     elif loss_type == "l2":
-    #         loss = F.mse_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction) #+ F.mse_loss(x_recon*future_mask, x*future_mask, reduction=reduction)   
-    #     elif loss_type == "huber":
-    #         loss = F.smooth_l1_loss(noise*future_mask, predicted_noise*future_mask, reduction=reduction)
-    #     else:
-    #         raise NotImplementedError()
-    #     return loss, z_denoised, z_noisy
 
     def p_losses_forecast(self, z_start, t, features, noise=None, loss_type="l2", reduction="mean", x=None):
         import torch.nn.functional as F
@@ -701,6 +555,7 @@ class god_dynamight(pl.LightningModule):
             print("Loss is NaN!")
         
         return loss, z_denoised, z_noisy
+
 
 
     @torch.no_grad()
@@ -809,7 +664,7 @@ class god_dynamight(pl.LightningModule):
         return np.stack(seqs, axis=0)
 
     def fast_denoise(self, zt, t, features=None, noise=None):
-        if self.diffusion_mode=="traditional":
+        if self.diffusion_mode=="conditional":
             if noise is None:
                 noise = self.denoiser(zt, t, features)
             # print('noise', noise.shape)
@@ -865,7 +720,7 @@ class god_dynamight(pl.LightningModule):
         if self.pretrain_mode:
             assert self.training is True
             batch = self._cast_batch(batch)
-            pretrain_loss = self.autoencoder_training_step(batch, batch_idx)
+            pretrain_loss = self.pretrain_step(batch, batch_idx)
             return {"loss": pretrain_loss, "pretrain_loss": pretrain_loss}
         if not self.joint_finetune_mode:
             assert self.training is True
@@ -1021,7 +876,7 @@ class god_dynamight(pl.LightningModule):
         #print('self.diffusion_mode', self.diffusion_mode)
         if self.diffusion_mode == "autoregressive":
             elbo_loss, zt, noise = self.p_losses_forecast(z_start, t, features, x=x)
-        elif self.diffusion_mode == "traditional":
+        elif self.diffusion_mode == "conditional":
             z_true, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
             elbo_loss, zt, noise = self.cond_step(z_start, t,z_true,  features, loss_type="l2")
         else:
@@ -1037,7 +892,7 @@ class god_dynamight(pl.LightningModule):
     
 
     
-    def autoencoder_training_step(self, batch, batch_idx):
+    def pretrain_step(self, batch, batch_idx):
         device = next(self.encoder.parameters()).device
         x, _, features = self._extract_features(batch)
         if x.dim() > 3:
@@ -1171,8 +1026,8 @@ class god_dynamight(pl.LightningModule):
             else:
                 z_start, pi, mu, log_var, comp_idx = self.encoder(x_mask, t=t_rand, features=features)
 
-            # 3a) traditional: one‐step ELBO + decode forecast
-            if self.diffusion_mode == "traditional":
+            # 3a) conditional: one‐step ELBO + decode forecast
+            if self.diffusion_mode == "conditional":
                 # need z_true to compute ELBO
                 if self.encoder_type == "gaussian":
                     z_true, _, _ = self.encoder(x, t=t_rand, features=features)

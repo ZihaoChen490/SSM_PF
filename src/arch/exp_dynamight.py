@@ -260,8 +260,6 @@ class ExpDynamight(god_dynamight):
 
     def _diffusion_step(self, x: torch.Tensor, feats: Optional[torch.Tensor], batch_idx: int) -> torch.Tensor:
         #print('x.shape',x.shape)
-        if self.use_features:
-            feats = feats.unsqueeze(1).expand(-1, x.size(2), -1, -1).reshape(x.size(0) * x.size(2), feats.shape[1], feats.shape[2])
         x = x.permute(0, 2, 1).reshape(x.size(0) * x.size(2), x.size(1), 1)
         B = x.size(0)
         t0 = torch.zeros(B, dtype=torch.long, device=self.device)
@@ -272,11 +270,8 @@ class ExpDynamight(god_dynamight):
             mask[:, :-self.prediction_length, :] = 1.0
             loss = self.step(x, torch.randint(0, self.timesteps, (B,), device=self.device), feats, loss_mask=(1-mask))
         elif self.diffusion_mode == "conditional" or self.diffusion_mode == "reconstruction":
-            # if self.mode=="finetune":
-            #     self.unfreeze_encoder_decoder()
             loss, _, _, stats = self.cond_step(x , feats, batch_idx)
-            self.log_dict(stats, on_step=True, prog_bar=False)
-
+            self.log_dict(stats, on_step=True, on_epoch=True, prog_bar=True)
         elif self.diffusion_mode == "autoregressive":
             #print('we are in autoregressive mode')
             loss = self._ar_step(x , feats, batch_idx)
@@ -350,30 +345,6 @@ class ExpDynamight(god_dynamight):
         denom = loss_mask.sum().clamp(min=1)
         return (loss * loss_mask).sum() / denom
     
-    
-    def p_losses(
-        self,
-        x_start,
-        t,
-        features=None,
-        noise=None,
-        loss_type="l2",
-        reduction="mean",
-    ):
-        noise = noise if noise is not None else torch.randn_like(x_start, device=x_start.device)
-        x_noisy = self.q_sample(z_start=x_start, t=t, noise=noise)
-        predicted_noise = self.denoiser(x_noisy, t, features)
-        if loss_type == "l1":
-            loss = F.l1_loss(noise, predicted_noise, reduction=reduction)
-        elif loss_type == "l2":
-            loss = F.mse_loss(noise, predicted_noise, reduction=reduction)
-        elif loss_type == "huber":
-            loss = F.smooth_l1_loss(noise, predicted_noise, reduction=reduction
-            )
-        else:
-            raise NotImplementedError()
-
-        return loss, x_noisy, predicted_noise
 
 
     def _finetune_step(self, x, feats, batch_idx):
@@ -455,8 +426,7 @@ class ExpDynamight(god_dynamight):
             kl_loss = torch.zeros((), device=x.device)
 
         # final weighted sum
-        total_loss = (
-            recon_loss
+        total_loss = (recon_loss
         + self.adv_weight * adv_loss
         + self.kl_weight  * kl_loss
         + self.diff_weight* loss_diff
@@ -498,42 +468,49 @@ class ExpDynamight(god_dynamight):
         (1) a KL penalty D_KL[q(z_future|.) || N(0,I)]
         (2) an optional reconstruction loss in data space via x_true.
         """
-        B = x.size(0)
+        B, L, D = x.shape
+        mask = self._mask(x)
+        num_eval = mask.sum()
         x_ctx = x.clone()
         x_ctx[:, -self.prediction_length:, :] = torch.zeros_like(x_ctx[:, -self.prediction_length:, :])
         t0 = torch.zeros(B, dtype=torch.long, device=self.device)
         tk = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
         #t = torch.full((B,),self.timesteps - 1, dtype=torch.long,device=self.device)
         t = torch.randint(0, self.timesteps, (B,), device=self.device)
+
         z_hat_0, *_ = self.encoder(x_ctx, tk, features=features)
         z_0, *_  = self.encoder(x,    t0, features=features)
-        noise = torch.randn_like(z_hat_0)
-        z_noisy = self.q_sample(z_start=z_hat_0, t=t, noise=noise)
-        pred = self.denoiser(z_noisy, t, features)
-        dsm = F.mse_loss(pred, noise, reduction='mean')
 
-        alpha = extract(self.sqrt_recip_alphas, t, z_noisy.shape)
-        beta  = extract(self.betas, t, z_noisy.shape)
-        one_m  = extract(self.sqrt_one_minus_alphas_cumprod, t, z_noisy.shape)
-        z_hat_denoised = alpha * (z_noisy - beta * pred) / one_m
+        noise = torch.randn_like(z_hat_0)        
+        z_noisy = self.q_sample(z_start=z_hat_0, t=t, noise=noise)
+        sq_err, z_noisy, pred_noise = self.p_losses(z_start=z_hat_0, t=t,features=features,
+            noise=noise, loss_type="l2",      reduction="mean",   )
+
+        if self.noise_observed:
+            elbo_loss = sq_err.mean()
+        else:
+            sq_err = sq_err * mask
+            elbo_loss = sq_err.sum() / (num_eval if num_eval else 1)
+        # alpha = extract(self.sqrt_recip_alphas, t, z_noisy.shape)
+        # beta  = extract(self.betas, t, z_noisy.shape)
+        # one_m  = extract(self.sqrt_one_minus_alphas_cumprod, t, z_noisy.shape)
+        # z_hat_denoised = alpha * (z_noisy - beta * pred) / one_m
         #rec_pred = self.decoder(z_denoised, features)
         #rec_data = F.mse_loss(rec_pred, x, reduction="mean")
-        self.guidance_scale = 1e-3
+        # self.guidance_scale = 1e-3
         # 5) DSM (denoising score matching) loss on noise (future only)
         # 6) latent‐space reconstruction: force z_denoised→z_true on future only
-        rec_latent = F.mse_loss(z_hat_denoised , z_0, reduction='mean')
+        # rec_latent = F.mse_loss(z_hat_denoised , z_0, reduction='mean')
         
-        mu_f = z_hat_denoised.mean(dim=1, keepdim=True)  # or pass mu/log_var in as args
-        logv = ( (z_hat_denoised - mu_f)**2 ).mean(dim=1).log()  # crude estimate
+        # mu_f = z_hat_denoised.mean(dim=1, keepdim=True)  # or pass mu/log_var in as args
+        # logv = ( (z_hat_denoised - mu_f)**2 ).mean(dim=1).log()  # crude estimate
         # standard formula D_KL(N(mu,σ²)‖N(0,1))
-        kl = 0.5 * torch.mean(mu_f**2 + torch.exp(logv) - 1 - logv, dim=[1,2])
-        kl = kl.mean()  # scalar
+        # kl = 0.5 * torch.mean(mu_f**2 + torch.exp(logv) - 1 - logv, dim=[1,2])
+        # kl = kl.mean()  # scalar
         # 8) data‐space reconstruction (optional)
+        total = elbo_loss #+ rec_latent*self.guidance_scale #+ 0.2*kl #* rec_latent + 
 
-        # 9) total
-        total = dsm + rec_latent*self.guidance_scale + 0.2*kl #* rec_latent + 
-
-        return total, z_hat_denoised, z_noisy, {'dsm': dsm,  'rec_loss': rec_latent} #'rec_latent': rec_latent, 'kl': kl,
+        return total, pred_noise, z_noisy, {'dsm': elbo_loss,  'elbo_loss': elbo_loss} #'rec_latent': rec_latent, 'kl': kl,
         
     def _mask(self, x: torch.Tensor) -> torch.Tensor:
         m = torch.zeros_like(x)
