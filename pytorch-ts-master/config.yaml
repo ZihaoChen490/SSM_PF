@@ -1,0 +1,96 @@
+# Combined configuration file for TimeGrad experiment
+
+# --- Core Settings ---
+evaluate_only: False
+# --- Core Settings ---
+seed: 42
+device: null # "cuda", "cuda:0", "cpu", or null for auto-detect.
+#cuda_visible_devices: "0"               # Random seed for reproducibility
+# REMOVED: output_dir: ./outputs/${hydra.job.name} # Removed to break interpolation dependency
+
+# --- Data Settings ---
+data:
+  name: weather # Can be changed or overridden (e.g., data=traffic)
+  root_path: "/home/wma79/timegrad/pytorch-ts-master/tslib_data"
+#  root_path: "/nethome/yhan389/flash/scratch/tsgrad-neurips/pytorch-ts-master/tslib_data/" # Use absolute path if needed
+  data_path: "weather/weather.csv"  #"electricity/electricity.csv" # Relative path from root_path 'ETT-small/ETTh1.csv' "weather/weather.csv"
+  freq: "T"
+  sample_n_channels: null # Set to integer to sample, null for all
+
+# dataset I need to do: ETT-small/ETTh1.csv ETT-small/ETTh2.csv H ferq
+  #ETT-small/ETTm1.csv ETT-small/ETTm2.csv they have data.freq to be 'T'
+#  ./exchange_rate/exchange_rate.csv  freq is 'D'
+  #./traffic/traffic.csv freq is 'H'
+  # ./weather/weather.csv freq is 'T'
+ #"electricity/electricity.csv" and the data.freq  is 'H'
+  # For each data seq_len should all be 96 but pred_len should be a loop through 96
+  #192
+  #336
+  #720
+  #nethome/yhan389/flash/scratch/tsgrad-neurips/
+
+
+
+# --- Model Settings ---
+model:
+  name: timegrad_default
+  seq_len: 96   # Model history length (context_length)
+  pred_len: 96  # Model forecast horizon (prediction_length)
+  cell_type: "GRU"      # RNN cell type ("GRU" or "LSTM")
+  loss_type: "l2"       # Diffusion loss type ("l1" or "l2")
+  # Note: scaling is handled externally by StandardScaler in this setup
+  scaling: false # As per your original config, though snippet implied False for TimeGradEstimator
+  diff_steps: 100       # Number of diffusion steps (N)
+  beta_schedule: "linear" # Noise schedule type ("linear", "cosine")
+  beta_end: 0.1         # Maximum beta value in the schedule
+  embedding_dimension: 1 # Dimension for the static item embedding, hard coded to be 1 somewhere in the original code, soreally do not matter here
+
+# --- Trainer Settings ---
+trainer:
+  name: default
+  epochs: 100       # Maximum number of training epochs
+  lr: 1e-4         # Learning rate
+  batch_size: 64   # Batch size
+  num_workers: 2   # Number of workers for DataLoader (adjust based on system)
+  #checkpoint_path: '/coc/flash5/yhan389/scratch/tsgrad-neurips/pytorch-ts-master/pytorch-ts-master/outputs/TimeGrad_ETTh1-small_sl96_pl96_ds100_scNone_2025-05-10_09-14-35/best_model.pth'
+  checkpoint_path: null
+
+# --- Logging Settings ---
+logging:
+  name: wandb_default
+  use_wandb: true      # Enable/disable W&B logging
+  project: "TimeGrad-Test-New-Scaler" # Name of the W&B project
+  run_name: null       # Specific name for this W&B run (null to auto-generate in script)
+
+# --- Plotting Settings ---
+plotting:
+  enable: false # Explicitly disabled as per request
+  intervals: [50.0, 90.0] # Prediction intervals (percentiles)
+  output_plot_filename: "forecast_plot.png" # Filename for the saved plot (if enabled)
+  save_plot_locally: true # Whether to save the plot image locally in the output directory
+
+# --- Evaluation Settings ---
+evaluation:
+  num_test_windows: null  # Limit the number of test windows evaluated. null means evaluate all.
+  num_samples: 100       # Number of samples for probabilistic forecasting (S parameter)
+
+# --- Hydra Settings ---
+# Controls how Hydra runs the job and manages outputs
+hydra:
+  run:
+    # Let Hydra manage the run directory based on its defaults or the job name.
+    # By default, it often uses outputs/YYYY-MM-DD/HH-MM-SS
+    # You could customize it here if needed, e.g., dir: outputs/${hydra.job.name}
+    # But removing the top-level output_dir should fix the immediate error.
+    dir: outputs/${hydra.job.name} # Explicitly set run dir using job name AFTER removing top-level output_dir
+
+  job:
+    # Define the job name used for the directory and potentially logging
+    name: TimeGrad_${data.name}_sl${model.seq_len}_pl${model.pred_len}_ds${model.diff_steps}_sc${data.sample_n_channels}_${now:%Y-%m-%d_%H-%M-%S}
+    # Change the working directory to the output dir for the run
+    # This means files (like plots) saved with relative paths will go into the run's output folder
+    chdir: true
+
+gluonts: # This block is optional, script uses defaults if missing
+  max_target_dim_train: 2000
+  max_target_dim_test: 2000
