@@ -1,0 +1,16 @@
+name: timegrad-env
+channels:
+  - defaults
+  - conda-forge
+dependencies:
+  - python=3.8
+  - pip
+  - cudatoolkit=11.3      # or your cluster’s CUDA version
+  - pytorch>=1.13         # pulls from defaults (or cuda-enabled build)
+  - pip:
+    - git+https://github.com/zalandoresearch/pytorch-ts.git@master
+    - diffusers
+    - gluonts==0.9.2
+    - hydra-core
+    - omegaconf
+    - wandb
