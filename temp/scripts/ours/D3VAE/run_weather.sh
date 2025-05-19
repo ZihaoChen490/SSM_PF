@@ -2,11 +2,12 @@
 set -e
 source venv/bin/activate
 
-GPU_USED=4
+GPU_USED=7
 
 export CUDA_VISIBLE_DEVICES=$GPU_USED
 ROOT=/nethome/aandre8/great_explosion_murder_god_dynamight/temp/datasets/
-DATASET=electricity
+DATASET=weather
+
 
 IN_DIM=1
 
