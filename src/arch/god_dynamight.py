@@ -735,25 +735,20 @@ class god_dynamight(pl.LightningModule):
 
     def mask_prob(self):
         max_epochs   = float(self.trainer.max_epochs)
-        warmup_frac  = 0.30                    # first 30% epochs = warm-up
-        decay_frac   = 0.30                    # next 30% epochs = linear decay
-        start_mask   = 0.9                     # start with 100% mask
-        end_mask     = 0.4                     # decay down to  10% mask
+        start_mask   = 0.95     # top of cycle
+        end_mask     = 0.05     # bottom of cycle
+        cycles       = 9       # how many full up–down cycles in training
 
-        warmup_epochs = warmup_frac * max_epochs
-        decay_epochs  = decay_frac  * max_epochs
-        e             = float(self.current_epoch)
+        period        = max_epochs / cycles     # epochs per full cycle
+        half_period   = period / 2.0
+        e             = float(self.current_epoch) % period
 
-        if e < warmup_epochs:
-            # during warm-up: keep mask at 100%
-            return start_mask
-        elif e < warmup_epochs + decay_epochs:
-            # linearly interpolate from start_mask → end_mask
-            progress = (e - warmup_epochs) / decay_epochs
-            return start_mask + (end_mask - start_mask) * progress
+        if e < half_period:
+            # first half of cycle: decay start→end
+            return start_mask + (end_mask - start_mask) * (e / half_period)
         else:
-            # after decay period: hold at end_mask
-            return end_mask
+            # second half: rise end→start
+            return end_mask + (start_mask - end_mask) * ((e - half_period) / half_period)
     
     def joint_training_step(self, batch, batch_idx):
         # 1. VAE encode

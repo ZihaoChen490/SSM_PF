@@ -291,7 +291,7 @@ class DPVAEEncoder(nn.Module):
         b = F.softplus(self.v_b(ssm))#.clamp(min=EPS, max=MAX_AB)
         # reparam sampling: u ~ Uniform(0,1)
         u = torch.rand_like(a)
-        #u = u.clamp(min=1e-3, max=1.0 - 1e-3)  
+        u = u.clamp(min=1e-3, max=1.0 - 1e-3)  
         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
         #v = v.clamp(min=EPS, max=MAX_V)
         one_minus_v = 1 - v
@@ -313,8 +313,8 @@ class DPVAEEncoder(nn.Module):
         mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)        
         #mu_flat = torch.clamp(mu_flat, min=-10.0, max=10.0)
         logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
-        log_var = torch.clamp(logvar_flat, min=-8.0, max=8.0)
-        std        = (0.5 * log_var).exp()#.clamp(min=1e-3, max=10.0)
+        #log_var = torch.clamp(logvar_flat, min=-8.0, max=8.0)
+        std        = (0.5 * logvar_flat).exp()#.clamp(min=1e-3, max=10.0)
 
         # 3) draw a component index per time step
         comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
@@ -326,7 +326,7 @@ class DPVAEEncoder(nn.Module):
         eps        = torch.randn_like(chosen_std)
         z          = chosen_mu + chosen_std * eps
 
-        return z, pi, mu_flat, log_var, idx
+        return z, pi, mu_flat, logvar_flat, idx
 
 
 
