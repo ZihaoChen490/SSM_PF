@@ -226,9 +226,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         cbs =[]
         cbs = [NanRollbackCallback(warmup_epochs=3, monitor="val_pretrain_loss")]
         if self.args.train.use_validation_set:
-            if mode == 'diffusion':
-                EvalCB = EvalDiffusionCallback if mode == "diffusion" else EvalExpPretrainCallback
-                cbs.append(EvalCB(
+            EvalCB = EvalDiffusionCallback if mode == "diffusion" else EvalExpPretrainCallback
+            cbs.append(EvalCB(
                                 test_loader=test_loader,
                                 val_dataset=val_dataset,
                                 context_length=self.args.data.context_length,
