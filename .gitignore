@@ -162,8 +162,10 @@ temp/*
 temp/exp/TSdiff/logs/
 
 !temp/exp
-!temp/exp/D3VAE/
 
+# D3VAE related
+!temp/exp/D3VAE/
+!temp/scripts/ours/D3VAE/**
 
 
 diffbyol/
@@ -171,8 +173,3 @@ outputs/
 latent_exploration/
 latent_exploration*
 
-!D3VAE_log/**/*.log
-D3VAE_log/**/*.pth
-D3VAE_log/**/*.npy
-
-!D3VAE_script/**/*.sh
