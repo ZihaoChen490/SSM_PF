@@ -108,24 +108,35 @@ class ExpDynamight(god_dynamight):
         self.use_warmup_padding   = use_warmup_padding
         self._pad_epochs_left     = warmup_padding_epochs if use_warmup_padding else 0
         self._warmup_padding_epochs = warmup_padding_epochs
-        
-    def _extract_features(self, batch):
-        # pull everything onto the right device first
+
+
+    def _extract_features(self, batch, mask: bool = False):
+        # 0) pull everything onto the right device
         bx, by, bxm, bym = (b.to(self.device) for b in batch)
 
-        # 1) Figure out what dtype the model parameters actually are:
+        # 1) get model dtype and cast
         model_dtype = next(self.parameters()).dtype
+        bx, by = bx.to(model_dtype), by.to(model_dtype)
+        if not (self.use_features and bxm is not None):
+            return bx, by, bxm, bym, None
 
-        # 2) Cast your inputs to that dtype:
-        bx = bx.to(model_dtype)
-        by = by.to(model_dtype)
-        if self.use_features and bxm is not None:
-            bxm = bxm.to(model_dtype)
-            bym = bym.to(model_dtype)
-
-        # 3) Build the feats tensor if requested
-        feats = torch.cat([bxm, bym], dim=1) if self.use_features and bxm is not None else None
-
+        bxm, bym = bxm.to(model_dtype), bym.to(model_dtype)
+        # 2) time‐concatenate your base features
+        base_feats = torch.cat([bxm, bym], dim=1)  # shape [B, T_ctx+T_pred, F]
+        # 3) build the mask channel
+        B, T_ctx, _ = bxm.shape
+        T_pred      = bym.shape[1]
+        if mask:
+            # 1 in context, 0 in future
+            ctx_mask = torch.ones((B, T_ctx, 1), device=bx.device, dtype=model_dtype)
+            ftr_mask = torch.zeros((B, T_pred, 1), device=bx.device, dtype=model_dtype)
+            mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1)
+        else:
+            # all 1s
+            T_total = T_ctx + T_pred
+            mask_feat = torch.ones((B, T_total, 1), device=bx.device, dtype=model_dtype)
+        # 4) append mask as an extra feature dimension
+        feats = torch.cat([base_feats, mask_feat], dim=2)  # now F+1 channels
         return bx, by, bxm, bym, feats
 
     def training_step(self, batch, batch_idx):
@@ -153,7 +164,10 @@ class ExpDynamight(god_dynamight):
             # — exactly your original pretrain, no extra pad —
             x_masked = x.clone()
             if torch.rand(1).item() < self.mask_prob():
-                x_masked[:, -self.prediction_length:, :] = torch.randn_like(x_masked[:, -self.prediction_length:, :])
+                x_masked[:, -self.prediction_length:, :] = torch.zeros_like(x_masked[:, -self.prediction_length:, :])
+                #feats shape is [B*L, L, F], last dim is the mask channel
+                feats = feats.clone()
+                feats[:, -P:, -1] = 0.0   # pad (future) steps → mask=0
             t0 = torch.full((B,), self.timesteps - 1, dtype=torch.long, device=x.device)
             tk = torch.zeros(B,      dtype=torch.long, device=x.device)
 
@@ -174,8 +188,9 @@ class ExpDynamight(god_dynamight):
         pad_x = torch.zeros(B, P, 1, device=x.device, dtype=x.dtype)
         x_masked = x.clone()
         if torch.rand(1).item() < self.mask_prob():
-            x_masked[:, -P:, :] = torch.randn_like(x_masked[:, -P:, :])
-
+            x_masked[:, -P:, :] = torch.zeros_like(x_masked[:, -P:, :])
+            feats = feats.clone()
+            feats[:, -P:, -1] = 0.0   # pad (future) steps → mask=0
         x_padded        = torch.cat([x,         pad_x], dim=1)
         x_masked_padded = torch.cat([x_masked,  pad_x], dim=1)
 
@@ -242,20 +257,20 @@ class ExpDynamight(god_dynamight):
         self.log("ae_adv_loss", adv)
         self.log("ae_kl_loss", kl)
 
-    # def _adv_loss(self, real, fake, t,feats):
-    #     eps = 1e-8
-    #     real_logits, D_real = self.discriminator(real, t, feats)
-    #     tf = torch.zeros_like(t, device=self.device)
-    #     fake_logits, D_fake = self.discriminator(fake.detach(), t, feats)
-    #     return -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
+    def _adv_loss(self, real, fake, t,feats):
+        eps = 1e-32
+        real_logits, D_real = self.discriminator(real, t, feats)
+        tf = torch.zeros_like(t, device=self.device)
+        fake_logits, D_fake = self.discriminator(fake.detach(), t, feats)
+        return -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
 
-    def _adv_loss(self, real, fake, t, feats):
-        # hinge‐GAN objective
-        _, D_real = self.discriminator(real, t, feats)
-        _, D_fake = self.discriminator(fake.detach(), t, feats)
-        loss_real = torch.relu(1. - D_real).mean()
-        loss_fake = torch.relu(1. + D_fake).mean()
-        return loss_real + loss_fake
+    # def _adv_loss(self, real, fake, t, feats):
+    #     # hinge‐GAN objective
+    #     _, D_real = self.discriminator(real, t, feats)
+    #     _, D_fake = self.discriminator(fake.detach(), t, feats)
+    #     loss_real = torch.relu(1. - D_real).mean()
+    #     loss_fake = torch.relu(1. + D_fake).mean()
+    #     return loss_real + loss_fake
 
     def _kl_loss(self, enc, mu, log_var):
         if self.regularization == 'kl':

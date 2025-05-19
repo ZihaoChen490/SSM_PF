@@ -1,34 +1,36 @@
 # 设置基础参数
 context_length=96
-device_id=6,7 # 使用GPU 5
+device_id=6 # 使用GPU 5
 seed=45     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh2.csv"
 target="OT"  # 目标变量
-features="M"  # 多变量模式
+features="S"  # 多变量模式
 dataset="ETTh2"  # 数据集名称
 
 
-for pred_length in 192; do
+for pred_length in 96; do
 # 运行预训练d
 echo "Running pretraining with prediction_length=${pred_length}"
-OUTDIR=./temp/logs/exp_dynamight/ETTh2_pred${pred_length}_cont${context_length}_s${seed}_M
+OUTDIR=./temp/logs/exp_dynamight/ETTh2_pred${pred_length}_cont${context_length}_s${seed}_${features}
 mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTh2 \
     run_mode=pretrain \
     pretrain.load_pretrain_epochs=1 \
+    train.precision_mode=mixed16 \
+    num_features=5 \
     model.encoder_type=dpvae \
     model.params.diffusion_mode=traditional \
-    device_config.use_multi_gpu=true \
-    device_config.devices=\'6,7\' \
+    device_config.use_multi_gpu=false \
+    device_config.devices=\'1\' \
     seed=${seed} \
     data.dataset=${dataset} \
-    wandb.name=ETTh2_pred${pred_length}_cont${context_length}_s${seed}_M \
-    data.batch_size=16 \
+    wandb.name=ETTh2_pred${pred_length}_cont${context_length}_s${seed}_${features} \
+    data.batch_size=64 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
     data.num_batches_per_epoch=100 \
@@ -38,8 +40,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=4 \
-    train.max_epochs=100 \
-    pretrain.epochs=100 \
+    train.max_epochs=400 \
+    pretrain.epochs=400 \
     diffusion.epochs=10 \
     finetune.epochs=10 \
     train.learning_rate=1e-3 \
@@ -50,6 +52,6 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     data.data_path=${data_path} \
     data.target=${target} \
     data.features=${features}
-    # > "$OUTDIR/train_${pred_length}.log" 2>&1
 done
+    # > "$OUTDIR/train_${pred_length}.log" 2>&1
 

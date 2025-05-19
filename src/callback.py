@@ -653,12 +653,8 @@ class EvalExpPretrainCallback(Callback):
         # 推理模式与 test 保持一致
         test_loader = self.test_loader
         test_data = getattr(self, "test_data", None)
-
         preds, trues = [], []
         chunk_size = 64
-
-
-
         with torch.no_grad():
             for i, batch in enumerate(test_loader):
                 if self.max_eval_batches is not None and i >= self.max_eval_batches:
@@ -675,9 +671,12 @@ class EvalExpPretrainCallback(Callback):
                 if not pl_module.use_features:
                     features = None
                 else:
+                    model_dtype = next(pl_module.parameters()).dtype
+                    T_total = self.context_length + self.prediction_length
                     features = torch.cat([x_mark, y_mark], dim=1)
+                    mask_feat = torch.ones((B, T_total, 1), device=bx.device, dtype=model_dtype)
                     #features = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])
-                
+                    features = torch.cat([features, mask_feat], dim=2)  # now F+1 channels
                 # container for this batch
                 batch_preds = []
                 batch_trues = []

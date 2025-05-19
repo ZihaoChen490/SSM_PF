@@ -1,0 +1,80 @@
+#!/bin/bash
+
+# 固定上下文长度和数据参数
+context_length=96
+device_id=0,1  # 对应 CUDA 设备编号
+dataset="ETTh1"
+root_path="./temp/datasets/ETT-small"
+data_path="ETTh1.csv"
+target="OT"
+features="S"
+encoder_type="dpvae"
+
+# 超参数
+batch_size=32
+num_batches_per_epoch=100
+hidden_size=128
+num_layers=4
+dropout=0.1
+num_components=4
+max_epochs=1200
+learning_rate=1e-3
+gradient_clip_val=1.0
+
+# 循环 sweep 设置
+for pred_length in 192 336 720; do
+  for seed in 71; do
+    for diffusion_mode in traditional; do
+      echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
+      # 输出目录和 wandb name
+      OUTDIR=./temp/logs/exp_dynamight/${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_s${seed}_${features}
+      WANDB_NAME=${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_s${seed}_${features}
+      mkdir -p "$OUTDIR"
+      # 执行训练命令
+      CUDA_VISIBLE_DEVICES=${device_id} python run.py \
+        --config-path configs/god_dynamight/exp/pretrain/ \
+        --config-name train_ETTh1 \
+        run_mode=pretrain \
+        pretrain.load_pretrain_epochs=null \
+        device_config.device=cuda:0 \
+        device_config.use_multi_gpu=true \
+        model.params.use_warmup_padding=false \
+        train.precision_mode=mixed16 \
+        train.use_amp=true \
+        device_config.gpu_type=cuda \
+        device_config.use_gpu=true \
+        device_config.devices=\'0,1\' \
+        model.encoder_type=${encoder_type} \
+        seed=${seed} \
+        data.dataset=${dataset} \
+        wandb.name=${WANDB_NAME} \
+        data.batch_size=${batch_size} \
+        data.context_length=${context_length} \
+        data.prediction_length=${pred_length} \
+        data.num_batches_per_epoch=${num_batches_per_epoch} \
+        model.type=exp_dynamight \
+        model.params.hidden_size=${hidden_size} \
+        model.params.num_layers=${num_layers} \
+        model.params.dropout=${dropout} \
+        model.params.use_features=true \
+        model.params.num_components=${num_components} \
+        diffusion.epochs=${max_epochs} \
+        diffusion.load_epochs=${max_epochs} \
+        diffusion.sampler=DDPM \
+        diffusion.sampler_params.num_samples=100 \
+        model.params.diffusion_mode=conditional \
+        train.max_epochs=${max_epochs} \
+        pretrain.epochs=${max_epochs} \
+        train.learning_rate=${learning_rate} \
+        train.gradient_clip_val=${gradient_clip_val} \
+        train.inverse=false \
+        train.use_validation_set=true \
+        data.root_path=${root_path} \
+        data.data_path=${data_path} \
+        data.target=${target} \
+        data.features=${features}
+    done
+  done
+done
+
+        #device_config.devices=\'2,3,6,7\' \

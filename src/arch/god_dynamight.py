@@ -734,23 +734,26 @@ class god_dynamight(pl.LightningModule):
         return {"loss": out["loss"], "finetune_loss": out["elbo_loss"]}
 
     def mask_prob(self):
-        # total epochs
-        max_epochs = float(self.trainer.max_epochs)
-        # define the endpoints of your linear unmask schedule
-        start_unmask = 0.95  # 60% unmasked at epoch=0
-        end_unmask   = 0.10  #  35% unmasked at epoch=max_epochs
+        max_epochs   = float(self.trainer.max_epochs)
+        warmup_frac  = 0.30                    # first 30% epochs = warm-up
+        decay_frac   = 0.30                    # next 30% epochs = linear decay
+        start_mask   = 0.9                     # start with 100% mask
+        end_mask     = 0.1                     # decay down to  10% mask
 
-        # define a two-cycle period (half the total epochs)
-        period = max_epochs
-        # wrap the current epoch into [0, period)
-        cycle_epoch = float(self.current_epoch) % period
-        # normalized progress within the current cycle
-        progress = cycle_epoch / period  # goes 0→1 twice over full training
+        warmup_epochs = warmup_frac * max_epochs
+        decay_epochs  = decay_frac  * max_epochs
+        e             = float(self.current_epoch)
 
-        # linearly interpolate unmask fraction within each cycle
-        unmask_frac = start_unmask + (end_unmask - start_unmask) * progress
-        # and the mask probability is its complement
-        return 1.0 - unmask_frac
+        if e < warmup_epochs:
+            # during warm-up: keep mask at 100%
+            return start_mask
+        elif e < warmup_epochs + decay_epochs:
+            # linearly interpolate from start_mask → end_mask
+            progress = (e - warmup_epochs) / decay_epochs
+            return start_mask + (end_mask - start_mask) * progress
+        else:
+            # after decay period: hold at end_mask
+            return end_mask
     
     def joint_training_step(self, batch, batch_idx):
         # 1. VAE encode

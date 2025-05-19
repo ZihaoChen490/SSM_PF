@@ -1,17 +1,17 @@
 # 设置基础参数
 context_length=96
-device_id=2,3 # 使用GPU 5
+device_id=4,5 # 使用GPU 5
 seed=24     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm2.csv"
 target="OT"  # 目标变量
-features="M"  # 多变量模式
+features="S"  # 多变量模式
 dataset="ETTm2"  # 数据集名称
 
 
-for pred_length in 720; do
+for pred_length in 192 336 720; do
 # 运行预训练d
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/ETTm2_pred${pred_length}_cont${context_length}_s${seed}_M
@@ -20,13 +20,11 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTm2 \
     run_mode=pretrain \
-    pretrain.load_pretrain_epochs=1 \
+    pretrain.load_pretrain_epochs=null \
     model.encoder_type=dpvae \
     model.params.diffusion_mode=traditional \
-    diffusion.joint_finetune_mode=true \
-    model.params.joint_finetune_mode=true \
     device_config.use_multi_gpu=true \
-    device_config.devices=\'2,3\' \
+    device_config.devices=\'4,5\' \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=ETTm2_pred${pred_length}_cont${context_length}_s${seed}_M \

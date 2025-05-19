@@ -58,7 +58,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             use_features       = self.args.model.params.use_features,
             normalization      = self.args.model.params.normalization,
         )
-
         if self.args.model in ("god_dynamight", "unconditional"):
             ModelClass = god_dynamight
             extras = dict(
@@ -234,7 +233,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                                 val_dataset=val_dataset,
                                 context_length=self.args.data.context_length,
                                 prediction_length=self.args.data.prediction_length,
-                                eval_every=5,
+                                eval_every=20,
                                 save_dir=self.save_dir,
                                 mode=mode,
                                 test_data=test_dataset,))
