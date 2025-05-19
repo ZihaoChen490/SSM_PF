@@ -89,7 +89,7 @@ def ar_vali(model, x_context, features=None):
     # return only the forecast part:
     return x_in
 
-def no_latent_ar(model, x_context: torch.Tensor, features: torch.Tensor | None = None) -> torch.Tensor:
+def no_latent_ar(model, x_context, features) -> torch.Tensor:
     """
     Chunked, autoregressive DDPM sampling in data space (no encoder).
     

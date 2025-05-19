@@ -738,7 +738,7 @@ class god_dynamight(pl.LightningModule):
         warmup_frac  = 0.30                    # first 30% epochs = warm-up
         decay_frac   = 0.30                    # next 30% epochs = linear decay
         start_mask   = 0.9                     # start with 100% mask
-        end_mask     = 0.1                     # decay down to  10% mask
+        end_mask     = 0.4                     # decay down to  10% mask
 
         warmup_epochs = warmup_frac * max_epochs
         decay_epochs  = decay_frac  * max_epochs
@@ -925,11 +925,9 @@ class god_dynamight(pl.LightningModule):
         # weight_mask = compute_sample_weights(x, window=x.shape[1] // 2, power=1.5)
         # self.weighted_loss = (mse_loss_sample * weight_mask).mean()
         # recon_loss = self.weighted_loss
-
-        eps = 1e-10
         real_logits, D_real = self.discriminator(x_unmasked, t)
         fake_logits, D_fake = self.discriminator(x_recon.detach(), t)
-        adv_loss = -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
+        adv_loss = -torch.mean(torch.log(D_real) + torch.log((1 - D_fake)))
         safe_check(adv_loss, "adv_loss")
         
         if self.regularization == 'kl':
