@@ -544,15 +544,6 @@ class EvalPretrainCallback(Callback):
                     past_target = batch["past_target"]
                     #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
                     batch = to_device(batch, device)
-                    # for key, value in batch.items():
-                    #     print(f"Key: {key}, value: {value.shape}")
-                    # raise ValueError
-                    # print('batch["future_time_feat"]', batch["future_time_feat"].shape)
-                    # print('batch["past_observed_values"]', batch["past_observed_values"].shape)
-                    # print('batch["past_time_feat"]', batch["past_time_feat"].shape)
-                    # print('batch["past_target"]', batch["past_target"].shape)
-                    #print('batch["future_target"]', batch["future_target"])
-                    #batch["future_time_feat"] = None
                     batch_y, _, features = pl_module._extract_features(batch)
                     true = batch_y[:, -pl_module.prediction_length:, :].detach().cpu().numpy()
                     batch_y[:, -self.prediction_length:, 0:] =  torch.zero_like(batch_y[:, -self.prediction_length:, :])

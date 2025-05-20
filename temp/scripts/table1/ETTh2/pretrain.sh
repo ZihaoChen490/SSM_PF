@@ -11,7 +11,7 @@ features="S"  # 多变量模式
 dataset="ETTh2"  # 数据集名称
 
 
-for pred_length in 96; do
+for pred_length in 336; do
 # 运行预训练d
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/ETTh2_pred${pred_length}_cont${context_length}_s${seed}_${features}
