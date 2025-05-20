@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
-device_id=0 # 使用GPU 5
-seed=24     # 设置随机种子
+device_id=7 # 使用GPU 5
+seed=31     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/ETT-small"
@@ -25,11 +25,11 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.encoder_type=dpvae \
     model.params.diffusion_mode=traditional \
     device_config.use_multi_gpu=false \
-    device_config.devices=\'0\' \
+    device_config.devices=\'7\' \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=ETTm2_pred${pred_length}_cont${context_length}_s${seed}_${features} \
-    data.batch_size=32 \
+    data.batch_size=128 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
     data.num_batches_per_epoch=100 \
@@ -39,7 +39,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=5 \
-    train.max_epochs=100 \
+    train.max_epochs=1000 \
     train.use_amp=true \
     pretrain.epochs=1000 \
     diffusion.epochs=10 \
