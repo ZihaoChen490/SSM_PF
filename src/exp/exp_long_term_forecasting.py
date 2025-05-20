@@ -317,15 +317,25 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             x = x_in.permute(0,2,1).reshape(B*C, T, 1)
             if self.model.use_features:
                 feats = torch.cat([x_mark, y_mark], dim=1)
-                feats = feats.unsqueeze(1).expand(-1, C, -1, -1) \
-                             .reshape(B*C, feats.shape[2], feats.shape[3])
+                B_feat, T_feat, F_feat = feats.shape              
+                    # 1 in context, 0 in future
+                ctx_mask = torch.ones((B_feat, self.model.context_length, 1),
+                                    device=feats.device, dtype=feats.dtype)
+                ftr_mask = torch.zeros((B_feat, self.model.prediction_length, 1),
+                                    device=feats.device, dtype=feats.dtype)
+                mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1) # [B, T, 1]
+                # 4) append mask as an extra feature dimension
+                feats = torch.cat([feats, mask_feat], dim=2)  # now F+1 channels                
+                feats = (feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B_feat*C, T_feat, F_feat + 1))
             else:
                 feats = None
 
             if self.model.pretrain_mode:
+                x = x.to(self.model.dtype)
+                feats = feats.to(self.model.dtype) if feats is not None else None
                 t0 = torch.zeros(x.size(0), dtype=torch.long, device=self.device)
                 z, *_ = self.model.encoder(x, t=t0, features=feats)
-                out   = self.model.decoder(z, features=feats)
+                out   = self.model.decoder(z, feats)
             else:
                 if self.model.diffusion_mode == "conditional":
                     out = cond_vali(self.model, x, feats)

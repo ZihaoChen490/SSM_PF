@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
 device_id=7 # 使用GPU 5
-seed=24     # 设置随机种子
+seed=31     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/ETT-small"

@@ -563,7 +563,7 @@ class ExpDynamight(god_dynamight):
         elif self.diffusion_mode == "no_latent":
             seq = no_latent_vali(self, x, feats)
         else:
-            seq = self.no_latent_ar(self,x, feats)
+            seq = no_latent_ar(self,x, feats)
         return seq
     
     def validation_step(self, batch, batch_idx):
