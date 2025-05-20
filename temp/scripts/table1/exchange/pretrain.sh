@@ -14,7 +14,7 @@ dataset="exchange_rate"  # 数据集名称
 for pred_length in 720; do
 # 运行预训练d
 echo "Running pretraining with prediction_length=${pred_length}"
-OUTDIR=./temp/logs/exp_dynamight/exchange_pred${pred_length}_cont${context_length}_s${seed}_M
+OUTDIR=./temp/logs/exp_dynamight/exchange_pred${pred_length}_cont${context_length}_s${seed}_${features}
 mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
@@ -27,7 +27,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
-    wandb.name=exchange_pred${pred_length}_cont${context_length}_s${seed}_M \
+    wandb.name=exchange_pred${pred_length}_cont${context_length}_s${seed}_${features} \
     data.batch_size=32 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
