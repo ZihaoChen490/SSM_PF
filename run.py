@@ -77,7 +77,7 @@ def train_pipeline(cfg: DictConfig, mode: str):
             strategy="ddp" if cfg.device_config.use_multi_gpu else None,  # ℹ️ :contentReference[oaicite:1]{index=1}
             enable_progress_bar=True,
             gradient_clip_val=cfg.get("gradient_clip_val", None),
-            log_every_n_steps=50,
+            log_every_n_steps=5,
             precision=32,
             check_val_every_n_epoch=10,
             limit_train_batches=100,  # <-- ADD THIS

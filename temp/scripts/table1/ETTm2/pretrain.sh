@@ -18,7 +18,7 @@ mkdir -p "$OUTDIR"
 CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTm2 \
-    run_mode=pretrain \
+    run_mode=test_pretrain \
     train.precision_mode=mixed16 \
     num_features=5 \
     pretrain.load_pretrain_epochs=null \

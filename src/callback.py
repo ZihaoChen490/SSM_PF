@@ -273,6 +273,10 @@ class EvalDiffusionCallback(Callback):
 
             if pl_module.use_features:
                 feats = torch.cat([x_mark, y_mark], dim=1)
+                ctx_mask = torch.ones((B, self.context_length, 1), device=bx.device)
+                ftr_mask = torch.zeros((B, self.prediction_length, 1), device=bx.device)
+                mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1)  # [B, T, 1]
+                feats = torch.cat([feats, mask_feat], dim=2)  # now F+1 channels
                 feats = feats.unsqueeze(1).expand(-1, C, -1, -1)
                 feats = feats.reshape(B*C, feats.shape[2], feats.shape[3])
             else:

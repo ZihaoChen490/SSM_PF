@@ -514,24 +514,24 @@ class ExpDynamight(god_dynamight):
         else:
             sq_err = sq_err * mask
             elbo_loss = sq_err.sum() / (num_eval if num_eval else 1)
-        # alpha = extract(self.sqrt_recip_alphas, t, z_noisy.shape)
-        # beta  = extract(self.betas, t, z_noisy.shape)
-        # one_m  = extract(self.sqrt_one_minus_alphas_cumprod, t, z_noisy.shape)
-        # z_hat_denoised = alpha * (z_noisy - beta * pred) / one_m
-        #rec_pred = self.decoder(z_denoised, features)
-        #rec_data = F.mse_loss(rec_pred, x, reduction="mean")
-        # self.guidance_scale = 1e-3
+        alpha = extract(self.sqrt_recip_alphas, t, z_noisy.shape)
+        beta  = extract(self.betas, t, z_noisy.shape)
+        one_m  = extract(self.sqrt_one_minus_alphas_cumprod, t, z_noisy.shape)
+        z_hat_denoised = alpha * (z_noisy - beta * pred_noise) / one_m
+        rec_pred = self.decoder(z_hat_denoised, features)
+        rec_data = F.mse_loss(rec_pred, x, reduction="mean")
+        self.guidance_scale = 1e-3
         # 5) DSM (denoising score matching) loss on noise (future only)
         # 6) latent‐space reconstruction: force z_denoised→z_true on future only
-        # rec_latent = F.mse_loss(z_hat_denoised , z_0, reduction='mean')
+        rec_latent = F.mse_loss(z_hat_denoised , z_0, reduction='mean')
         
-        # mu_f = z_hat_denoised.mean(dim=1, keepdim=True)  # or pass mu/log_var in as args
-        # logv = ( (z_hat_denoised - mu_f)**2 ).mean(dim=1).log()  # crude estimate
-        # standard formula D_KL(N(mu,σ²)‖N(0,1))
-        # kl = 0.5 * torch.mean(mu_f**2 + torch.exp(logv) - 1 - logv, dim=[1,2])
-        # kl = kl.mean()  # scalar
+        mu_f = z_hat_denoised.mean(dim=1, keepdim=True)  # or pass mu/log_var in as args
+        logv = ( (z_hat_denoised - mu_f)**2 ).mean(dim=1).log()  # crude estimate
+        #standard formula D_KL(N(mu,σ²)‖N(0,1))
+        kl = 0.5 * torch.mean(mu_f**2 + torch.exp(logv) - 1 - logv, dim=[1,2])
+        kl = kl.mean()  # scalar
         # 8) data‐space reconstruction (optional)
-        total = elbo_loss #+ rec_latent*self.guidance_scale #+ 0.2*kl #* rec_latent + 
+        total = elbo_loss + rec_data*self.guidance_scale + 0.2*kl #* rec_latent + 
 
         return total, pred_noise, z_noisy, {'dsm': elbo_loss,  'elbo_loss': elbo_loss} #'rec_latent': rec_latent, 'kl': kl,
         
