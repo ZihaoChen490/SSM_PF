@@ -17,7 +17,7 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=4
-max_epochs=1200
+max_epochs=1300
 learning_rate=1e-3
 gradient_clip_val=1.0
 
@@ -34,9 +34,10 @@ for pred_length in 96; do
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
         --config-path configs/god_dynamight/exp/pretrain/ \
         --config-name train_ETTh1 \
-        run_mode=pretrain \
+        run_mode=test_pretrain \
         pretrain.load_pretrain_epochs=null \
         device_config.device=cuda:0 \
+        num_features=5 \
         device_config.use_multi_gpu=true \
         model.params.use_warmup_padding=false \
         train.precision_mode=mixed16 \
