@@ -547,8 +547,8 @@ class ExpDynamight(god_dynamight):
         mape = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
         mspe = torch.mean(((true - preds) / (true + 1e-6))**2)
         return {
-            f"{prefix}_mae": mae,
             f"{prefix}_mse": mse,
+            f"{prefix}_mae": mae,
             f"{prefix}_rmse": rmse,
             f"{prefix}_mape": mape,
             f"{prefix}_mspe": mspe,
@@ -819,13 +819,13 @@ class ExpDynamight(god_dynamight):
         mape = torch.mean(torch.abs((true - preds) / (true + 1e-8)))
 
         # log per‐batch
-        self.log("test/mae",  mae,  prog_bar=True)
         self.log("test/mse",  mse,prog_bar=True)
+        self.log("test/mae",  mae,  prog_bar=True)
         self.log("test/rmse", rmse)
         self.log("test/mape", mape)
 
         # return a dict of **Tensors**
-        return {"test_mae": mae, "test_mse": mse, "test_rmse": rmse, "test_mape": mape}
+        return {"test_mse": mse, "test_mae": mae, "test_rmse": rmse, "test_mape": mape}
 
 
 

@@ -1,13 +1,13 @@
 # 设置基础参数
 context_length=96
-device_id=7 # 使用GPU 5
+device_id=4 # 使用GPU 5
 seed=24     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm2.csv"
 target="OT"  # 目标变量
-features="S"  # 多变量模式
+features="M"  # 多变量模式
 dataset="ETTm2"  # 数据集名称
 
 pred_length=336
