@@ -788,8 +788,8 @@ class ExpDynamight(god_dynamight):
         mape = torch.mean(torch.abs((true - preds) / (true + 1e-8)))
 
         # log per‐batch
-        self.log("test/mae",  mae,  prog_bar=True)
         self.log("test/mse",  mse,prog_bar=True)
+        self.log("test/mae",  mae,  prog_bar=True)
         self.log("test/rmse", rmse)
         self.log("test/mape", mape)
 

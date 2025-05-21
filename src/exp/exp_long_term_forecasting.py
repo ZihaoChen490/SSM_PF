@@ -284,7 +284,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             strategy=strategy,
             precision=self.precision_map[self.precision_mode],
             gradient_clip_val=self.args.train.get("gradient_clip_val"),
-            check_val_every_n_epoch=5 if self.args.train.use_validation_set else 0,
+            check_val_every_n_epoch=10 if self.args.train.use_validation_set else 0,
             limit_val_batches=limit_val,
             limit_train_batches=limit_train,
             amp_backend = "native" if self.precision_mode == "mixed16" else None,
@@ -415,7 +415,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         if mode == "pretrain":
             pattern = f"{mode}-epoch=*.ckpt"
         else:
-            pattern = f"{mode}-{self.model.diffusion_mode}-epoch=*.ckpt"
+            pattern = f"{mode}_{self.model.diffusion_mode}-epoch=*.ckpt"
         ckpts = sorted(base.glob(pattern))
         if not ckpts:
             raise FileNotFoundError(f"No checkpoints found for {mode} in {base}")

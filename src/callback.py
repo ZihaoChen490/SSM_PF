@@ -248,7 +248,11 @@ class EvalDiffusionCallback(Callback):
         dm = pl_module.diffusion_mode
         if dm not in ("conditional", "autoregressive"):
             return
-
+        save_dir = self.save_dir / self.mode
+        save_dir.mkdir(exist_ok=True)
+        if self.mode == "diffusion":
+            ckpt_path = save_dir / f"{self.mode}_{pl_module.diffusion_mode}-epoch={epoch:02d}.ckpt"
+            trainer.save_checkpoint(str(ckpt_path))
         pl_module.eval()
         device = pl_module.device
 
