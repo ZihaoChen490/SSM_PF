@@ -5,7 +5,7 @@ diffusion_config: diffusion_small_config
 # === Model ===
 model:
   type: exp_dynamight 
-  encoder_type: transformer      # “mixture”, “dpvae” or “transformer”, "gaussian"
+  encoder_type: dpvae      # “mixture”, “dpvae” or “transformer”, "gaussian"
   encoder_kwargs:
     # only the ones that encoder needs:
     nhead:            4

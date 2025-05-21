@@ -258,7 +258,7 @@ class ExpDynamight(god_dynamight):
         self.log("ae_kl_loss", kl)
 
     def _adv_loss(self, real, fake, t,feats):
-        eps = 1e-8
+        eps = 1e-32
         real_logits, D_real = self.discriminator(real, t, feats)
         tf = torch.zeros_like(t, device=self.device)
         fake_logits, D_fake = self.discriminator(fake.detach(), t, feats)
@@ -532,7 +532,7 @@ class ExpDynamight(god_dynamight):
         elif self.diffusion_mode == "no_latent":
             seq = no_latent_vali(self, x, feats)
         else:
-            seq = no_latent_ar(self,x, feats)
+            seq = self.no_latent_ar(self,x, feats)
         return seq
     
     def validation_step(self, batch, batch_idx):
@@ -743,9 +743,6 @@ class ExpDynamight(god_dynamight):
 
         if self.use_features:
             feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
-            feats = feats.clone()
-            feats[:, -self.prediction_length:, -1] = 0.0   # pad (future) steps → mask=0
-        # flatten features if used
         by = by.permute(0, 2, 1).reshape(B * C, self.prediction_length, 1)
         # Generate predictions depending on mode
         if self.pretrain_mode:
