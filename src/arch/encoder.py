@@ -274,11 +274,11 @@ class DPVAEEncoder(nn.Module):
         self.mu_linear     = nn.Linear(output_dim, self.K * output_dim)
         self.logvar_linear = nn.Linear(output_dim, self.K * output_dim)
         # 输出对数方差，输出维度为 num_components * latent_dim
-        for lin in (self.mu_linear, self.logvar_linear):
-            init.xavier_uniform_(lin.weight, gain=1e-2)
-    # 3) Biases for μ start at 0, for log-var start slightly negative => σ≈0.6
-        init.zeros_(self.mu_linear.bias)
-        init.constant_(self.logvar_linear.bias, -1.0)
+    #     for lin in (self.mu_linear, self.logvar_linear):
+    #         init.xavier_uniform_(lin.weight, gain=1e-2)
+    # # 3) Biases for μ start at 0, for log-var start slightly negative => σ≈0.6
+    #     init.zeros_(self.mu_linear.bias)
+    #     init.constant_(self.logvar_linear.bias, -1.0)
 
 
 
@@ -291,7 +291,7 @@ class DPVAEEncoder(nn.Module):
         b = F.softplus(self.v_b(ssm))#.clamp(min=EPS, max=MAX_AB)
         # reparam sampling: u ~ Uniform(0,1)
         u = torch.rand_like(a)
-        u = u.clamp(min=1e-3, max=1.0 - 1e-3)  
+        u = u#.clamp(min=1e-3, max=1.0 - 1e-3)  
         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
         #v = v.clamp(min=EPS, max=MAX_V)
         one_minus_v = 1 - v
@@ -305,7 +305,7 @@ class DPVAEEncoder(nn.Module):
         #               nan=1.0/self.K,      # if nan, fall back to uniform
         #               posinf=1.0,          # if +inf
         #               neginf=1e-6)         # if -inf                  # no zeros or negatives
-        sum_pi = pi.sum(dim=-1, keepdim=True).clamp(min=1e-5)
+        sum_pi = pi.sum(dim=-1, keepdim=True)#.clamp(min=1e-5)
         pi = pi / sum_pi
         #pi = pi / pi.sum(dim=-1, keepdim=True)   
         # --- 2) the Gaussian parameters as before ---
