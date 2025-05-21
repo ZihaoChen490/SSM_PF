@@ -304,8 +304,10 @@ class EvalDiffusionCallback(Callback):
                 pred_p  = out_p[:, -self.prediction_length:, :].cpu().numpy()
 
                 # --- full-input AE baseline ---
-                z_f, *_ = pl_module.encoder(x_f, t=t0, features=feats)
-                out_f   = pl_module.decoder(z_f, feats)
+                feats_f = feats.clone()
+                feats_f[:, -self.prediction_length:, -1] = 1.0
+                z_f, *_ = pl_module.encoder(x_f, t=t0, features=feats_f)
+                out_f   = pl_module.decoder(z_f, feats_f)
                 pred_f  = out_f[:, -self.prediction_length:, :].cpu().numpy()
 
                 # --- true values ---

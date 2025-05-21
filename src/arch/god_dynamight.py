@@ -334,8 +334,7 @@ class god_dynamight(pl.LightningModule):
         params = (
             list(self.denoiser.parameters()) +
             list(self.encoder.parameters()) +
-            list(self.decoder.parameters()) +
-            list(self.discriminator.parameters())
+            list(self.decoder.parameters())
             )
         optimizer = torch.optim.AdamW(
             params,

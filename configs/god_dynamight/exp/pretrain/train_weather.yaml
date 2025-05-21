@@ -64,6 +64,7 @@ pretrain:
 
 diffusion:
   epochs: 100
+  joint_finetune_mode: false
   load_epochs: 0
   sampler: ddpm
   mode: traditional

@@ -208,21 +208,27 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         elif mode == "diffusion":
             monitor = "diffusion_loss"
             max_epochs = self.args.diffusion.get("epochs", 1000)
-            ckpt_pattern = self.save_dir / f"diffusion_{self.args.diffusion.mode}-epoch={{:02d}}.ckpt"
-            load_epoch = None
+            ckpt_pattern = self.save_dir / "pretrain" / "pretrain-epoch={:02d}.ckpt"
+            ckpt_pattern_dif = self.save_dir / f"diffusion_{self.args.diffusion.mode}-epoch={{:02d}}.ckpt"
+            load_epoch = self.args.pretrain.get("load_pretrain_epochs") 
+            load_diff_epoch = self.args.diffusion.get("load_pretrain", False)
         elif mode == "finetune":
             monitor = "val_finetune_loss"
             max_epochs = self.args.finetune.get("epochs", 1000)
-            ckpt_pattern = self.save_dir / f"diffusion_{self.args.diffusion.mode}-epoch={{:02d}}.ckpt"
-            load_epoch = None
+            ckpt_pattern = self.save_dir / "pretrain" / "pretrain-epoch={:02d}.ckpt"
+            ckpt_pattern_dif = self.save_dir / f"diffusion_{self.args.diffusion.mode}-epoch={{:02d}}.ckpt"
+            load_epoch = self.args.pretrain.get("load_pretrain_epochs") 
+            load_diff_epoch = self.args.diffusion.get("load_pretrain", False)
         else:
             raise ValueError(f"Unknown mode: {mode}")
         # optional resume-from-pretrain for pretrain-mode
         resume_ckpt = None
-        if mode == "pretrain" and load_epoch:
+        if (mode == "pretrain" or mode=="diffusion") and load_epoch:
             resume_ckpt = str(ckpt_pattern).format(load_epoch - 1)
             print(f"[Train] will resume pretrain from: {resume_ckpt}")
-
+        elif (mode == "diffusion" or mode=="finetune") and load_diff_epoch:
+            resume_ckpt = str(ckpt_pattern_dif).format(load_diff_epoch - 1)
+            print(f"[Train] will resume diffusion from: {resume_ckpt}")
         cbs =[]
         cbs = [NanRollbackCallback(warmup_epochs=3, monitor="val_pretrain_loss")]
         if self.args.train.use_validation_set:
@@ -371,7 +377,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # load data
         test_data, test_loader = self._get_data('test')        
         ds = self.args.data.dataset.lower()
-        large = ds in {'traffic','electricity','etth1','etth2','ettm1','ettm2','weather','exchange'}
+        large = ds in {'traffic','electricity','weather','exchange'}
         # 2) find all checkpoints
         ckpts = self._find_checkpoints(mode)
         all_metrics = []
