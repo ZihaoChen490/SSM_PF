@@ -12,7 +12,7 @@ features="M"  # 多变量模式
 dataset="weather"  # 数据集名称
 
 
-for pred_length in 96 192 336 720; do
+for pred_length in 720; do
 # 运行预训练
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/weather_pred${pred_length}_cont${context_length}_pretrain_s${seed}_${features}

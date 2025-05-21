@@ -11,7 +11,7 @@ features="M"  # 多变量模式
 dataset="exchange_rate"  # 数据集名称
 
 
-for pred_length in 96 192; do
+for pred_length in 96; do
 # 运行预训练d
 echo "Running pretraining with prediction_length=${pred_length}"
 OUTDIR=./temp/logs/exp_dynamight/exchange_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -23,23 +23,24 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.encoder_type=dpvae \
     num_features=5 \
     train.precision_mode=mixed16 \
+    pretrain.load_pretrain_epochs=2 \
     model.params.diffusion_mode=conditional \
     device_config.device=cuda:0 \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=exchange_pred${pred_length}_cont${context_length}_s${seed}_${features} \
-    data.batch_size=32 \
+    data.batch_size=8 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
-    data.num_batches_per_epoch=100 \
+    data.num_batches_per_epoch=null \
     model.type=exp_dynamight \
     model.params.hidden_size=128 \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=7 \
-    train.max_epochs=310 \
-    pretrain.epochs=310 \
+    train.max_epochs=200 \
+    pretrain.epochs=200 \
     diffusion.epochs=100 \
     finetune.epochs=100 \
     train.learning_rate=1e-3 \

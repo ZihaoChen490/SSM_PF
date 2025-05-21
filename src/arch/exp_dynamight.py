@@ -176,12 +176,12 @@ class ExpDynamight(god_dynamight):
 
             recon = F.mse_loss(x_recon_k, x)
             adv   = self._adv_loss(x, x_recon_k, tk, feats)
-            warmup_epochs = 10
+            warmup_epochs = 100
             alpha = min(1.0, self.current_epoch / warmup_epochs)
             mu_k, log_var_k = enc_k[-2], enc_k[-1]
             kl    = self._kl_loss(enc_k, mu_k, log_var_k)
 
-            loss  = recon + self.adv_weight* alpha * adv + 0.8 * kl
+            loss  = recon + self.adv_weight* alpha * adv + 0.2* kl
             self._log_pretrain(recon, adv, kl)
             return loss
         # — otherwise, the 96→96 warm-up padded version —
@@ -220,7 +220,7 @@ class ExpDynamight(god_dynamight):
         adv   = self._adv_loss(x_padded, x_recon_k, tk, feats_padded)
         kl    = self._kl_loss(enc_k, *enc_k[-2:])
 
-        loss  = recon + self.adv_weight * adv + 0.8 * kl
+        loss  = recon + self.adv_weight * adv + 0.2 * kl
         self._log_pretrain(recon, adv, kl)
         return loss
 
