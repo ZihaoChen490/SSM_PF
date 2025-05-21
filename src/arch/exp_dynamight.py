@@ -220,7 +220,7 @@ class ExpDynamight(god_dynamight):
         adv   = self._adv_loss(x_padded, x_recon_k, tk, feats_padded)
         kl    = self._kl_loss(enc_k, *enc_k[-2:])
 
-        loss  = recon + self.adv_weight * adv + 0.8 * kl
+        loss  = recon + self.adv_weight * adv + 0.2 * kl
         self._log_pretrain(recon, adv, kl)
         return loss
 
