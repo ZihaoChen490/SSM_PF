@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=4,5  # 对应 CUDA 设备编号
+device_id=0  # 对应 CUDA 设备编号
 dataset="ETTm1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm1.csv"
@@ -12,36 +12,36 @@ encoder_type="dpvae"
 
 # 超参数
 batch_size=32
-num_batches_per_epoch=100
+num_batches_per_epoch=20
 hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=10
-max_epochs=200
+max_epochs=400
 learning_rate=1e-3
 gradient_clip_val=1.0
 
 # 循环 sweep 设置
-for pred_length in 96 192 336 720; do
+for pred_length in 336; do
   for seed in 64; do
-    for diffusion_mode in traditional; do
+    for diffusion_mode in conditional; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
-      OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_M
-      WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_M
+      OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
+      WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       mkdir -p "$OUTDIR"
       # 执行训练命令
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
         --config-path configs/god_dynamight/exp/pretrain/ \
         --config-name train_ETTm1 \
         run_mode=pretrain \
-        pretrain.load_pretrain_epochs=1 \
+        pretrain.load_pretrain_epochs=null \
         num_features=5 \
         device_config.device=cuda:0 \
-        device_config.use_multi_gpu=true \
+        device_config.use_multi_gpu=false \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
-        device_config.devices=\'4,5\' \
+        device_config.devices=\'5\' \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \
@@ -75,4 +75,4 @@ for pred_length in 96 192 336 720; do
   done
 done
 
-        #device_config.devices=\'4,5,6,7\' \
+        #device_config.devices=\'5,6,7\' \

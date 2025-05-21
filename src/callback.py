@@ -300,8 +300,10 @@ class EvalDiffusionCallback(Callback):
                 pred_p  = out_p[:, -self.prediction_length:, :].cpu().numpy()
 
                 # --- full-input AE baseline ---
-                z_f, *_ = pl_module.encoder(x_f, t=t0, features=feats)
-                out_f   = pl_module.decoder(z_f, feats)
+                feats_f = feats.clone()
+                feats_f[:, -self.prediction_length:, -1] = 1.0
+                z_f, *_ = pl_module.encoder(x_f, t=t0, features=feats_f)
+                out_f   = pl_module.decoder(z_f, feats_f)
                 pred_f  = out_f[:, -self.prediction_length:, :].cpu().numpy()
 
                 # --- true values ---
@@ -329,7 +331,7 @@ class EvalDiffusionCallback(Callback):
                 })
 
         # label for the diffusion/AR curve
-        diff_label = "conditional" if dm=="conditional" else "Autoregressive"
+        diff_label = "conditional" if dm=="conditional" else "autoregressive"
         log(diff_label, Yd)
         log("Pretrain_AE",  Yp)
         log("FullInput_AE", Yf)
