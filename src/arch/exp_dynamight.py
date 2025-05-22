@@ -738,8 +738,6 @@ class ExpDynamight(god_dynamight):
         Compute and log evaluation metrics for all modes.
         """
         bx, by,_,_, feats = self._extract_features(batch)
-        print('bx',bx.shape)
-        print('by',by.shape)
         x_in = torch.cat([bx, torch.zeros_like(by)], dim=1)
         if self.diffusion_mode == "reconstruction":
             x_in = torch.cat([bx, by], dim=1)

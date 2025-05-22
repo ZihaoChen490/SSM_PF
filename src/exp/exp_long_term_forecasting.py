@@ -312,8 +312,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         """Your hand‐rolled loop for small datasets."""
         preds, trues = [], []
         for bx, by, x_mark, y_mark in test_loader:
-            print('bx',bx.shape)
-            print('by',by.shape)
             bx, by = bx.to(self.device), by.to(self.device)
             x_mark, y_mark = x_mark.to(self.device), y_mark.to(self.device)
             # build input
@@ -327,7 +325,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 feats = torch.cat([x_mark, y_mark], dim=1)
                 B_feat, T_feat, F_feat = feats.shape              
                     # 1 in context, 0 in future
-                if self.args.num_features==4:      
+                if self.args.num_features==4:
+      
                     feats = (feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B_feat*C, T_feat, F_feat))
                 else:
                     ctx_mask = torch.ones((B_feat, self.model.context_length, 1),
