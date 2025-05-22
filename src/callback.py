@@ -648,7 +648,7 @@ class EvalExpPretrainCallback(Callback):
 
         # 检查是否是 traffic 或 electricity 数据集
         dataset_name = self.val_dataset.args.data.dataset        
-        is_large_dataset = dataset_name in ['traffic', 'electricity']
+        is_large_dataset = dataset_name in ['traffic', 'electricity','weather']
         if is_large_dataset:
             return
         # 推理模式与 test 保持一致
