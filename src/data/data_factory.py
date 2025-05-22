@@ -95,7 +95,6 @@ def data_provider(args, flag):
             freq=freq,
             seasonal_patterns=args.train.seasonal_patterns
         )
-        print(flag, len(data_set))
         # if args.data.features == 'M' and flag.lower() == "train":
         #     data_set = ChannelUnrolledDataset(data_set)
         print(flag, len(data_set))

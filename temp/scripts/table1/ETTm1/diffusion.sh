@@ -23,8 +23,8 @@ gradient_clip_val=1.0
 
 # 循环 sweep 设置
 for pred_length in 720; do
-  for seed in 42; do
-    for diffusion_mode in traditional; do
+  for seed in 32; do
+    for diffusion_mode in conditional; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_M
@@ -35,7 +35,8 @@ for pred_length in 720; do
         --config-path configs/god_dynamight/exp/pretrain/ \
         --config-name train_ETTm1 \
         run_mode=test_pretrain \
-        pretrain.load_pretrain_epochs=1 \
+        num_features=5 \
+        pretrain.load_pretrain_epochs=null \
         device_config.device=cuda:0 \
         device_config.use_multi_gpu=true \
         device_config.gpu_type=cuda \

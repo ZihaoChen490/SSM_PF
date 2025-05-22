@@ -136,7 +136,10 @@ class ExpDynamight(god_dynamight):
             T_total = T_ctx + T_pred
             mask_feat = torch.ones((B, T_total, 1), device=bx.device, dtype=model_dtype)
         # 4) append mask as an extra feature dimension
-        feats = torch.cat([base_feats, mask_feat], dim=2)  # now F+1 channels
+        if self.num_features == 4:
+            feats =base_feats
+        elif self.num_features == 5:
+            feats = torch.cat([base_feats, mask_feat], dim=2)  # now F+1 channels
         return bx, by, bxm, bym, feats
 
     def training_step(self, batch, batch_idx):
@@ -176,8 +179,8 @@ class ExpDynamight(god_dynamight):
 
             recon = F.mse_loss(x_recon_k, x)
             adv   = self._adv_loss(x, x_recon_k, tk, feats)
-            warmup_epochs = 100
-            alpha = min(1.0, self.current_epoch / warmup_epochs)
+            warmup_epochs = 1000
+            alpha = min(0.05, self.current_epoch / warmup_epochs)
             mu_k, log_var_k = enc_k[-2], enc_k[-1]
             kl    = self._kl_loss(enc_k, mu_k, log_var_k)
 
@@ -735,6 +738,8 @@ class ExpDynamight(god_dynamight):
         Compute and log evaluation metrics for all modes.
         """
         bx, by,_,_, feats = self._extract_features(batch)
+        print('bx',bx.shape)
+        print('by',by.shape)
         x_in = torch.cat([bx, torch.zeros_like(by)], dim=1)
         if self.diffusion_mode == "reconstruction":
             x_in = torch.cat([bx, by], dim=1)

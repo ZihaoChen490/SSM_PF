@@ -2,16 +2,16 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=0  # 对应 CUDA 设备编号
+device_id=3  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
 target="OT"
-features="M"
+features="S"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=128
+batch_size=8
 num_batches_per_epoch=100
 hidden_size=128
 num_layers=4
@@ -23,7 +23,7 @@ gradient_clip_val=1.0
 
 # 循环 sweep 设置
 for pred_length in 720; do
-  for seed in 100; do
+  for seed in 71; do
     for diffusion_mode in traditional; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
@@ -36,7 +36,7 @@ for pred_length in 720; do
         --config-name train_ETTh1 \
         run_mode=test_pretrain \
         pretrain.load_pretrain_epochs=null \
-        num_features=4 \
+        num_features=5 \
         device_config.device=cuda:0 \
         device_config.use_multi_gpu=false \
         model.params.use_warmup_padding=false \
