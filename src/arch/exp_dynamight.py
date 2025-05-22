@@ -96,6 +96,7 @@ class ExpDynamight(god_dynamight):
             encoder_kwargs = encoder_kwargs,
             noise_observed=noise_observed,
         )
+        self.num_features = num_features
         self.task_feat = task_feat
         self.inverse = inverse
         self.diffusion_mode = diffusion_mode

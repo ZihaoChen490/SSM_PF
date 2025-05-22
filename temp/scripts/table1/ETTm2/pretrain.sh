@@ -22,7 +22,6 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     train.precision_mode=mixed16 \
     pretrain.load_pretrain_epochs=2 \
     num_features=5 \
-    pretrain.load_pretrain_epochs=10 \
     model.params.use_warmup_padding=false \
     model.encoder_type=dpvae \
     model.params.diffusion_mode=traditional \

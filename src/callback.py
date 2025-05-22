@@ -672,13 +672,15 @@ class EvalExpPretrainCallback(Callback):
                 if not pl_module.use_features:
                     features = None
                 else:
-                    model_dtype = next(pl_module.parameters()).dtype
-                    features = torch.cat([x_mark, y_mark], dim=1)                    
-                    ctx_mask = torch.ones((B, self.context_length, 1), device=bx.device, dtype=model_dtype)
-                    ftr_mask = torch.zeros((B, self.prediction_length, 1), device=bx.device, dtype=model_dtype)
-                    mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1)                    
-                    #features = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])
-                    features = torch.cat([features, mask_feat], dim=2)  # now F+1 channels
+                    features = torch.cat([x_mark, y_mark], dim=1) 
+                    if pl_module.num_features == 5:
+                        model_dtype = next(pl_module.parameters()).dtype
+                                       
+                        ctx_mask = torch.ones((B, self.context_length, 1), device=bx.device, dtype=model_dtype)
+                        ftr_mask = torch.zeros((B, self.prediction_length, 1), device=bx.device, dtype=model_dtype)
+                        mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1)                    
+                        #features = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])
+                        features = torch.cat([features, mask_feat], dim=2)  # now F+1 channels
                 # container for this batch
                 batch_preds = []
                 batch_trues = []
