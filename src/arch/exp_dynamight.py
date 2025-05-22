@@ -258,7 +258,7 @@ class ExpDynamight(god_dynamight):
         self.log("ae_kl_loss", kl)
 
     def _adv_loss(self, real, fake, t,feats):
-        eps = 1e-32
+        eps = 1e-8
         real_logits, D_real = self.discriminator(real, t, feats)
         tf = torch.zeros_like(t, device=self.device)
         fake_logits, D_fake = self.discriminator(fake.detach(), t, feats)
