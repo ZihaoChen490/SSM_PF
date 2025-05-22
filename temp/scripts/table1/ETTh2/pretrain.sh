@@ -1,6 +1,6 @@
 # 设置基础参数
 context_length=96
-device_id=1 # 使用GPU 5
+device_id=6 # 使用GPU 5
 seed=42     # 设置随机种子
 
 # 设置数据集参数
@@ -20,8 +20,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/god_dynamight/exp/pretrain/ \
     --config-name train_ETTh2 \
     run_mode=test_pretrain \
-    model.params.use_warmup_padding=true \
-    pretrain.load_pretrain_epochs=1 \
+    model.params.use_warmup_padding=false \
+    pretrain.load_pretrain_epochs=null \
     train.precision_mode=mixed16 \
     num_features=5 \
     model.encoder_type=dpvae \
@@ -31,18 +31,18 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=ETTh2_pred${pred_length}_cont${context_length}_s${seed}_${features} \
-    data.batch_size=128 \
+    data.batch_size=8 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
-    data.num_batches_per_epoch=100 \
+    data.num_batches_per_epoch=null \
     model.type=exp_dynamight \
     model.params.hidden_size=128 \
     model.params.num_layers=4 \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=4 \
-    train.max_epochs=1100 \
-    pretrain.epochs=1100 \
+    train.max_epochs=250 \
+    pretrain.epochs=250 \
     diffusion.epochs=10 \
     finetune.epochs=10 \
     train.learning_rate=1e-3 \

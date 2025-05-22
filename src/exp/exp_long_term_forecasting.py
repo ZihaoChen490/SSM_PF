@@ -166,8 +166,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # compute metrics
         mae, mse, rmse, mape, mspe = metric(preds, trues)
         results = {
-            "mae": mae,
             "mse": mse,
+            "mae": mae,
             "rmse": rmse,
             "mape": mape,
             "mspe": mspe,
@@ -364,7 +364,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         preds = np.concatenate(preds, axis=0)
         trues = np.concatenate(trues, axis=0)
         mae, mse, _, _, _ = metric(preds, trues)
-        return {"mae": mae, "mse": mse}
+        return {"mse": mse, "mae": mae}
 
 
     def test(

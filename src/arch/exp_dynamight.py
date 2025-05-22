@@ -158,7 +158,7 @@ class ExpDynamight(god_dynamight):
         B, L, _ = x.shape           # L = context + P
         # decide whether to pad or not
         P       = self.prediction_length
-        do_padding = self.use_warmup_padding and (self._pad_epochs_left > 0)
+        do_padding = False #self.use_warmup_padding and (self._pad_epochs_left > 0)
         # if we’re _not_ in the 96→96 case, just do the old logic:
         if not do_padding:
             # — exactly your original pretrain, no extra pad —
@@ -181,7 +181,7 @@ class ExpDynamight(god_dynamight):
             mu_k, log_var_k = enc_k[-2], enc_k[-1]
             kl    = self._kl_loss(enc_k, mu_k, log_var_k)
 
-            loss  = recon + self.adv_weight* alpha * adv + 0.2* kl
+            loss  = recon + self.adv_weight* alpha * adv + 0.2 * kl
             self._log_pretrain(recon, adv, kl)
             return loss
         # — otherwise, the 96→96 warm-up padded version —
