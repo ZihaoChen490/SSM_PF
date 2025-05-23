@@ -125,24 +125,20 @@ def prepare_dataset_and_transforms(cfg):
     """准备数据集和转换"""
     torch.manual_seed(cfg.seed)
     
-    # 获取数据集名称和频率
-    dataset_name = cfg.data.get("dataset", "traffic")  # 默认使用traffic
-    freq = cfg.data.get("freq", "H")  # 默认使用1H
+    dataset_name = cfg.data.get("dataset", "traffic") 
+    freq = cfg.data.get("freq", "H")  
     
-    # 统一使用prediction_length和context_length
     context_length = cfg.data.context_length
     prediction_length = cfg.data.prediction_length
         
     print('context_length:',context_length,'prediction_length:',prediction_length)
     window_length = context_length + prediction_length
     model_type = cfg.model.type.lower()
-    # 根据配置选择数据集加载方式
     if model_type == "exp_dynamight":
         train_data, train_loader = data_provider(cfg, 'train')
         val_data, val_loader = data_provider(cfg, 'val')
         test_data, test_loader = data_provider(cfg, 'test')
         
-        # 创建模型
         model = create_dynamight_model(cfg)
         
         # 创建transforms
@@ -154,13 +150,11 @@ def prepare_dataset_and_transforms(cfg):
             prediction_length=prediction_length,
         )
         
-        # 转换数据
         transformed_data = transformation.apply(train_data, is_train=True)
         
         return train_data, transformed_data, test_data, model, transformation
         
     else:
-        # GluonTS模式：使用标准数据集加载
         from gluonts.dataset.split import OffsetSplitter
         dataset = get_gts_dataset(dataset_name, prediction_length=prediction_length)
         print('dataset.metadata.freq:',dataset.metadata.freq)
@@ -168,7 +162,6 @@ def prepare_dataset_and_transforms(cfg):
         assert dataset.metadata.freq.lower() == freq.lower()
         assert dataset.metadata.prediction_length == prediction_length
         
-        # 构建完整序列字典
         full_series_dict = {}
         full_series_dict_test = {}
         for sample in list(dataset.train):
@@ -182,7 +175,6 @@ def prepare_dataset_and_transforms(cfg):
         model.full_series_dict = full_series_dict
         model.full_series_dict_test = full_series_dict_test
 
-        # 根据配置拆分数据
         setup = cfg.get("setup", "forecasting")  # 默认使用forecasting
         if setup == "forecasting":
             training_data = dataset.train
@@ -248,12 +240,10 @@ def check_dataset_metadata(dataset):
 
 def check_sample_metadata(dataset, num_samples=5):
     print("=== 检查前 {} 个样本的所有元数据 ===".format(num_samples))
-    # 将 dataset.train 转换为列表以便于迭代
     train_list = list(dataset.train)
     for i, sample in enumerate(train_list[:num_samples]):
         print(f"\n样本 {i}:")
         for key, value in sample.items():
-            # 如果值是 list 或者 numpy 数组，则尝试显示其形状
             if isinstance(value, (list, np.ndarray)):
                 try:
                     arr = np.array(value)
@@ -263,7 +253,6 @@ def check_sample_metadata(dataset, num_samples=5):
             else:
                 print(f"  {key}: {value} (类型: {type(value)})")
             
-            # 针对 start 字段，计算并打印 computed global_start_idx
             if key == "start":
                 try:
                     computed = timestamp_to_index(sample)

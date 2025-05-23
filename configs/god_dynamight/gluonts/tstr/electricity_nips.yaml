@@ -11,9 +11,3 @@ use_lags: true
 
 freq: H
 missing_data_configs: null
-log_dir: "diffbyol"
-wandb:
-  enable: true
-  name: "electricity_ud9"
-  project: "diffbyol"
-  entity: "956646192"

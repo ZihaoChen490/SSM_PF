@@ -27,15 +27,15 @@ setup: forecasting
 pretrain_epochs: 100
 
 
-log_dir: "diffbyol"
+log_dir:
 fast_dev_run: false
 seed: 49
 num_sanity_val_steps: 0
 wandb:
   enable: true
-  name: "chen_experiment_3"
-  project: "diffbyol"
-  entity: "956646192"
+  name: 
+  project:
+  entity:
 
 ckpt_path: null
 missing_data_configs: null
