@@ -79,13 +79,13 @@ noise_ratio: 0.1
 
 epochs: 4000
 num_sanity_val_steps: 0
-log_dir: "diffbyol"
+log_dir: 
 
 wandb:
   enable: true
-  name: "chen_experiment_3"
-  project: "diffbyol"
-  entity: "956646192"
+  name:
+  project:
+  entity:
 
 ckpt_path: null
 lr_decay_epochs: 30

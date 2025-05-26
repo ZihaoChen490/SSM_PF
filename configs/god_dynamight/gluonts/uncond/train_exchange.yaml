@@ -28,16 +28,16 @@ setup: forecasting
 #####################
 wandb:
   enable: true
-  name: "chen_experiment_3"
-  project: "diffbyol"
-  entity: "956646192"
+  name:
+  project:
+  entity:
 do_pretrain: true
 pretrain_epochs: 200
 fast_dev_run: false
 num_sanity_val_steps: 0
 seed: 42
 missing_data_configs: null
-log_dir: "diffbyol"
+log_dir:
 ckpt_path: null
 do_consistency: false
 load_pretrain_epochs: 200

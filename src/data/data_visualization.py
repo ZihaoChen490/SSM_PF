@@ -339,16 +339,6 @@ def plot_full_series_with_batch_segments(full_series_dict, batch_samples,
                                          freq="D", save_dir="./", 
                                          wandb_log=True):
     """
-    可视化多个时间序列，并叠加显示批次样本窗口在完整序列中的位置。
-    
-    参数：
-      full_series_dict: dict，将 item_id 映射到完整时间序列（1D NumPy 数组）
-      batch_samples: list，样本字典列表，每个样本必须包含：
-                     - "item_id": 标识该序列的 ID
-                     - "window_start_idx": 窗口在完整序列中的起始相对索引
-                     - "past_target": 窗口数据（如果多通道，取第1通道）
-                     - "start": 原始起始日期（用于计算日期）
-      freq: 数据频率（例如 "D"）
     """
     num_samples = len(batch_samples)
     fig, axs = plt.subplots(num_samples, 1, figsize=(12, 4 * num_samples), squeeze=False)

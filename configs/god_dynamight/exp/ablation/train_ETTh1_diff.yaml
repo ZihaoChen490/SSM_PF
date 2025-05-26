@@ -114,9 +114,9 @@ device_config:
 # === Logging / WandB ===
 wandb:
   enable:       true
-  project:      diffbyol
-  entity:       "956646192"
-  name:         chen_experiment_3
+  project:  
+  entity:   
+  name:        
 
 # where to write logs / checkpoints
 log_dir:        temp/logs/${model.type}/${wandb.name}

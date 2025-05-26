@@ -142,13 +142,7 @@ def run_training(cfg: DictConfig):
             # Optionally load best checkpoint to continue from that
             if best_pretrain_ckpt:
                 model = model.load_from_checkpoint(best_pretrain_ckpt)
-    # with open( save_dir / "pretrain_res.yaml", "w") as fp:
-    #     yaml.dump(
-    #         {"config": config_dict, "pretrain_metrics": pretrain_metrics, },
-    #         fp,
-    #     )
-    # Now disable pretrain
-    
+
     # test_pretrain_model(cfg, model, test_loader, device, save_dir)
     model.pretrain_mode = False   
     diff_callbacks = []
@@ -252,16 +246,6 @@ def run_training(cfg: DictConfig):
             model = model.load_from_checkpoint(best_file_path)
     model = model.to(device)
     logger.info("Diffusion Training completed.")
-
-    # metrics = (evaluate_guidance(cfg, model, dataset.test,transformation ,save_dir, wandb_logger, num_samples=cfg["num_samples"]) if cfg.get("do_final_eval", True) else "Final eval not performed")
-    # with open( save_dir / "results.yaml", "w") as fp:
-    #     yaml.dump(
-    #         {
-    #             "config": config_dict,
-    #             "metrics": metrics,
-    #         },
-    #         fp,
-    #     )
 
 
 @hydra.main(version_base="1.3", config_path="./configs", config_name=None)

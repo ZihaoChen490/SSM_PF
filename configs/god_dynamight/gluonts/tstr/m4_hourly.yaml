@@ -12,9 +12,3 @@ use_lags: false
 
 freq: H
 missing_data_configs: null
-log_dir: "diffbyol"
-wandb:
-  enable: true
-  name: "m4_ud11"
-  project: "diffbyol"
-  entity: "956646192"
