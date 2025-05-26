@@ -6,7 +6,7 @@ seed=69
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm1.csv"
 target="OT"
-features="S"
+features="M"
 dataset="ETTm1"
 
 # GPU and prediction length assignment
@@ -26,19 +26,19 @@ for pred_length in 96 192 336 720; do
       run_mode=pretrain \
       train.precision_mode=mixed16 \
       num_features=5 \
-      pretrain.load_pretrain_epochs=1 \
+      pretrain.load_pretrain_epochs=null \
       model.params.use_warmup_padding=false \
       model.encoder_type=dpvae \
-      model.params.diffusion_mode=traditional \
+      model.params.diffusion_mode=conditional \
       device_config.use_multi_gpu=false \
       device_config.devices="'${device_id}'" \
       seed=${seed} \
       data.dataset=${dataset} \
       wandb.name=ETTm1_pred${pred_length}_cont${context_length}_s${seed}_${features} \
-      data.batch_size=8 \
+      data.batch_size=32 \
       data.context_length=${context_length} \
       data.prediction_length=${pred_length} \
-      data.num_batches_per_epoch=null \
+      data.num_batches_per_epoch=200 \
       model.type=exp_dynamight \
       model.params.hidden_size=128 \
       model.params.num_layers=4 \
