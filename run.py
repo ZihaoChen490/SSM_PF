@@ -78,7 +78,6 @@ def train_pipeline(cfg: DictConfig, mode: str):
             resume_ckpt = str(ckpt_pattern_dif).format(load_diff_epoch - 1)
             print(f"[Train] will resume diffusion from: {resume_ckpt}")
         cbs =[]
-        cbs = [NanRollbackCallback(warmup_epochs=3, monitor="val_pretrain_loss")]
         ckpt_cb = ModelCheckpoint(
             dirpath=model.save_dir,
             filename=f"{mode}-best",
@@ -95,26 +94,17 @@ def train_pipeline(cfg: DictConfig, mode: str):
 
         wandb_logger = None
         if cfg.wandb.enable:
-            wandb_logger = lightning.pytorch.loggers.WandbLogger(
-                entity=cfg.wandb.entity,
-                project=cfg.wandb.project,
-                name=f"{cfg.wandb.name}-{mode}",
-                save_dir=str(model.save_dir)
-            )
-        # # ─── 5) Devices & Strategy ─────────────────────────────────────────────────
-        # if cfg.device_config.use_multi_gpu:
-        #     devices = len(cfg.device_config.devices.split(","))
-        #     strategy = "ddp"
-        # else:
-        #     devices = [int(cfg.device_config.device.split(":")[-1])]
-        #     strategy = None
-        # trainer
+            wandb_logger = logger
+        # ─── 5) Devices & Strategy ─────────────────────────────────────────────────
+        if cfg.device_config.use_multi_gpu:
+            devices = len(cfg.device_config.devices.split(","))
+            strategy = "ddp"
+        else:
+            devices = [int(cfg.device_config.device.split(":")[-1])]
+            strategy = None
+        trainer
         limit_train = cfg.data.get("num_batches_per_epoch", None)
         limit_val   = cfg.train.get("limit_val_batches",   20)
-        if cfg.device_config.use_multi_gpu:
-            device_name = cfg.device_config.devices
-        else:
-            device_name = [int(cfg.device_config.device.split(':')[-1])]
         # trainer
         trainer = pl.Trainer(
             logger=wandb_logger,
@@ -124,15 +114,13 @@ def train_pipeline(cfg: DictConfig, mode: str):
             num_sanity_val_steps=0,
             fast_dev_run=cfg.train.fast_dev_run,
             accelerator='gpu' if torch.cuda.is_available() else None,
-            devices=device_name,
-            strategy="ddp" if cfg.device_config.use_multi_gpu else None,  # ℹ️ :contentReference[oaicite:1]{index=1}
-            enable_progress_bar=True,
+            devices=devices,
+            strategy=strategy,  # ℹ️ :contentReference[oaicite:1]{index=1}
             gradient_clip_val=cfg.get("gradient_clip_val", None),
-            log_every_n_steps=5,
-            precision=32,
+            precision=16,
             check_val_every_n_epoch=10,
-            limit_train_batches=100,  # <-- ADD THIS
-            limit_val_batches=50,     # optionally limit validation batches
+            limit_train_batches=limit_train,  # <-- ADD THIS
+            limit_val_batches=limit_val,     # optionally limit validation batches
             )
         trainer.fit(model, train_loader, val_loader)
 

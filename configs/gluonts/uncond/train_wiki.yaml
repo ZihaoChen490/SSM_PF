@@ -27,7 +27,6 @@ setup: forecasting
 pretrain_epochs: 100
 
 
-log_dir:
 fast_dev_run: false
 seed: 49
 num_sanity_val_steps: 0
@@ -44,12 +43,13 @@ do_pretrain: true
 load_pretrain_epochs: 100
 num_components: 7
 diffusion_mode: traditional
+# where to write logs / checkpoints
+log_dir:        temp/logs/${model.type}/${wandb.name}
+
+# === Hydra Settings ===
 hydra:
-  # never change into a new directory; stay in your cwd
   job:
     chdir: false
-
-  # put all of Hydra’s outputs under temp/<log_dir>/<project>/<run_name>
   run:
-    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+    dir: ${log_dir}
 joint_finetune_mode: false

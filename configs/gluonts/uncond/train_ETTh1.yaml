@@ -95,14 +95,14 @@ wandb:
   name: chen_experiment_3
 
 # where to write logs / checkpoints
-log_dir: logs
+log_dir:        temp/logs/${model.type}/${wandb.name}
 
 # === Hydra Settings ===
 hydra:
   job:
     chdir: false
   run:
-    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+    dir: ${log_dir}
 
 # === Runtime ===
 run_mode: pretrain

@@ -79,7 +79,6 @@ noise_ratio: 0.1
 
 epochs: 4000
 num_sanity_val_steps: 0
-log_dir: 
 
 wandb:
   enable: true
@@ -95,12 +94,13 @@ max_train_length: 3000
 load_pretrain_epochs: 100
 num_components: 5
 diffusion_mode: traditional
+# where to write logs / checkpoints
+log_dir:        temp/logs/${model.type}/${wandb.name}
+
+# === Hydra Settings ===
 hydra:
-  # never change into a new directory; stay in your cwd
   job:
     chdir: false
-
-  # put all of Hydra’s outputs under temp/<log_dir>/<project>/<run_name>
   run:
-    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+    dir: ${log_dir}
 joint_finetune_mode: false

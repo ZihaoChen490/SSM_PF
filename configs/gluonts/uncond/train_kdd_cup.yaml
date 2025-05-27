@@ -27,7 +27,6 @@ setup: forecasting
 
 
 missing_data_configs: null
-log_dir:
 seed: 42
 wandb:
   enable: true
@@ -43,12 +42,13 @@ do_consistency: true
 num_components: 5
 diffusion_mode: traditional
 load_pretrain_epochs: 2000
+# where to write logs / checkpoints
+log_dir:        temp/logs/${model.type}/${wandb.name}
+
+# === Hydra Settings ===
 hydra:
-  # never change into a new directory; stay in your cwd
   job:
     chdir: false
-
-  # put all of Hydra’s outputs under temp/<log_dir>/<project>/<run_name>
   run:
-    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+    dir: ${log_dir}
 joint_finetune_mode: false
