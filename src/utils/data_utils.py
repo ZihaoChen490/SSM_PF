@@ -5,6 +5,7 @@ from src import diff_configs
 from src.arch.god_dynamight import god_dynamight
 from src.utils.train_utils import create_transforms_multifeatures,create_transforms
 from src.data.data_factory import data_provider
+from src.data.datasets import get_gts_dataset, timestamp_to_index, get_gts_dataset_csv
 
 import numpy as np
 import pandas as pd
@@ -31,7 +32,6 @@ def prepare_train_dataloader(cfg, mode: str = "pretrain"):
         from gluonts.dataset.common import Cached
         from gluonts.torch.batchify import batchify
         from src.utils.train_utils import create_splitter
-        from src.data import get_gts_dataset, timestamp_to_index, get_gts_dataset_csv
 
         training_data, transformed_data, dataset, model_obj, transformation = prepare_dataset_and_transforms(cfg)
         # use same splitter for all three train-modes (pretrain, diffusion, finetune)
@@ -40,7 +40,7 @@ def prepare_train_dataloader(cfg, mode: str = "pretrain"):
             future_length = cfg.data.prediction_length,
             mode = "train"   # GluonTS only needs 'train' for fitting
         )
-        TrainDataLoader(
+        train_loader = TrainDataLoader(
             dataset           = Cached(transformed_data),
             batch_size        = cfg.data.batch_size,
             stack_fn          = batchify,
@@ -58,9 +58,9 @@ def prepare_train_dataloader(cfg, mode: str = "pretrain"):
             val_data = val_gen.generate_instances(
                 cfg.data["prediction_length"], num_rolling_evals
             )
-            return TrainDataLoader, val_data
+            return train_loader, val_data
         else:
-            return TrainDataLoader
+            return train_loader
     # 3) for Exp branch:
     elif cfg.model.type == "exp_dynamight":
         # instantiate your Exp experiment (it builds its own internal loaders)
@@ -111,6 +111,7 @@ def create_dynamight_model(config):
             context_length=context_length,
             prediction_length=prediction_length,
             lr=config.optimizer.lr,
+            model_type="glunots",
             init_skip=config.model.params.init_skip,
             num_components=config.model.params.num_components,
             diffusion_mode=config.model.params.diffusion_mode

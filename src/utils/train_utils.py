@@ -35,7 +35,7 @@ from gluonts.transform import (
 from gluonts.model.forecast import SampleForecast
 import numpy as np
 from typing import Callable, Iterable, Iterator, List
-
+from gluonts.dataset.field_names import FieldName
 
 
 def load_pretrained_model(model, pretrain_ckpt_path, device):

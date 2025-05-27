@@ -120,8 +120,8 @@ class god_dynamight(pl.LightningModule):
                 self.scaler = NOPScaler(dim=1, keepdim=True)
 
             self.freq=freq
-            if use_lags:
-                self.lags_seq = get_lags_for_freq(freq)
+            self.lags_seq = get_lags_for_freq(freq)
+            if use_lags:                
                 backbone_parameters = backbone_parameters.copy()
                 backbone_parameters["input_dim"] += len(self.lags_seq)
                 backbone_parameters["output_dim"] += len(self.lags_seq)
@@ -914,7 +914,7 @@ class god_dynamight(pl.LightningModule):
         safe_check(log_var, "log_var")
         x_recon = self.decoder(z, features)
         safe_check(x_recon, "x_recon")
-        recon_loss = torch.nn.functional.l2_loss(x_recon, x_unmasked, reduction='mean')
+        recon_loss = torch.nn.functional.mse_loss(x_recon, x_unmasked, reduction='mean')
         #recon_loss = mse_loss_sample.mean()
         # weight_mask = compute_sample_weights(x, window=x.shape[1] // 2, power=1.5)
         # self.weighted_loss = (mse_loss_sample * weight_mask).mean()
@@ -938,8 +938,8 @@ class god_dynamight(pl.LightningModule):
         if self.current_epoch % 10  == 1 and batch_idx==0:
             #compare_encoder_modes(self, batch, self.save_dir, mask_prob=0.3,  device=device)
             t=torch.zeros(x.shape[0], device=next(self.encoder.parameters()).device, dtype=torch.long)
-            meta_pretrain(self, x_unmasked, x_recon,recon_loss , batch, batch_idx, t, features=features)
-            Figure_2_plot_pretrain(self, x_unmasked, x_recon, batch, batch_idx, t, features=features)
+            #meta_pretrain(self, x_unmasked, x_recon,recon_loss , batch, batch_idx, t, features=features)
+            #Figure_2_plot_pretrain(self, x_unmasked, x_recon, batch, batch_idx, t, features=features)
         safe_check(total_loss, "total_loss")
         self.log("ae_recon_loss", recon_loss)
         self.log("ae_adv_loss", adv_loss)

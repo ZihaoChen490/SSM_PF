@@ -9,6 +9,9 @@ from lightning.pytorch import Trainer, seed_everything
 from lightning.pytorch.loggers import WandbLogger
 from lightning.pytorch.callbacks import ModelCheckpoint, EarlyStopping, LearningRateMonitor
 import lightning
+from pytorch_lightning.callbacks.early_stopping import EarlyStopping as PLEarlyStopping
+from pytorch_lightning.callbacks import ModelCheckpoint, RichProgressBar
+from src.callback import  EvalExpPretrainCallback, EvalDiffusionCallback, NanRollbackCallback
 
 from src.exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
 # from src.god_dynamight import GodDynaLightningModule  # your import here
@@ -39,19 +42,57 @@ def train_pipeline(cfg: DictConfig, mode: str):
         train_loader, val_loader = prepare_train_dataloader(cfg, mode=mode)
         # instantiate your LightningModule
         model = create_dynamight_model(cfg )
-        ckpt = ModelCheckpoint(
-            monitor = 'val_loss',
-            dirpath = model.save_dir,
-            filename = f"{mode}" + "-{epoch:02d}-{val_loss:.4f}",
-            save_top_k = 1,
-            mode='min'
-        )
-        callbacks = [ckpt]
-        # Early stopping in finetune
-        if mode == 'finetune' and cfg.train.get('patience', 0) > 0:
-            callbacks.append(EarlyStopping(
-                monitor='val_loss', patience=cfg.train.patience, mode='min'
-            ))
+        # set model modes
+        model.save_dir = Path.cwd() / 'temp' / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
+
+        model.pretrain_mode = (mode=='pretrain')
+        model.joint_finetune_mode = (mode=='finetune') or getattr(cfg.diffusion, 'joint_finetune_mode', False)
+        # callbacks & epochs
+        if mode == "pretrain":
+            monitor = "val_pretrain_loss"
+            max_epochs = cfg.pretrain.get("epochs", 1000)
+            ckpt_pattern = model.save_dir / "pretrain" / "pretrain-epoch={:02d}.ckpt"
+            load_epoch = cfg.pretrain.get("load_pretrain_epochs")
+        elif mode == "diffusion":
+            monitor = "diffusion_loss"
+            max_epochs = cfg.diffusion.get("epochs", 1000)
+            ckpt_pattern = model.save_dir / "pretrain" / "pretrain-epoch={:02d}.ckpt"
+            ckpt_pattern_dif = model.save_dir / f"diffusion_{cfg.diffusion.mode}-epoch={{:02d}}.ckpt"
+            load_epoch = cfg.pretrain.get("load_pretrain_epochs") 
+            load_diff_epoch = cfg.diffusion.get("load_pretrain", False)
+        elif mode == "finetune":
+            monitor = "val_finetune_loss"
+            max_epochs = cfg.finetune.get("epochs", 1000)
+            ckpt_pattern = model.save_dir / "pretrain" / "pretrain-epoch={:02d}.ckpt"
+            ckpt_pattern_dif = model.save_dir / f"diffusion_{cfg.diffusion.mode}-epoch={{:02d}}.ckpt"
+            load_epoch = cfg.pretrain.get("load_pretrain_epochs") 
+            load_diff_epoch = cfg.diffusion.get("load_pretrain", False)
+        else:
+            raise ValueError(f"Unknown mode: {mode}")
+        # optional resume-from-pretrain for pretrain-mode
+        resume_ckpt = None
+        if (mode == "pretrain" or mode=="diffusion") and load_epoch:
+            resume_ckpt = str(ckpt_pattern).format(load_epoch - 1)
+            print(f"[Train] will resume pretrain from: {resume_ckpt}")
+        elif (mode == "diffusion" or mode=="finetune") and load_diff_epoch:
+            resume_ckpt = str(ckpt_pattern_dif).format(load_diff_epoch - 1)
+            print(f"[Train] will resume diffusion from: {resume_ckpt}")
+        cbs =[]
+        cbs = [NanRollbackCallback(warmup_epochs=3, monitor="val_pretrain_loss")]
+        ckpt_cb = ModelCheckpoint(
+            dirpath=model.save_dir,
+            filename=f"{mode}-best",
+            monitor=monitor, mode='min', save_top_k=1,
+            verbose=True, )
+        cbs += [ckpt_cb, RichProgressBar()]
+        if cfg.train.use_amp:
+            early_cb = PLEarlyStopping(
+                monitor=monitor,
+                patience=cfg.train.get('patience', 2),
+                mode='min', verbose=True
+            )
+            cbs.append(early_cb)
+
         wandb_logger = None
         if cfg.wandb.enable:
             wandb_logger = lightning.pytorch.loggers.WandbLogger(
@@ -60,6 +101,16 @@ def train_pipeline(cfg: DictConfig, mode: str):
                 name=f"{cfg.wandb.name}-{mode}",
                 save_dir=str(model.save_dir)
             )
+        # # ─── 5) Devices & Strategy ─────────────────────────────────────────────────
+        # if cfg.device_config.use_multi_gpu:
+        #     devices = len(cfg.device_config.devices.split(","))
+        #     strategy = "ddp"
+        # else:
+        #     devices = [int(cfg.device_config.device.split(":")[-1])]
+        #     strategy = None
+        # trainer
+        limit_train = cfg.data.get("num_batches_per_epoch", None)
+        limit_val   = cfg.train.get("limit_val_batches",   20)
         if cfg.device_config.use_multi_gpu:
             device_name = cfg.device_config.devices
         else:
@@ -69,7 +120,7 @@ def train_pipeline(cfg: DictConfig, mode: str):
             logger=wandb_logger,
             default_root_dir=model.save_dir,
             max_epochs=cfg.train.max_epochs,
-            callbacks=callbacks,
+            callbacks=cbs,
             num_sanity_val_steps=0,
             fast_dev_run=cfg.train.fast_dev_run,
             accelerator='gpu' if torch.cuda.is_available() else None,

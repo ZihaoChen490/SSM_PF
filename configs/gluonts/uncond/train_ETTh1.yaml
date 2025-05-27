@@ -1,0 +1,128 @@
+# === Defaults & Includes ===
+# load your diffusion presets by name
+diffusion_config: diffusion_small_config
+
+# === Model ===
+model:
+  type: god_dynamight
+  encoder_type: dpvae
+  encoder_kwargs:
+  params:
+    hidden_size: 128
+    num_layers: 4
+    enc_in: 1
+    c_out: 1
+    diffusion_mode: conditional
+    num_components: 7
+    use_features: false
+    use_lags: false
+    normalization: none
+    init_skip: false
+    use_warmup_padding: false
+    warmup_padding_epochs: 3
+    dropout: 0.1
+
+num_features: 4
+
+# === Optimizer & Scheduler ===
+optimizer:
+  name:   adam
+  lr:     ${train.learning_rate}
+
+
+# === Data ===
+data:
+  root_path: ./temp/datasets/ETT-small
+  data_path: ETTh1.csv
+  setup: forecasting
+  dataset: ETTh1
+  target: OT
+  features: M
+  freq: H
+  context_length: 96
+  label_length: 0
+  prediction_length: 720
+  batch_size: 128
+  num_workers: 8
+  num_batches_per_epoch: 100
+  embed: timeF
+  augmentation_ratio: 0
+
+# === Training ===
+train:
+  max_epochs: 5000
+  learning_rate: 1e-3
+  gradient_clip_val: 1.0
+  use_validation_set: true
+  seasonal_patterns: hourly
+  fast_dev_run: false
+  patience: 3000
+  use_amp: false
+  lradj: type1
+  inverse: false
+  use_dtw: false
+  precision_mode: mixed16
+
+pretrain:
+  epochs: 100
+  load_pretrain_epochs: 100
+
+diffusion:
+  epochs: 100
+  load_epochs: 0
+  sampler: ddpm
+  mode: conditional
+  joint_finetune_mode: false
+  sampler_params:
+    num_samples: 100
+
+# === Device ===
+device_config:
+  use_gpu: true
+  gpu: 0
+  multi_gpu: false
+  precision: 32
+  device: cuda:0
+  gpu_type: cuda
+  use_multi_gpu: false
+  devices: None
+
+# === Logging / WandB ===
+wandb:
+  enable: true
+  project: diffbyol
+  entity: "956646192"
+  name: chen_experiment_3
+
+# where to write logs / checkpoints
+log_dir: logs
+
+# === Hydra Settings ===
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: temp/${log_dir}/${wandb.project}/${wandb.name}
+
+# === Runtime ===
+run_mode: pretrain
+stage: pretrain
+task_name: long_term_forecast
+model_id: ETTh1_96_720
+is_training: 1
+seed: 42
+
+# === Callbacks ===
+callbacks:
+  early_stopping:
+    enabled: true
+    monitor: val_pretrain_mse
+    mode: min
+    patience: ${train.patience}
+  model_checkpoint:
+    enabled: true
+    monitor: val_pretrain_mse
+    mode: min
+    save_top_k: 1
+  rich_progress_bar:
+    enabled: true
