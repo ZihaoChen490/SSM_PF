@@ -273,7 +273,6 @@ class DPVAEEncoder(nn.Module):
         # 3) The Gaussian heads remain as before:
         self.mu_linear     = nn.Linear(output_dim, self.K * output_dim)
         self.logvar_linear = nn.Linear(output_dim, self.K * output_dim)
-        # 输出对数方差，输出维度为 num_components * latent_dim
     #     for lin in (self.mu_linear, self.logvar_linear):
     #         init.xavier_uniform_(lin.weight, gain=1e-2)
     # # 3) Biases for μ start at 0, for log-var start slightly negative => σ≈0.6

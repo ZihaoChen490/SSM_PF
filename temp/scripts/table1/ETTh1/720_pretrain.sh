@@ -11,7 +11,7 @@ features="S"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=8
+batch_size=128
 num_batches_per_epoch=10
 hidden_size=128
 num_layers=4
@@ -34,7 +34,7 @@ for pred_length in 720; do
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
         --config-path configs/god_dynamight/exp/pretrain/ \
         --config-name train_ETTh1 \
-        run_mode=pretrain \
+        run_mode=test_pretrain \
         pretrain.load_pretrain_epochs=null \
         num_features=5 \
         device_config.device=cuda:0 \
