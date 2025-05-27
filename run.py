@@ -24,19 +24,17 @@ def seed_all(seed: int):
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
-def get_logger(cfg: DictConfig, suffix: str):
-    return WandbLogger(
-        project=cfg.wandb.project,
-        name=f"{cfg.wandb.name}-{suffix}",
-        entity=cfg.wandb.entity
-    )
+def get_logger(cfg: DictConfig, mode: str):
+    save_dir = Path.cwd() / cfg.log_dir
+    wandb_logger = lightning.pytorch.loggers.WandbLogger(
+                entity=cfg.wandb.entity,
+                project=cfg.wandb.project,
+                name=f"{cfg.wandb.name}-{mode}",
+                save_dir=str(save_dir))
+    return wandb_logger
 
 def train_pipeline(cfg: DictConfig, mode: str):
     seed_everything(cfg.seed, workers=True)
-    logger = get_logger(cfg, mode)
-
-    # pick your dataloaders
-
     if cfg.model.type == 'god_dynamight':
         from src.utils.data_utils import prepare_train_dataloader, prepare_test_dataloader, create_dynamight_model
         train_loader, val_loader = prepare_train_dataloader(cfg, mode=mode)
@@ -91,10 +89,9 @@ def train_pipeline(cfg: DictConfig, mode: str):
                 mode='min', verbose=True
             )
             cbs.append(early_cb)
-
         wandb_logger = None
         if cfg.wandb.enable:
-            wandb_logger = logger
+            wandb_logger = get_logger(cfg, mode)
         # ─── 5) Devices & Strategy ─────────────────────────────────────────────────
         if cfg.device_config.use_multi_gpu:
             devices = len(cfg.device_config.devices.split(","))
