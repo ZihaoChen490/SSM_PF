@@ -555,9 +555,19 @@ class ExpDynamight(god_dynamight):
             self.log("val_finetune_loss", loss, prog_bar=True)
             return {"val_finetune_loss": loss}
         if self.pretrain_mode:
-            loss = self._pretrain_step(x_flat, feats, batch_idx)
-            self.log("val_pretrain_loss", loss, prog_bar=True)
-            return {"val_pretrain_loss": loss}
+            #loss = self._pretrain_step(x_flat, feats, batch_idx)
+            #self.log("val_pretrain_loss", loss, prog_bar=True)
+            #return {"val_pretrain_loss": loss}            
+            # — exactly your original pretrain, no extra pad —
+            tk = torch.zeros(B* C,      dtype=torch.long, device=x_flat.device)
+            z_k, *enc_k = self.encoder(x_flat, t=tk, features=feats)
+            x_recon_k   = self.decoder(z_k,              feats)
+            pred = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
+            recon = F.mse_loss(x_recon_k, pred)
+            if not torch.isfinite(recon):
+                recon = torch.tensor(2.0, device=recon.device)
+            self.log("val_pretrain_loss", recon, prog_bar=True)
+            return {"val_pretrain_loss": recon}
         # diffusion modes
         pred_full = self._predict(x_flat, feats)
         # only keep last prediction_length steps

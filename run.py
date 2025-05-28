@@ -112,12 +112,15 @@ def train_pipeline(cfg: DictConfig, mode: str):
             fast_dev_run=cfg.train.fast_dev_run,
             accelerator='gpu' if torch.cuda.is_available() else None,
             devices=devices,
-            strategy=strategy,  # ℹ️ :contentReference[oaicite:1]{index=1}
+            strategy=strategy,
             gradient_clip_val=cfg.get("gradient_clip_val", None),
             precision=16,
             check_val_every_n_epoch=10,
-            limit_train_batches=limit_train,  # <-- ADD THIS
-            limit_val_batches=limit_val,     # optionally limit validation batches
+            limit_train_batches=limit_train,
+            limit_val_batches=limit_val,
+            sync_batchnorm=True,
+            replace_sampler_ddp=True,
+            detect_anomaly=True,
             )
         trainer.fit(model, train_loader, val_loader)
 
