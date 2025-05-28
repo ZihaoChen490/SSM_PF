@@ -24,6 +24,24 @@ from src.utils.dtw_metric import accelerated_dtw
 from src.exp.diff_validation import no_latent_vali, cond_vali, ar_vali
 from typing import Union
 from src.sampler.latent_guidance import LatentGuidance
+from pytorch_lightning.plugins.precision import NativeMixedPrecisionPlugin
+from torch.cuda.amp import GradScaler
+
+
+class CustomNativeMixedPrecisionPlugin(NativeMixedPrecisionPlugin):
+    def __init__(self, precision: int, device: torch.device):
+        # call the base constructor
+        super().__init__(precision=precision, device=device)
+
+    def init_grad_scaler(self) -> GradScaler:
+        # now you can inject your own init_scale, growth_interval, backoff_factor
+        return GradScaler(
+            init_scale=2**10,
+            growth_interval=100,
+            backoff_factor=0.8
+        )
+
+
 class Exp_Long_Term_Forecast(Exp_Basic):
     def __init__(self, args):
         self.precision_mode = args.train.precision_mode
@@ -273,7 +291,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             strategy = None
         # trainer
         limit_train = self.args.data.get("num_batches_per_epoch", None)
-        limit_val   = self.args.train.get("limit_val_batches",   20)
+        limit_val   = self.args.train.get("limit_val_batches",   2000)
+        plugin = CustomNativeMixedPrecisionPlugin(
+                precision=16,
+                device="cuda"
+            )
         trainer = pl.Trainer(
             logger=wandb_logger,
             default_root_dir=self.save_dir,
@@ -284,7 +306,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             strategy=strategy,
             precision=self.precision_map[self.precision_mode],
             gradient_clip_val=self.args.train.get("gradient_clip_val"),
-            check_val_every_n_epoch=10 if self.args.train.use_validation_set else 0,
+            check_val_every_n_epoch=2 if self.args.train.use_validation_set else 0,
+            detect_anomaly=False,
+            amp_level=None,
+            plugins=[plugin],
             limit_val_batches=limit_val,
             limit_train_batches=limit_train,
             amp_backend = "native" if self.precision_mode == "mixed16" else None,
