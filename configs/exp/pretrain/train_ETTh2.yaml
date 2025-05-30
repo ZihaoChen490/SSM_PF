@@ -29,7 +29,7 @@ model:
 
 
 num_features: 5
-
+num_channels: 7
 # === Data ===
 data:
   root_path:              ./temp/datasets/ETTh2
@@ -62,6 +62,8 @@ train:
   inverse:                false
   use_dtw:                false
   precision_mode:         float32
+  check_val_every_n_epoch: 2
+  eval_every: 5
 
 pretrain:
   epochs:  100

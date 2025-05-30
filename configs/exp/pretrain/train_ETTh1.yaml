@@ -25,7 +25,7 @@ model:
     warmup_padding_epochs: 3      # number of epochs to apply padding
 
 num_features: 4
-
+num_channels: 1
 # === Data ===
 data:
   root_path:              ./temp/datasets/ETT-small
@@ -58,6 +58,8 @@ train:
   inverse:                false
   use_dtw:                false
   precision_mode:         mixed16
+  check_val_every_n_epoch: 2
+  eval_every: 5
 
 pretrain:
   epochs:  100

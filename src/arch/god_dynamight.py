@@ -86,6 +86,7 @@ class god_dynamight(pl.LightningModule):
         joint_finetune_mode=False,
         num_components =5,
         num_features = None,
+        num_channels=1,
         encoder_type: str="mixture", 
         encoder_kwargs: dict=None,
         noise_observed: bool=True,
@@ -94,7 +95,7 @@ class god_dynamight(pl.LightningModule):
         # save raw configs
         self.save_hyperparameters()
         self._init_diffusion(timesteps, prediction_length, diffusion_scheduler)
-
+        self.num_channels = num_channels
         self.pretrain_mode=pretrain_mode
         self.diffusion_mode=diffusion_mode
         self.joint_finetune_mode=joint_finetune_mode
@@ -189,8 +190,8 @@ class god_dynamight(pl.LightningModule):
         # backbone_parameters["input_dim"] = self.encoder.output_dim
         print('self.encoder is',encoder_type)
         self.decoder = TimeSeriesTransformer(
-            input_size=1,                   # Dimension of the input
-            output_size=1,                 # Dimension of the output
+            input_size=self.num_channels,                   # Dimension of the input
+            output_size=self.num_channels,                 # Dimension of the output
             context_length=self.context_length,    # Length of the past context
             prediction_length=self.prediction_length,  # Length of the prediction horizon
             latent_dim=32,                   # Embedding dimension
@@ -733,22 +734,22 @@ class god_dynamight(pl.LightningModule):
         return {"loss": out["loss"], "finetune_loss": out["elbo_loss"]}
 
     def mask_prob(self):
-        max_epochs   = float(self.trainer.max_epochs)
-        start_mask   = 0.20     # top of cycle
-        end_mask     = 0.95     # bottom of cycle
-        cycles       = 2       # how many full up–down cycles in training
+        max_epochs = float(self.trainer.max_epochs)
+        start_mask = 0.2
+        end_mask   = 0.8
+        cycles     = 2
 
-        period        = max_epochs / cycles     # epochs per full cycle
-        half_period   = period / 2.0
-        e             = float(self.current_epoch) % period
+        period     = max_epochs / cycles       # epochs per full cycle
+        rise_len   = period / 2.0              # how many epochs to rise
+        e          = float(self.current_epoch) % period
 
-        if e < half_period:
-            # first half of cycle: decay start→end
-            return start_mask + (end_mask - start_mask) * (e / half_period)
+        if e < rise_len:
+            # ramp up from start_mask → end_mask
+            return start_mask + (end_mask - start_mask) * (e / rise_len)
         else:
-            # second half: rise end→start
-            return end_mask + (start_mask - end_mask) * ((e - half_period) / half_period)
-    
+            # hold at end_mask until the cycle resets
+            return end_mask
+        
     def joint_training_step(self, batch, batch_idx):
         # 1. VAE encode
         x, _, features = self._extract_features(batch)

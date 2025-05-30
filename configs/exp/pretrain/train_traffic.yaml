@@ -23,6 +23,7 @@ model:
     warmup_padding_epochs: 3      # number of epochs to apply padding
 
 num_features: 4
+num_channels: 1
 
 # === Data ===
 data:
@@ -41,6 +42,7 @@ data:
   num_batches_per_epoch:  100
   embed: timeF
   augmentation_ratio:     0
+  channel_group_size:     1
 
 # === Training ===
 train:
@@ -56,6 +58,10 @@ train:
   inverse:                false
   use_dtw:                false
   precision_mode:         float32 # float64
+  check_val_every_n_epoch: 2
+  eval_every: 5
+  limit_val_batches: 100
+
 
 pretrain:
   epochs:  100

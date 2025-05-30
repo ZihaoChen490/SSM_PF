@@ -70,6 +70,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             lr                 = self.args.train.learning_rate,
             init_skip          = self.args.model.params.init_skip,
             num_components     = self.args.model.params.num_components,
+            num_channels       = self.args.num_channels,
             diffusion_mode     = self.args.model.params.diffusion_mode,
             encoder_type       = self.args.model.encoder_type,
             encoder_kwargs     = self.args.model.encoder_kwargs,
@@ -256,7 +257,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                                 val_dataset=val_dataset,
                                 context_length=self.args.data.context_length,
                                 prediction_length=self.args.data.prediction_length,
-                                eval_every=2,
+                                eval_every=self.args.train.get("eval_every", 10),
                                 save_dir=self.save_dir,
                                 mode=mode,
                                 test_data=test_dataset,))
@@ -291,7 +292,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             strategy = None
         # trainer
         limit_train = self.args.data.get("num_batches_per_epoch", None)
-        limit_val   = self.args.train.get("limit_val_batches",   2000)
+        limit_val   = self.args.train.get("limit_val_batches",   None)
         plugin = CustomNativeMixedPrecisionPlugin(
                 precision=16,
                 device="cuda"
@@ -306,7 +307,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             strategy=strategy,
             precision=self.precision_map[self.precision_mode],
             gradient_clip_val=self.args.train.get("gradient_clip_val"),
-            check_val_every_n_epoch=2 if self.args.train.use_validation_set else 0,
+            check_val_every_n_epoch=self.args.train.get("check_val_every_n_epoch", 10) if self.args.train.use_validation_set else 0,
             detect_anomaly=False,
             amp_level=None,
             plugins=[plugin],
@@ -345,14 +346,18 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             if self.model.diffusion_mode == "reconstruction":
                 x_in = torch.cat([bx, by], dim=1)
             B, T, C = x_in.shape
-            x = x_in.permute(0,2,1).reshape(B*C, T, 1)
+            if self.model.num_channels == 1:
+                x = x_in.permute(0,2,1).reshape(B*C, T, 1)
+            else:
+                x = x_in
             if self.model.use_features:
                 feats = torch.cat([x_mark, y_mark], dim=1)
                 B_feat, T_feat, F_feat = feats.shape              
                     # 1 in context, 0 in future
                 if self.args.num_features==4:
-      
-                    feats = (feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B_feat*C, T_feat, F_feat))
+                    if self.model.num_channels == 1:
+                        feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B_feat*C, T_feat, F_feat)      
+
                 else:
                     ctx_mask = torch.ones((B_feat, self.model.context_length, 1),
                                         device=feats.device, dtype=feats.dtype)
@@ -360,7 +365,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                                         device=feats.device, dtype=feats.dtype)
                     mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1) # [B, T, 1]                    
                     feats = torch.cat([feats, mask_feat], dim=2)  # now F+1 channels
-                    feats = (feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B_feat*C, T_feat, F_feat+1))
+                    if self.model.num_channels == 1:
+                        # expand to match num_channels
+                        feats = (feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B_feat*C, T_feat, F_feat+1))
             else:
                 feats = None
 
@@ -380,8 +387,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             out = out[:, -self.args.data.prediction_length:, :]
 
             # gather ground truth
-            y_seq = torch.cat([bx, by], dim=1) \
+            if self.model.num_channels == 1:
+                y_seq = torch.cat([bx, by], dim=1) \
                      .permute(0,2,1).reshape(B*C, T, 1)
+            else:
+                y_seq = torch.cat([bx, by], dim=1)
             y_true = y_seq[:, -self.args.data.prediction_length:, :]
 
             pred_np = out.detach().cpu().numpy()

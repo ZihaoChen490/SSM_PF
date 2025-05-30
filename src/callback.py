@@ -666,7 +666,10 @@ class EvalExpPretrainCallback(Callback):
                 # if pl_module.diffusion_mode == "reconstruction":
                 #     x_in = torch.cat([bx, by], dim=1)
                 B, T, C = x_in.shape
-                x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+                if pl_module.num_channels == 1:
+                    x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+                else:
+                    x = x_in
                 t = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
                 
                 if not pl_module.use_features:
@@ -692,13 +695,17 @@ class EvalExpPretrainCallback(Callback):
 
                     # slice out chunk and reshape to [B*B_chunk, seq, 1]
                     x_chunk = x_in[..., start:end]                           # [B, seq, B_chunk]
-                    x_chunk = x_chunk.permute(0, 2, 1).reshape(-1, T+0, 1)    # [B*B_chunk, seq, 1]
+                    if pl_module.num_channels == 1:
+                        x_chunk = x_chunk.permute(0, 2, 1).reshape(-1, T+0, 1)    # [B*B_chunk, seq, 1]
                     # slice true y for this chunk
                     y_chunk = by[:, -self.prediction_length:, start:end]     # [B, pred_len, B_chunk]
                     # prepare features if needed
                     if features is not None:
-                        f = features.unsqueeze(1).expand(-1, B_chunk, -1, -1)
-                        f = f.reshape(-1, f.shape[2], f.shape[3])           # [B*B_chunk, feat_seq, feat_dim]
+                        if pl_module.num_channels == 1:
+                            f = features.unsqueeze(1).expand(-1, B_chunk, -1, -1)
+                            f = f.reshape(-1, f.shape[2], f.shape[3])           # [B*B_chunk, feat_seq, feat_dim]
+                        else:
+                            f = features
                     else:
                         f = None
                     # time tokens

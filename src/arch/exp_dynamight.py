@@ -62,6 +62,7 @@ class ExpDynamight(god_dynamight):
         joint_finetune_mode=False,
         num_components=5,
         num_features=None,
+        num_channels=1,
         task_feat='M',
         inverse =False,
         encoder_type: str="mixture",
@@ -92,11 +93,13 @@ class ExpDynamight(god_dynamight):
             joint_finetune_mode=joint_finetune_mode,
             num_components=num_components,
             num_features=num_features,
+            num_channels=num_channels,
             encoder_type = encoder_type,
             encoder_kwargs = encoder_kwargs,
             noise_observed=noise_observed,
         )
         self.num_features = num_features
+        self.num_channels = num_channels
         self.task_feat = task_feat
         self.inverse = inverse
         self.diffusion_mode = diffusion_mode
@@ -147,7 +150,8 @@ class ExpDynamight(god_dynamight):
         bx, by, bxm, bym, feats = self._extract_features(batch)
         x = torch.cat([bx, by], dim=1)
         if self.use_features:
-            feats = feats.unsqueeze(1).expand(-1, x.size(2), -1, -1).reshape(x.size(0) * x.size(2), feats.shape[1], feats.shape[2])
+            if self.num_channels == 1:
+                feats = feats.unsqueeze(1).expand(-1, x.size(2), -1, -1).reshape(x.size(0) * x.size(2), feats.shape[1], feats.shape[2])
         if self.pretrain_mode:
             return self._pretrain_step(x, feats,batch_idx)
         if self.joint_finetune_mode:
@@ -158,7 +162,8 @@ class ExpDynamight(god_dynamight):
 
 
     def _pretrain_step(self, x, feats, batch_idx):
-        x = x.permute(0,2,1).reshape(x.size(0)*x.size(2), x.size(1), 1)
+        if self.num_channels == 1:
+            x = x.permute(0,2,1).reshape(x.size(0)*x.size(2), x.size(1), 1)
         B, L, _ = x.shape           # L = context + P
         # decide whether to pad or not
         P       = self.prediction_length
@@ -289,7 +294,8 @@ class ExpDynamight(god_dynamight):
 
     def _diffusion_step(self, x: torch.Tensor, feats: Optional[torch.Tensor], batch_idx: int) -> torch.Tensor:
         #print('x.shape',x.shape)
-        x = x.permute(0, 2, 1).reshape(x.size(0) * x.size(2), x.size(1), 1)
+        if self.num_channels == 1:
+            x = x.permute(0, 2, 1).reshape(x.size(0) * x.size(2), x.size(1), 1)
         B = x.size(0)
         t0 = torch.zeros(B, dtype=torch.long, device=self.device)
         # mask for no_latent & conditional modes
@@ -377,7 +383,8 @@ class ExpDynamight(god_dynamight):
 
 
     def _finetune_step(self, x, feats, batch_idx):
-        x = x.permute(0,2,1).reshape(x.size(0)*x.size(2), x.size(1), 1)
+        if self.num_channels == 1:
+            x = x.permute(0,2,1).reshape(x.size(0)*x.size(2), x.size(1), 1)
         B, L, _ = x.shape
         P        = self.prediction_length
         # optionally mask the future
@@ -545,10 +552,14 @@ class ExpDynamight(god_dynamight):
         dec_zero = torch.zeros_like(by)
         x_in = torch.cat([bx, dec_zero], dim=1)
         B, T, C = x_in.shape
-        x_flat = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+        if self.num_channels == 1:
+            x_flat = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+        else:
+            x_flat = x_in
         # flatten features if used
         if self.use_features and feats is not None:
-            feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
+            if self.num_channels == 1:
+                feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
         # modes
         if self.joint_finetune_mode:
             loss = self._finetune_step(x_flat, feats, batch_idx)
@@ -559,10 +570,13 @@ class ExpDynamight(god_dynamight):
             #self.log("val_pretrain_loss", loss, prog_bar=True)
             #return {"val_pretrain_loss": loss}            
             # — exactly your original pretrain, no extra pad —
-            tk = torch.zeros(B* C,      dtype=torch.long, device=x_flat.device)
+            tk = torch.zeros(x_flat.shape[0],      dtype=torch.long, device=x_flat.device)
             z_k, *enc_k = self.encoder(x_flat, t=tk, features=feats)
             x_recon_k   = self.decoder(z_k,              feats)
-            pred = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
+            if self.num_channels == 1:
+                pred = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
+            else:
+                pred = torch.cat([bx, by], dim=1)
             recon = F.mse_loss(x_recon_k, pred)
             if not torch.isfinite(recon):
                 recon = torch.tensor(2.0, device=recon.device)
@@ -573,7 +587,10 @@ class ExpDynamight(god_dynamight):
         # only keep last prediction_length steps
         preds = pred_full[:, -self.prediction_length:, :]
         # ground truth
-        y_seq = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
+        if self.num_channels == 1:
+            y_seq = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
+        else:
+            y_seq = torch.cat([bx, by], dim=1)
         true = y_seq[:, -self.prediction_length:, :]
         # compute and log metrics
         metrics = self._compute_metrics(preds, true, prefix="val")
@@ -753,11 +770,18 @@ class ExpDynamight(god_dynamight):
         if self.diffusion_mode == "reconstruction":
             x_in = torch.cat([bx, by], dim=1)
         B, T, C = x_in.shape
-        x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+        if self.num_channels == 1:  
+            x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+        else:
+            x = x_in
 
         if self.use_features:
-            feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
-        by = by.permute(0, 2, 1).reshape(B * C, self.prediction_length, 1)
+            if self.num_channels == 1:
+                feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
+        if self.num_channels == 1:
+            by = by.permute(0, 2, 1).reshape(B * C, self.prediction_length, 1)
+        else:
+            by = by
         # Generate predictions depending on mode
         if self.pretrain_mode:
             # autoencoder reconstructs full sequence

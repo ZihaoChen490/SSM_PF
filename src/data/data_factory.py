@@ -83,18 +83,33 @@ def data_provider(args, flag):
     else:
         if args.data.dataset == 'm4':
             drop_last = False
-        data_set = Data(
-            args = args,
-            root_path=args.data.root_path,
-            data_path=args.data.data_path,
-            flag=flag,
-            size=[args.data.context_length, args.data.label_length, args.data.prediction_length],
-            features=args.data.features,
-            target=args.data.target,
-            timeenc=timeenc,
-            freq=freq,
-            seasonal_patterns=args.train.seasonal_patterns
-        )
+        channel_group_size = getattr(args.data, "channel_group_size", 1)
+        if data == "custom":
+            data_set = Data(
+                args = args,
+                root_path=args.data.root_path,
+                data_path=args.data.data_path,
+                flag=flag,
+                size=[args.data.context_length, args.data.label_length, args.data.prediction_length],
+                features=args.data.features,
+                target=args.data.target,
+                timeenc=timeenc,
+                freq=freq,
+                seasonal_patterns=args.train.seasonal_patterns, 
+                channel_group_size=channel_group_size)
+        else:
+            data_set = Data(
+                args = args,
+                root_path=args.data.root_path,
+                data_path=args.data.data_path,
+                flag=flag,
+                size=[args.data.context_length, args.data.label_length, args.data.prediction_length],
+                features=args.data.features,
+                target=args.data.target,
+                timeenc=timeenc,
+                freq=freq,
+                seasonal_patterns=args.train.seasonal_patterns, 
+            )
         # if args.data.features == 'M' and flag.lower() == "train":
         #     data_set = ChannelUnrolledDataset(data_set)
         print(flag, len(data_set))

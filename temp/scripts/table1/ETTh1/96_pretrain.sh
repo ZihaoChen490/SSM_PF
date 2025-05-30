@@ -7,39 +7,44 @@ dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
 target="OT"
-features="S"
+features="M"
 encoder_type="dpvae"
 
 # 超参数
 batch_size=32
-num_batches_per_epoch=100
+num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=4
-max_epochs=1300
+max_epochs=800
 learning_rate=1e-3
 gradient_clip_val=1.0
 
 # 循环 sweep 设置
 for pred_length in 96; do
-  for seed in 71; do
+  for seed in 12; do
     for diffusion_mode in traditional; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
-      OUTDIR=./temp/logs/exp_dynamight/${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_s${seed}_${features}
-      WANDB_NAME=${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_s${seed}_${features}
+      OUTDIR=./temp/logs/exp_dynamight_allch/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
+      WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       mkdir -p "$OUTDIR"
       # 执行训练命令
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
-        --config-path configs/god_dynamight/exp/pretrain/ \
+        --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
-        run_mode=test_pretrain \
+        run_mode=pretrain \
         pretrain.load_pretrain_epochs=null \
+        train.check_val_every_n_epoch=5 \
+        train.eval_every=5 \
         device_config.device=cuda:0 \
         num_features=5 \
+        num_channels=1 \
         device_config.use_multi_gpu=true \
         model.params.use_warmup_padding=false \
+        model.params.enc_in=1 \
+        model.params.c_out=1 \
         train.precision_mode=mixed16 \
         train.use_amp=true \
         device_config.gpu_type=cuda \
