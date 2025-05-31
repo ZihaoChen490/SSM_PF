@@ -26,6 +26,7 @@ model:
 
 
 num_features: 4
+num_channels: 1
 
 # === Data ===
 data:

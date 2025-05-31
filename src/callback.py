@@ -17,6 +17,7 @@ from tqdm import tqdm
 from src.exp.diff_validation import no_latent_vali, cond_vali, ar_vali
 from src.utils.metrics import metric
 from src.sampler.latent_guidance import LatentGuidance
+from src.utils import meta_pretrain, Figure_2_plot_pretrain 
 
 from src.utils.plot_utils import plot_diffusion_outputs, autoregressive_stitching_reconstruction,plot_worst_pretrain_sample
 class GradNormCallback(Callback):
@@ -715,6 +716,7 @@ class EvalExpPretrainCallback(Callback):
                         z, *_ = pl_module.encoder(x_chunk, t=t0, features=f)
                         out   = pl_module.decoder(z, f)
                         out   = out[:, -self.prediction_length:, :]           # [B*B_chunk, pred_len, 1]
+                        
                     else:
                         if pl_module.diffusion_mode == "autoregressive":
                             out = ar_vali(pl_module, x_chunk, f)
