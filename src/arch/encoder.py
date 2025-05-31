@@ -81,8 +81,6 @@ class DynamightEncoder(nn.Module):
         residual_block="s4",
         dropout=0.0,
         init_skip=False,
-        fourier_hidden_dim=32,
-        fourier_output_dim=32
     ):
         super().__init__()
         self.num_components = num_components
@@ -96,20 +94,13 @@ class DynamightEncoder(nn.Module):
         # self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
         # # 融合层（可选）
         # self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
-        
-        # 下面三个线性层分别用于输出混合模型参数：
-        # 输出混合权重的 logits，shape: [B, num_components]
         self.pi_linear = nn.Linear(output_dim, num_components)
         init.constant_(self.pi_linear.bias, -math.log(self.num_components))
         # 输出均值，输出维度为 num_components * latent_dim
         self.mu_linear = nn.Linear(output_dim, num_components * output_dim)
         # 输出对数方差，输出维度为 num_components * latent_dim
         self.log_var_linear = nn.Linear(output_dim, num_components * output_dim)
-        for lin in (self.pi_linear, self.mu_linear, self.log_var_linear):
-            init.xavier_uniform_(lin.weight, gain=1e-2)
-    # 3) Biases for μ start at 0, for log-var start slightly negative => σ≈0.6
-        init.zeros_(self.mu_linear.bias)
-        init.constant_(self.log_var_linear.bias, -1.0)
+
     def forward(self, x, t, features=None):
         """
         x: [B, T, input_dim]

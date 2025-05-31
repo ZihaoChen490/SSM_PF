@@ -22,7 +22,7 @@ model:
     use_warmup_padding: false      # toggle on/off the warm-up pad behavior
     warmup_padding_epochs: 3      # number of epochs to apply padding
 
-
+num_channels: 7
 num_features: 4
 
 # === Data ===
@@ -42,7 +42,7 @@ data:
   num_batches_per_epoch:  100
   embed: timeF
   augmentation_ratio:     0
-
+  channel_group_size: 1
 # === Training ===
 train:
   max_epochs:             5000
@@ -57,6 +57,9 @@ train:
   inverse:                false
   use_dtw:                false
   precision_mode:         float32
+  check_val_every_n_epoch: 2
+  eval_every: 5
+
 
 pretrain:
   epochs:  100

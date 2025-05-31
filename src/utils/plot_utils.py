@@ -136,13 +136,9 @@ def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=N
         out_dir.mkdir(parents=True, exist_ok=True)
         fname = out_dir / f"meta_pretrain_epoch{model.current_epoch:03d}_{item_id}.png"
         fig.savefig(fname, dpi=150)
-        plt.close(fig)
-
         # log to wandb
-        wandb.log({f"meta_pretrain/{item_id}": wandb.Image(str(fname),
-                    caption=f"Epoch {model.current_epoch} / {item_id}")})
-
-
+        wandb.log({f"meta_pretrain/{item_id}": wandb.Image(fig, caption=f"Epoch {model.current_epoch} / {item_id}")})
+        plt.close(fig)
 
 def Figure_2_plot_pretrain(
     model,
