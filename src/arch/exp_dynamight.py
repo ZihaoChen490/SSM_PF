@@ -566,27 +566,25 @@ class ExpDynamight(god_dynamight):
             self.log("val_finetune_loss", loss, prog_bar=True)
             return {"val_finetune_loss": loss}
         if self.pretrain_mode:
-            #loss = self._pretrain_step(x_flat, feats, batch_idx)
-            #self.log("val_pretrain_loss", loss, prog_bar=True)
-            #return {"val_pretrain_loss": loss}            
-            # — exactly your original pretrain, no extra pad —
-            t = torch.zeros(x_flat.shape[0],      dtype=torch.long, device=x_flat.device)
-            z_k, *enc_k = self.encoder(x_flat, t=t, features=feats)
-            x_recon_k   = self.decoder(z_k,              feats)
             if self.num_channels == 1:
-                pred = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
+                x_unmasked = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
             else:
-                pred = torch.cat([bx, by], dim=1)
-            recon_loss = F.mse_loss(x_recon_k, pred)
-            if not torch.isfinite(recon_loss):
-                recon_loss = torch.tensor(2.0, device=recon_loss.device)
-            if self.current_epoch>2 and batch_idx==1:
                 x_unmasked = torch.cat([bx, by], dim=1)
-                x_recon = x_recon_k
-                meta_pretrain(self, x_unmasked, x_recon,recon_loss , batch, batch_idx, t, features=feats)
-                Figure_2_plot_pretrain(self, x_unmasked, x_recon, feats)
-            self.log("val_pretrain_loss", recon_loss, prog_bar=True)
-            return {"val_pretrain_loss": recon_loss}
+            
+            loss = self._pretrain_step(x_unmasked, feats, batch_idx)
+
+            if not torch.isfinite(loss):
+                loss = torch.tensor(2.0, device=loss.device)
+            if self.current_epoch>1 and batch_idx==1:
+                # — exactly your original pretrain, no extra pad —
+                t = torch.zeros(x_flat.shape[0],      dtype=torch.long, device=x_flat.device)
+                z_k, *enc_k = self.encoder(x_flat, t=t, features=feats)
+                x_recon_k   = self.decoder(z_k,              feats)
+                recon_loss = F.mse_loss(x_recon_k, x_unmasked)
+                meta_pretrain(self, x_unmasked, x_recon_k,recon_loss , batch, batch_idx, t, features=feats)
+                Figure_2_plot_pretrain(self, x_unmasked, x_recon_k, feats)
+            self.log("val_pretrain_loss", loss, prog_bar=True)
+            return {"val_pretrain_loss": loss}       
         # diffusion modes
         pred_full = self._predict(x_flat, feats)
         # only keep last prediction_length steps
