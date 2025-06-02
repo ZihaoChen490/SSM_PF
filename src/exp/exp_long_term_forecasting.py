@@ -272,13 +272,13 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             verbose=True, )
         #cbs += [ckpt_cb, RichProgressBar()]
         cbs += [ckpt_cb]
-        if self.args.train.use_amp:
-            early_cb = PLEarlyStopping(
-                monitor=monitor,
-                patience=self.args.train.get('patience', 2),
-                mode='min', verbose=True
-            )
-            cbs.append(early_cb)
+        # if self.args.train.use_amp:
+        #     early_cb = PLEarlyStopping(
+        #         monitor=monitor,
+        #         patience=self.args.train.get('patience', 2),
+        #         mode='min', verbose=True
+        #     )
+        #     cbs.append(early_cb)
 
         wandb_logger = None
         if self.args.wandb.enable:

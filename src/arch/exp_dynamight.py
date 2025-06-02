@@ -8,6 +8,7 @@ from src.exp.diff_validation import no_latent_vali, cond_vali, ar_vali, no_laten
 import pytorch_lightning as pl
 import torch.nn.functional as F
 from src.utils.plot_utils import Figure_2_plot_pretrain, meta_pretrain, Figure_3_plot_diffusion
+import random
 
 
 
@@ -567,18 +568,18 @@ class ExpDynamight(god_dynamight):
                 x_unmasked = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
             else:
                 x_unmasked = torch.cat([bx, by], dim=1)
-            
             loss = self._pretrain_step(x_unmasked, feats, batch_idx)
-            if batch_idx==1:
-                # — exactly your original pretrain, no extra pad —
-                t = torch.zeros(x_flat.shape[0],      dtype=torch.long, device=x_flat.device)
+            if batch_idx == 2:
+                t = torch.zeros(x_flat.shape[0], dtype=torch.long, device=x_flat.device)
                 z_k, *enc_k = self.encoder(x_flat, t=t, features=feats)
-                x_recon_k   = self.decoder(z_k,              feats)
+                x_recon_k = self.decoder(z_k, feats)
                 recon_loss = F.mse_loss(x_recon_k, x_unmasked)
-                meta_pretrain(self, x_unmasked, x_recon_k,recon_loss , batch, batch_idx, t, features=feats)
+
+                # Your existing logging utilities
+                meta_pretrain(self, x_unmasked, x_recon_k, recon_loss, batch, batch_idx, t, features=feats)
                 Figure_2_plot_pretrain(self, x_unmasked, x_recon_k, feats)
-            self.log("val_pretrain_loss", loss, prog_bar=True)
-            return {"val_pretrain_loss": loss}       
+            self.log("val_pretrain_loss", loss, on_epoch=True, on_step=False)
+            return {"val_pretrain_loss": loss}    
         # diffusion modes
         pred_full = self._predict(x_flat, feats)
         # only keep last prediction_length steps
