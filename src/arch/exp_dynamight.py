@@ -559,7 +559,8 @@ class ExpDynamight(god_dynamight):
             if self.num_channels == 1:
                 feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
                 feats = feats.clone()
-                feats[:, -self.prediction_length:, -1] = 0.0   # pad (future) steps → mask=0        if self.joint_finetune_mode:
+                feats[:, -self.prediction_length:, -1] = 0.0   # pad (future) steps → mask=0        
+        if self.joint_finetune_mode:
             loss = self._finetune_step(x_flat, feats, batch_idx)
             self.log("val_finetune_loss", loss, prog_bar=True)
             return {"val_finetune_loss": loss}
@@ -578,7 +579,7 @@ class ExpDynamight(god_dynamight):
                 # Your existing logging utilities
                 meta_pretrain(self, x_unmasked, x_recon_k, recon_loss, batch, batch_idx, t, features=feats)
                 Figure_2_plot_pretrain(self, x_unmasked, x_recon_k, feats)
-            self.log("val_pretrain_loss", loss, on_epoch=True, on_step=False)
+            self.log("val_pretrain_loss", loss)
             return {"val_pretrain_loss": loss}    
         # diffusion modes
         pred_full = self._predict(x_flat, feats)
