@@ -17,13 +17,13 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=4
-max_epochs=2000
+max_epochs=800
 learning_rate=1e-3
 gradient_clip_val=1.0
 
 # 循环 sweep 设置
 for pred_length in 96; do
-  for seed in 21; do
+  for seed in 22; do
     for diffusion_mode in traditional; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name

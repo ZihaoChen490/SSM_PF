@@ -21,7 +21,7 @@ for pred_length in 96 192 336 720; do
   mkdir -p "$OUTDIR"
 
   CUDA_VISIBLE_DEVICES=${device_id} python run.py \
-      --config-path configs/god_dynamight/exp/pretrain/ \
+      --config-path configs/exp/pretrain/ \
       --config-name train_ETTm1 \
       run_mode=pretrain \
       train.precision_mode=mixed16 \
@@ -45,9 +45,9 @@ for pred_length in 96 192 336 720; do
       model.params.dropout=0.1 \
       model.params.use_features=true \
       model.params.num_components=7 \
-      train.max_epochs=2000 \
+      train.max_epochs=800 \
       train.use_amp=true \
-      pretrain.epochs=2000 \
+      pretrain.epochs=800 \
       diffusion.epochs=10 \
       finetune.epochs=10 \
       train.learning_rate=1e-3 \
@@ -58,7 +58,7 @@ for pred_length in 96 192 336 720; do
       data.data_path=${data_path} \
       data.target=${target} \
       data.features=${features} \
-      > "$OUTDIR/train_${pred_length}.log" 2>&1 &
+      > "$OUTDIR/train_${pred_length}.log" 2>&1
 done
 
 wait
