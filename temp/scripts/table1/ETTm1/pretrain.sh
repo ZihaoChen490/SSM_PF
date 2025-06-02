@@ -2,7 +2,7 @@
 
 # 设置基础参数
 context_length=96
-seed=69
+seed=68
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm1.csv"
 target="OT"
@@ -10,7 +10,7 @@ features="M"
 dataset="ETTm1"
 
 # GPU and prediction length assignment
-declare -A GPU_MAP=( [96]=4 [192]=5 [336]=6 [720]=7 )
+declare -A GPU_MAP=( [96]=0 [192]=1 [336]=2 [720]=3 )
 
 for pred_length in 96 192 336 720; do
 
@@ -38,7 +38,7 @@ for pred_length in 96 192 336 720; do
       data.batch_size=32 \
       data.context_length=${context_length} \
       data.prediction_length=${pred_length} \
-      data.num_batches_per_epoch=200 \
+      data.num_batches_per_epoch=null \
       model.type=exp_dynamight \
       model.params.hidden_size=128 \
       model.params.num_layers=4 \

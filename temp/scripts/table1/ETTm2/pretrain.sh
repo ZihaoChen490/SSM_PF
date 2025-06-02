@@ -2,7 +2,7 @@
 
 # 设置基础参数
 context_length=96
-seed=69
+seed=23
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm2.csv"
 target="OT"
@@ -21,9 +21,9 @@ for pred_length in 96 192 336 720; do
   mkdir -p "$OUTDIR"
 
   CUDA_VISIBLE_DEVICES=${device_id} python run.py \
-      --config-path configs/god_dynamight/exp/pretrain/ \
+      --config-path configs/exp/pretrain/ \
       --config-name train_ETTm2 \
-      run_mode=pretrain \
+      run_mode=test_pretrain \
       train.precision_mode=mixed16 \
       num_features=5 \
       pretrain.load_pretrain_epochs=null \
@@ -35,7 +35,7 @@ for pred_length in 96 192 336 720; do
       seed=${seed} \
       data.dataset=${dataset} \
       wandb.name=ETTm2_pred${pred_length}_cont${context_length}_s${seed}_${features} \
-      data.batch_size=32 \
+      data.batch_size=16 \
       data.context_length=${context_length} \
       data.prediction_length=${pred_length} \
       data.num_batches_per_epoch=200 \
@@ -45,9 +45,9 @@ for pred_length in 96 192 336 720; do
       model.params.dropout=0.1 \
       model.params.use_features=true \
       model.params.num_components=7 \
-      train.max_epochs=2000 \
+      train.max_epochs=400 \
       train.use_amp=true \
-      pretrain.epochs=2000 \
+      pretrain.epochs=400 \
       diffusion.epochs=10 \
       finetune.epochs=10 \
       train.learning_rate=1e-3 \

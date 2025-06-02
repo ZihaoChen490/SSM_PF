@@ -266,7 +266,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             filename=f"{mode}-best",
             monitor=monitor, mode='min', save_top_k=1,
             verbose=True, )
-        cbs += [ckpt_cb, RichProgressBar()]
+        #cbs += [ckpt_cb, RichProgressBar()]
+        cbs += [ckpt_cb]
         if self.args.train.use_amp:
             early_cb = PLEarlyStopping(
                 monitor=monitor,
@@ -314,6 +315,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             limit_val_batches=limit_val,
             limit_train_batches=limit_train,
             amp_backend = "native" if self.precision_mode == "mixed16" else None,
+            enable_progress_bar=False,
         )
         if resume_ckpt and self._load_checkpoint(resume_ckpt):
             # resume training
