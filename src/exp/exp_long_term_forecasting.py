@@ -26,7 +26,7 @@ from typing import Union
 from src.sampler.latent_guidance import LatentGuidance
 from pytorch_lightning.plugins.precision import NativeMixedPrecisionPlugin
 from torch.cuda.amp import GradScaler
-
+import wandb
 
 class CustomNativeMixedPrecisionPlugin(NativeMixedPrecisionPlugin):
     def __init__(self, precision: int, device: torch.device):
@@ -51,6 +51,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             "float64": 64,     # full fp64
             "mixed16": 16,     # AMP fp16
         }
+        wandb.init(
+            entity=self.args.wandb.entity,
+            project=self.args.wandb.project,
+            name=f"{self.args.wandb.name}-{self.args.model.type}")
 
         
     def _build_model(self) -> torch.nn.Module:

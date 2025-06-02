@@ -575,7 +575,7 @@ class ExpDynamight(god_dynamight):
 
             if not torch.isfinite(loss):
                 loss = torch.tensor(2.0, device=loss.device)
-            if self.current_epoch>1 and batch_idx==1:
+            if batch_idx==1:
                 # — exactly your original pretrain, no extra pad —
                 t = torch.zeros(x_flat.shape[0],      dtype=torch.long, device=x_flat.device)
                 z_k, *enc_k = self.encoder(x_flat, t=t, features=feats)

@@ -18,6 +18,8 @@ import matplotlib.pyplot as plt
 import torch
 from pathlib import Path
 import wandb
+import torch.distributed as dist
+
 
 
 def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=None, zt=None, x_noisy=None):
@@ -288,9 +290,26 @@ def Figure_2_plot_pretrain(
 
     # save & log
     out_path = save_dir / f"Figure_2_pretrain_epoch_{model.current_epoch:04d}.png"
-    fig.savefig(str(out_path))
-    wandb.log({f"Figure_2_pretrain": wandb.Image(str(out_path))})
-    plt.close(fig)
+    if dist.is_initialized():
+        rank = dist.get_rank()
+    else:
+        rank = 0
+
+    # Only rank 0 saves and logs
+    if rank == 0:
+        fig.savefig(str(out_path), bbox_inches='tight', dpi=150)
+        plt.close(fig)
+
+        try:
+            wandb.log({f"Figure_2_pretrain": wandb.Image(str(out_path))})
+        except Exception as e:
+            print(f"WandB logging failed for image {out_path}: {e}")
+    else:
+        plt.close(fig)
+
+    # Barrier synchronization ensures all processes wait for rank 0 to finish saving
+    if dist.is_initialized():
+        dist.barrier()
 
 
 
