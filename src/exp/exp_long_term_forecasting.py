@@ -484,10 +484,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
     def _lightning_test(self, test_loader):
         """Use Trainer.test for large datasets."""
         # build a short‐lived trainer
-        cbs = [RichProgressBar()]
+        #cbs = [RichProgressBar()]
         trainer = pl.Trainer(
             default_root_dir=self.save_dir,
-            callbacks=cbs,
+            #callbacks=cbs,
             accelerator='gpu' if torch.cuda.is_available() else None,
             devices=(len(self.args.device_config.devices.split(',')) 
                      if self.args.device_config.use_multi_gpu 

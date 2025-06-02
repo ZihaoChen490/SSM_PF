@@ -177,20 +177,17 @@ class ExpDynamight(god_dynamight):
                 #feats shape is [B*L, L, F], last dim is the mask channel
                 feats = feats.clone()
                 feats[:, -P:, -1] = 0.0   # pad (future) steps → mask=0
-            t0 = torch.full((B,), self.timesteps - 1, dtype=torch.long, device=x.device)
             tk = torch.zeros(B,      dtype=torch.long, device=x.device)
-
             z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
             x_recon_k   = self.decoder(z_k,              feats)
 
             recon = F.mse_loss(x_recon_k, x)
-            adv   = self._adv_loss(x, x_recon_k, tk, feats)
-            warmup_epochs = 1000
-            alpha = min(0.05, self.current_epoch / warmup_epochs)
+            adv   = self.adv_weight * self._adv_loss(x, x_recon_k, tk, feats)
+            # warmup_epochs = 1000
+            # alpha = min(0.05, self.current_epoch / warmup_epochs)
             mu_k, log_var_k = enc_k[-2], enc_k[-1]
-            kl    = self._kl_loss(enc_k, mu_k, log_var_k)
-
-            loss  = recon + self.adv_weight* alpha * adv + 0.2 * kl
+            kl    = 0.8 * self._kl_loss(enc_k, mu_k, log_var_k)
+            loss  = recon +  adv +  kl
             self._log_pretrain(recon, adv, kl)
             return loss
         # — otherwise, the 96→96 warm-up padded version —
@@ -560,8 +557,8 @@ class ExpDynamight(god_dynamight):
         if self.use_features and feats is not None:
             if self.num_channels == 1:
                 feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
-        # modes
-        if self.joint_finetune_mode:
+                feats = feats.clone()
+                feats[:, -self.prediction_length:, -1] = 0.0   # pad (future) steps → mask=0        if self.joint_finetune_mode:
             loss = self._finetune_step(x_flat, feats, batch_idx)
             self.log("val_finetune_loss", loss, prog_bar=True)
             return {"val_finetune_loss": loss}
@@ -572,9 +569,6 @@ class ExpDynamight(god_dynamight):
                 x_unmasked = torch.cat([bx, by], dim=1)
             
             loss = self._pretrain_step(x_unmasked, feats, batch_idx)
-
-            if not torch.isfinite(loss):
-                loss = torch.tensor(2.0, device=loss.device)
             if batch_idx==1:
                 # — exactly your original pretrain, no extra pad —
                 t = torch.zeros(x_flat.shape[0],      dtype=torch.long, device=x_flat.device)
