@@ -95,7 +95,7 @@ class DynamightEncoder(nn.Module):
         # # 融合层（可选）
         # self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
         self.pi_linear = nn.Linear(output_dim, num_components)
-        init.constant_(self.pi_linear.bias, -math.log(self.num_components))
+        #init.constant_(self.pi_linear.bias, -math.log(self.num_components))
         # 输出均值，输出维度为 num_components * latent_dim
         self.mu_linear = nn.Linear(output_dim, num_components * output_dim)
         # 输出对数方差，输出维度为 num_components * latent_dim
@@ -359,7 +359,6 @@ class TransformerEncoder(nn.Module):
         dropout:             float = 0.1,
     ):
         super().__init__()
-        latent_dim = 1
         self.latent_dim     = latent_dim
         self.num_components = num_components
         # 1) project raw features → model dimension
