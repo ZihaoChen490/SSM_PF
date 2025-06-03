@@ -8,7 +8,7 @@ data_path="ETTm1.csv"
 target="OT"
 features="M"
 dataset="ETTm1"
-
+run_mode="test_pretrain"
 # GPU and prediction length assignment
 declare -A GPU_MAP=( [96]=0 [192]=1 [336]=2 [720]=3 )
 
@@ -16,14 +16,14 @@ for pred_length in 96 192 336 720; do
 
   device_id=${GPU_MAP[$pred_length]}
 
-  echo "Running pretraining with prediction_length=${pred_length} on GPU ${device_id}"
   OUTDIR=./temp/logs/exp_dynamight/ETTm1_pred${pred_length}_cont${context_length}_s${seed}_${features}
   mkdir -p "$OUTDIR"
-
+  echo "Running: pred_len=${pred_length}, seed=${seed}, device_id=${device_id}"
+  echo "OUTDIR=${OUTDIR}, run_mode=${run_mode}"
   CUDA_VISIBLE_DEVICES=${device_id} python run.py \
       --config-path configs/exp/pretrain/ \
       --config-name train_ETTm1 \
-      run_mode=pretrain \
+      run_mode=${run_mode} \
       train.precision_mode=mixed16 \
       num_features=5 \
       pretrain.load_pretrain_epochs=null \
@@ -58,7 +58,7 @@ for pred_length in 96 192 336 720; do
       data.data_path=${data_path} \
       data.target=${target} \
       data.features=${features} \
-      > "$OUTDIR/train_${pred_length}.log" 2>&1
+      > "$OUTDIR/${run_mode}_${pred_length}.log" 2>&1
 done
 
 wait
