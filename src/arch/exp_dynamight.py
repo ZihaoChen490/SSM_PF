@@ -116,35 +116,35 @@ class ExpDynamight(god_dynamight):
 
 
     def _extract_features(self, batch, mask: bool = False):
-        # 0) pull everything onto the right device
         bx, by, bxm, bym = (b.to(self.device) for b in batch)
-
-        # 1) get model dtype and cast
+        # 1) cast to model dtype
         model_dtype = next(self.parameters()).dtype
-        bx, by = bx.to(model_dtype), by.to(model_dtype)
+        bx = bx.to(model_dtype)
+        by = by.to(model_dtype)
+        # 2) if no extra “mask‐channel” features are needed, return early
         if not (self.use_features and bxm is not None):
             return bx, by, bxm, bym, None
-
-        bxm, bym = bxm.to(model_dtype), bym.to(model_dtype)
-        # 2) time‐concatenate your base features
-        base_feats = torch.cat([bxm, bym], dim=1)  # shape [B, T_ctx+T_pred, F]
-        # 3) build the mask channel
+        bxm = bxm.to(model_dtype)
+        bym = bym.to(model_dtype)
+        # 3) concatenate dynamic features along time
+        #    base_feats shape = [B, T_ctx+T_pred, F_base]
+        base_feats = torch.cat([bxm, bym], dim=1)
         B, T_ctx, _ = bxm.shape
         T_pred      = bym.shape[1]
         if mask:
-            # 1 in context, 0 in future
+            # context = 1, future = 0
             ctx_mask = torch.ones((B, T_ctx, 1), device=bx.device, dtype=model_dtype)
             ftr_mask = torch.zeros((B, T_pred, 1), device=bx.device, dtype=model_dtype)
             mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1)
         else:
-            # all 1s
             T_total = T_ctx + T_pred
             mask_feat = torch.ones((B, T_total, 1), device=bx.device, dtype=model_dtype)
-        # 4) append mask as an extra feature dimension
+        # 4) append mask as an extra feature column if num_features == 5,
+        #    otherwise leave base_feats as is
         if self.num_features == 4:
-            feats =base_feats
-        elif self.num_features == 5:
-            feats = torch.cat([base_feats, mask_feat], dim=2)  # now F+1 channels
+            feats = base_feats
+        else:  # num_features == 5
+            feats = torch.cat([base_feats, mask_feat], dim=2)
         return bx, by, bxm, bym, feats
 
     def training_step(self, batch, batch_idx):
@@ -557,9 +557,7 @@ class ExpDynamight(god_dynamight):
         # flatten features if used
         if self.use_features and feats is not None:
             if self.num_channels == 1:
-                feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
-                feats = feats.clone()
-                feats[:, -self.prediction_length:, -1] = 0.0   # pad (future) steps → mask=0        
+                feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2]) 
         if self.joint_finetune_mode:
             loss = self._finetune_step(x_flat, feats, batch_idx)
             self.log("val_finetune_loss", loss, prog_bar=True)
@@ -569,7 +567,12 @@ class ExpDynamight(god_dynamight):
                 x_unmasked = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
             else:
                 x_unmasked = torch.cat([bx, by], dim=1)
+
+
             loss = self._pretrain_step(x_unmasked, feats, batch_idx)
+
+
+
             if batch_idx == 2:
                 t = torch.zeros(x_flat.shape[0], dtype=torch.long, device=x_flat.device)
                 z_k, *enc_k = self.encoder(x_flat, t=t, features=feats)
