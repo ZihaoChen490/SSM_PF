@@ -20,21 +20,22 @@ num_components=4
 max_epochs=800
 learning_rate=1e-3
 gradient_clip_val=1.0
-
+run_mode="test_pretrain"
 # 循环 sweep 设置
 for pred_length in 96; do
   for seed in 22; do
     for diffusion_mode in traditional; do
-      echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight_allch/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       mkdir -p "$OUTDIR"
+      echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
+      echo "OUTDIR=${OUTDIR},run_mode=${run_mode}"
       # 执行训练命令
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
-        run_mode=pretrain \
+        run_mode=${run_mode} \
         pretrain.load_pretrain_epochs=null \
         train.check_val_every_n_epoch=5 \
         train.eval_every=5 \

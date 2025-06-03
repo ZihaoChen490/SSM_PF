@@ -736,7 +736,7 @@ class god_dynamight(pl.LightningModule):
     def mask_prob(self):
         max_epochs = float(self.trainer.max_epochs)
         start_mask = 0.3
-        end_mask   = 0.95
+        end_mask   = 0.66
         cycles     = 1
 
         period     = max_epochs / cycles       # epochs per full cycle
