@@ -735,19 +735,19 @@ class god_dynamight(pl.LightningModule):
 
     def mask_prob(self):
         max_epochs = float(self.trainer.max_epochs)
-        start_mask = 0.3
         end_mask   = 0.66
-        cycles     = 1
-
-        period     = max_epochs / cycles       # epochs per full cycle
-        rise_len   = period / 2.0              # how many epochs to rise
-        e          = float(self.current_epoch) % period
-
-        if e < rise_len:
-            # ramp up from start_mask → end_mask
-            return start_mask + (end_mask - start_mask) * (e / rise_len)
+        phase1 = max_epochs / 3.0
+        phase2 = max_epochs / 3.0
+        phase3 = max_epochs - phase1 - phase2  # should also equal max_epochs/3
+        e = float(self.current_epoch)
+        if e < phase1:
+            return 0.0
+        elif e < phase1 + phase2:
+            # Phase 2: linearly ramp from 0.0 to end_mask
+            t = (e - phase1) / phase2
+            return end_mask * t
         else:
-            # hold at end_mask until the cycle resets
+            # Phase 3: hold at end_mask
             return end_mask
         
     def joint_training_step(self, batch, batch_idx):
