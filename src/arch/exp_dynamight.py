@@ -581,7 +581,7 @@ class ExpDynamight(god_dynamight):
             # d) Run encoder→decoder on the masked input
             tk = torch.zeros(x_masked.shape[0], dtype=torch.long, device=x_masked.device)
             z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats_masked)
-            x_recon_k   = self.decoder(z_k, features=feats_masked)
+            x_recon_k   = self.decoder(z_k, feats_masked)
             # e) Compute MSE *only* on the last P timesteps of the reconstruction
             #      compare x_recon_k[:, -P:, :] against x_unmasked[:, -P:, :]
             loss = F.mse_loss(x_recon_k[:, -P:, :], x_unmasked[:, -P:, :])
