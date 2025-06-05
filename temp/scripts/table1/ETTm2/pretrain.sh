@@ -2,7 +2,7 @@
 
 # 设置基础参数
 context_length=96
-seed=25
+seed=23
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm2.csv"
 target="OT"
@@ -24,7 +24,7 @@ for pred_length in 96 192 336 720; do
       --config-path configs/exp/pretrain/ \
       --config-name train_ETTm2 \
       run_mode=${run_mode} \
-      train.precision_mode=mixed16 \
+      train.precision_mode=float32 \
       num_features=5 \
       pretrain.load_pretrain_epochs=null \
       model.params.use_warmup_padding=false \
@@ -35,7 +35,7 @@ for pred_length in 96 192 336 720; do
       seed=${seed} \
       data.dataset=${dataset} \
       wandb.name=ETTm2_pred${pred_length}_cont${context_length}_s${seed}_${features} \
-      data.batch_size=32 \
+      data.batch_size=16 \
       data.context_length=${context_length} \
       data.prediction_length=${pred_length} \
       data.num_batches_per_epoch=null \
@@ -45,9 +45,9 @@ for pred_length in 96 192 336 720; do
       model.params.dropout=0.1 \
       model.params.use_features=true \
       model.params.num_components=7 \
-      train.max_epochs=800 \
-      train.use_amp=true \
-      pretrain.epochs=800 \
+      train.max_epochs=300 \
+      train.use_amp=false \
+      pretrain.epochs=300 \
       diffusion.epochs=10 \
       finetune.epochs=10 \
       train.learning_rate=1e-3 \

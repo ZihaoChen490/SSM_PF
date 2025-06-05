@@ -736,20 +736,24 @@ class god_dynamight(pl.LightningModule):
     def mask_prob(self):
         max_epochs = float(self.trainer.max_epochs)
         end_mask   = 0.66
-        phase1 = max_epochs / 3.0
-        phase2 = max_epochs / 3.0
-        phase3 = max_epochs - phase1 - phase2  # should also equal max_epochs/3
+        # define each phase as a fraction of max_epochs
+        phase1 = 0.2 * max_epochs   # first 20% of training → mask = 0
+        phase2 = 0.5 * max_epochs   # next 50% of training → linearly ramp up
+        # remaining 30%             # last 30% of training → hold at end_mask
         e = float(self.current_epoch)
         if e < phase1:
+            # Phase 1 (0% → 20%): no masking
             return 0.0
+
         elif e < phase1 + phase2:
-            # Phase 2: linearly ramp from 0.0 to end_mask
+            # Phase 2 (20% → 70%): ramp linearly from 0 → end_mask
             t = (e - phase1) / phase2
             return end_mask * t
+
         else:
-            # Phase 3: hold at end_mask
+            # Phase 3 (70% → 100%): hold at end_mask
             return end_mask
-        
+            
     def joint_training_step(self, batch, batch_idx):
         # 1. VAE encode
         x, _, features = self._extract_features(batch)

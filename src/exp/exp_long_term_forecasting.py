@@ -144,26 +144,47 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                                 .reshape(B * C, feats.shape[2], feats.shape[3])
                 else:
                     feats = None
+                if self.args.train.use_amp:
+                    with torch.cuda.amp.autocast():
+                        # run the right forward pass
+                        if mode == "pretrain":
+                            t0 = torch.zeros(x_flat.size(0), dtype=torch.long, device=self.device)
+                            z, *_ = self.model.encoder(x_flat, t=t0, features=feats)
+                            out = self.model.decoder(z, feats)
 
-                # run the right forward pass
-                if mode == "pretrain":
-                    t0 = torch.zeros(x_flat.size(0), dtype=torch.long, device=self.device)
-                    z, *_ = self.model.encoder(x_flat, t=t0, features=feats)
-                    out = self.model.decoder(z, features=feats)
+                        elif mode in ("diffusion", "finetune"):
+                            dm = self.model.diffusion_mode
+                            if dm == "conditional":
+                                out = cond_vali(self.model, x_flat, feats)
+                            elif dm == "autoregressive":
+                                out = ar_vali(self.model, x_flat, feats)
+                            elif dm == "no_latent":
+                                out = no_latent_vali(self.model, x_flat, feats)
+                            else:
+                                raise ValueError(f"Unsupported diffusion mode: {dm}")
 
-                elif mode in ("diffusion", "finetune"):
-                    dm = self.model.diffusion_mode
-                    if dm == "conditional":
-                        out = cond_vali(self.model, x_flat, feats)
-                    elif dm == "autoregressive":
-                        out = ar_vali(self.model, x_flat, feats)
-                    elif dm == "no_latent":
-                        out = no_latent_vali(self.model, x_flat, feats)
-                    else:
-                        raise ValueError(f"Unsupported diffusion mode: {dm}")
-
+                        else:
+                            raise ValueError(f"Unknown mode: {mode}")
                 else:
-                    raise ValueError(f"Unknown mode: {mode}")
+                    # run the right forward pass
+                    if mode == "pretrain":
+                        t0 = torch.zeros(x_flat.size(0), dtype=torch.long, device=self.device)
+                        z, *_ = self.model.encoder(x_flat, t=t0, features=feats)
+                        out = self.model.decoder(z, feats)
+
+                    elif mode in ("diffusion", "finetune"):
+                        dm = self.model.diffusion_mode
+                        if dm == "conditional":
+                            out = cond_vali(self.model, x_flat, feats)
+                        elif dm == "autoregressive":
+                            out = ar_vali(self.model, x_flat, feats)
+                        elif dm == "no_latent":
+                            out = no_latent_vali(self.model, x_flat, feats)
+                        else:
+                            raise ValueError(f"Unsupported diffusion mode: {dm}")
+
+                    else:
+                        raise ValueError(f"Unknown mode: {mode}")
 
                 # keep only the last prediction_length steps
                 out = out[:, -self.args.data.prediction_length :, :]
@@ -318,7 +339,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             plugins=[plugin],
             limit_val_batches=limit_val,
             limit_train_batches=limit_train,
-            amp_backend = "native" if self.precision_mode == "mixed16" else None,
+            amp_backend = "native" if self.args.train.use_amp else None,
+            gradient_clip_algorithm="norm",
             enable_progress_bar=False,
         )
         if resume_ckpt and self._load_checkpoint(resume_ckpt):
@@ -346,64 +368,82 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         for bx, by, x_mark, y_mark in test_loader:
             bx, by = bx.to(self.device), by.to(self.device)
             x_mark, y_mark = x_mark.to(self.device), y_mark.to(self.device)
-            # build input
+
+            # build input exactly as before…
             dec_inp = torch.zeros_like(by[:, -self.args.data.prediction_length:, :])
             x_in = torch.cat([bx, dec_inp], dim=1)
             if self.model.diffusion_mode == "reconstruction":
                 x_in = torch.cat([bx, by], dim=1)
+
             B, T, C = x_in.shape
             if self.model.num_channels == 1:
                 x = x_in.permute(0,2,1).reshape(B*C, T, 1)
             else:
                 x = x_in
+
+            # assemble feats exactly as before…
             if self.model.use_features:
                 feats = torch.cat([x_mark, y_mark], dim=1)
-                B_feat, T_feat, F_feat = feats.shape              
-                    # 1 in context, 0 in future
-                if self.args.num_features==4:
+                Bf, Tf, Ff = feats.shape
+                if self.args.num_features == 4:
                     if self.model.num_channels == 1:
-                        feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B_feat*C, T_feat, F_feat)      
-
+                        feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(Bf*C, Tf, Ff)
                 else:
-                    ctx_mask = torch.ones((B_feat, self.model.context_length, 1),
-                                        device=feats.device, dtype=feats.dtype)
-                    ftr_mask = torch.zeros((B_feat, self.model.prediction_length, 1),
-                                        device=feats.device, dtype=feats.dtype)
-                    mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1) # [B, T, 1]                    
-                    feats = torch.cat([feats, mask_feat], dim=2)  # now F+1 channels
+                    ctx_mask = torch.ones((Bf, self.model.context_length, 1),
+                                           device=feats.device, dtype=feats.dtype)
+                    ftr_mask = torch.zeros((Bf, self.model.prediction_length, 1),
+                                           device=feats.device, dtype=feats.dtype)
+                    mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1)  # [B, T, 1]
+                    feats = torch.cat([feats, mask_feat], dim=2)       # now F+1 channels
                     if self.model.num_channels == 1:
-                        # expand to match num_channels
-                        feats = (feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B_feat*C, T_feat, F_feat+1))
+                        feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(Bf*C, Tf, Ff+1)
             else:
                 feats = None
 
-            if self.model.pretrain_mode:
-                x = x.to(self.model.dtype)
-                feats = feats.to(self.model.dtype) if feats is not None else None
-                t0 = torch.zeros(x.size(0), dtype=torch.long, device=self.device)
-                z, *_ = self.model.encoder(x, t=t0, features=feats)
-                out   = self.model.decoder(z, feats)
+            # — WRAP ONLY THE FORWARD PASS IN autocast() WHEN use_amp=True —
+            if self.args.train.use_amp:
+                with torch.cuda.amp.autocast():
+                    if self.model.pretrain_mode:
+                        x = x.to(self.model.dtype)
+                        feats = feats.to(self.model.dtype) if feats is not None else None
+                        t0 = torch.zeros(x.size(0), dtype=torch.long, device=self.device)
+                        z, *_ = self.model.encoder(x, t=t0, features=feats)
+                        out   = self.model.decoder(z, feats)
+                    else:
+                        if self.model.diffusion_mode == "conditional":
+                            out = cond_vali(self.model, x, feats)
+                        elif self.model.diffusion_mode == "autoregressive":
+                            out = ar_vali(self.model, x, feats)
+                        else:
+                            raise ValueError(f"Unsupported mode {self.model.diffusion_mode}")
             else:
-                if self.model.diffusion_mode == "conditional":
-                    out = cond_vali(self.model, x, feats)
-                elif self.model.diffusion_mode == "autoregressive":
-                    out = ar_vali(self.model, x, feats)
+                # exactly the same forward‐logic without autocast()
+                if self.model.pretrain_mode:
+                    x = x.to(self.model.dtype)
+                    feats = feats.to(self.model.dtype) if feats is not None else None
+                    t0 = torch.zeros(x.size(0), dtype=torch.long, device=self.device)
+                    z, *_ = self.model.encoder(x, t=t0, features=feats)
+                    out   = self.model.decoder(z, feats)
                 else:
-                    raise ValueError(f"Unsupported mode {self.model.diffusion_mode}")
+                    if self.model.diffusion_mode == "conditional":
+                        out = cond_vali(self.model, x, feats)
+                    elif self.model.diffusion_mode == "autoregressive":
+                        out = ar_vali(self.model, x, feats)
+                    else:
+                        raise ValueError(f"Unsupported mode {self.model.diffusion_mode}")
+
             out = out[:, -self.args.data.prediction_length:, :]
 
-            # gather ground truth
+            # gather ground truth exactly as before…
             if self.model.num_channels == 1:
                 y_seq = torch.cat([bx, by], dim=1) \
-                     .permute(0,2,1).reshape(B*C, T, 1)
+                          .permute(0,2,1).reshape(B*C, T, 1)
             else:
                 y_seq = torch.cat([bx, by], dim=1)
             y_true = y_seq[:, -self.args.data.prediction_length:, :]
 
-            pred_np = out.detach().cpu().numpy()
-            true_np = y_true.detach().cpu().numpy()
-            preds.append(pred_np)
-            trues.append(true_np)
+            preds.append(out.detach().cpu().numpy())
+            trues.append(y_true.detach().cpu().numpy())
 
         preds = np.concatenate(preds, axis=0)
         trues = np.concatenate(trues, axis=0)

@@ -14,7 +14,12 @@ import random
 
 
 import copy
-
+def check_nan(name, tensor):
+    torch.cuda.synchronize()  # Make sure CUDA has finished
+    if torch.isnan(tensor).any() or torch.isinf(tensor).any():
+        print(f"[NaN/Inf Alert] {name} contains invalid values!")
+        print(f"  max: {tensor.max().item()}, min: {tensor.min().item()}, mean: {tensor.mean().item()}")
+        import pdb; pdb.set_trace()
 class EMA:
     def __init__(self, beta):
         self.beta = beta
@@ -264,20 +269,15 @@ class ExpDynamight(god_dynamight):
         self.log("ae_adv_loss", adv)
         self.log("ae_kl_loss", kl)
 
-    def _adv_loss(self, real, fake, t,feats):
+    def _adv_loss(self, real, fake, t, feats):
         eps = 1e-8
         real_logits, D_real = self.discriminator(real, t, feats)
-        tf = torch.zeros_like(t, device=self.device)
         fake_logits, D_fake = self.discriminator(fake.detach(), t, feats)
-        return -torch.mean(torch.log(D_real.clamp(min=eps)) + torch.log((1 - D_fake).clamp(min=eps)))
+        D_real = D_real.clamp(min=eps, max=1.0 - eps)
+        D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
+        loss = -(torch.log(D_real) +  torch.log(1.0 - D_fake)).mean()
+        return loss
 
-    # def _adv_loss(self, real, fake, t, feats):
-    #     # hinge‐GAN objective
-    #     _, D_real = self.discriminator(real, t, feats)
-    #     _, D_fake = self.discriminator(fake.detach(), t, feats)
-    #     loss_real = torch.relu(1. - D_real).mean()
-    #     loss_fake = torch.relu(1. + D_fake).mean()
-    #     return loss_real + loss_fake
 
     def _kl_loss(self, enc, mu, log_var):
         if self.regularization == 'kl':
@@ -582,19 +582,24 @@ class ExpDynamight(god_dynamight):
             tk = torch.zeros(x_masked.shape[0], dtype=torch.long, device=x_masked.device)
             #print(f"[DEBUG] pretrain_mode: {self.pretrain_mode}, x_masked.shape: {x_masked.shape}, feats_masked.shape: {feats_masked.shape if feats_masked is not None else None}")
             z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats_masked)
+            check_nan("z_k", z_k)
             x_recon_k   = self.decoder(z_k, feats_masked)
+            check_nan("x_recon_k", x_recon_k)
+            x_recon_k = torch.nan_to_num(x_recon_k, nan=0.0, posinf=1e2, neginf=-1e2)
             # e) Compute MSE *only* on the last P timesteps of the reconstruction
             #      compare x_recon_k[:, -P:, :] against x_unmasked[:, -P:, :]
             loss = F.mse_loss(x_recon_k[:, -P:, :], x_unmasked[:, -P:, :])
             #loss = self._pretrain_step(x_unmasked, feats, batch_idx)
             if batch_idx == 2:
                 t = torch.zeros(x_flat.shape[0], dtype=torch.long, device=x_flat.device)
-                z_k, *enc_k = self.encoder(x_flat, t=t, features=feats)
-                x_recon_k = self.decoder(z_k, feats)
-                recon_loss = F.mse_loss(x_recon_k, x_unmasked)
-
+                print("[DEBUG] x_recon_k stats:", {
+                    "mean": x_recon_k.mean().item(),
+                    "max": x_recon_k.max().item(),
+                    "min": x_recon_k.min().item(),
+                    "std": x_recon_k.std().item(),
+                })
                 # Your existing logging utilities
-                meta_pretrain(self, x_unmasked, x_recon_k, recon_loss, batch, batch_idx, t, features=feats)
+                meta_pretrain(self, x_unmasked, x_recon_k, loss, batch, batch_idx, t, features=feats)
                 Figure_2_plot_pretrain(self, x_unmasked, x_recon_k, feats)
             self.log("val_pretrain_loss", loss)
             return {"val_pretrain_loss": loss}    
@@ -612,119 +617,6 @@ class ExpDynamight(god_dynamight):
         metrics = self._compute_metrics(preds, true, prefix="val")
         self.log_dict(metrics, on_epoch=True, prog_bar=True)
         return metrics
-
-    # def validation_step(self, batch, batch_idx):
-    #     bx, by, x_marks, y_marks, feats = self._extract_features(batch)
-    #     x_in = torch.concat([bx,torch.zeros_like(by)],dim=1)
-    #     B, T, C = x_in.shape
-    #     x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
-    #     if self.use_features:
-    #         feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
-    #     if getattr(self, "joint_finetune_mode", False):
-    #         fin_loss = self._finetune_step(x,feats, batch_idx)
-    #         self.log("val_finetune_loss", fin_loss, prog_bar=True)
-    #         return {"val_finetune_loss": fin_loss}
-        
-    #     if self.pretrain_mode:
-    #         loss = self._pretrain_step(x, feats, batch_idx)
-    #         self.log("val_pretrain_loss", loss)
-    #         return {"val_pretrain_loss": loss}
-
-    #     # Diffusion-mode validation
-    #     if self.diffusion_mode == "no_latent":
-    #         # mirror training no_latent_auto
-    #         seq = torch.randn_like(x)
-    #         for i in reversed(range(self.timesteps)):
-    #             mask_obs = self._mask(x)
-    #             if not self.noise_observed:
-    #                 seq = mask_obs * x + (1-mask_obs) * seq
-    #             seq = self.p_sample(seq,
-    #                 torch.full((x.size(0),), i, device=self.device, dtype=torch.long), i, feats)
-    #         preds = seq[:, -self.prediction_length:]
-
-    #     elif self.diffusion_mode == "conditional":
-
-    #         # preds = self.decoder(z_dn, feats)[:, -self.prediction_length:]
-    #         # self.log_dict({f"val_{k}":v for k,v in stats.items()})
-    #         preds = cond_vali(self, x, feats)
-    #         preds = preds[:, -self.prediction_length:, :]
-    #         true  = by.permute(0, 2, 1).reshape(B * C, self.prediction_length, 1)
-    #         # 4) compute all metrics in torch
-    #         mae   = F.l1_loss(preds, true)
-    #         mse   = F.mse_loss(preds, true)
-    #         rmse  = torch.sqrt(mse)
-    #         mape  = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
-    #         mspe  = torch.mean(((true - preds) / (true + 1e-6))**2)
-
-    #         metrics = {
-    #             "val_mae":  mae,
-    #             "val_mse":  mse,
-    #             "val_rmse": rmse,
-    #             "val_mape": mape,
-    #             "val_mspe": mspe,
-    #         }
-
-    #         # 5) log them all
-    #         self.log_dict(metrics, on_epoch=True, prog_bar=True)
-    #         return metrics
-    #         # compute metrics
-    #     elif self.diffusion_mode == "autoregressive":
-
-    #         val_loss = self._ar_step(x, feats, batch_idx)
-    #         preds = ar_vali(self, x, feats)
-
-    #         preds = preds[:, -self.prediction_length:, :]
-    #         true  = by.permute(0, 2, 1).reshape(B * C, self.prediction_length, 1)
-    #         # print('preds',preds.shape)
-    #         # print('by',by.shape)
-    #         # 4) compute all metrics in torch
-    #         mae   = F.l1_loss(preds, true)
-    #         mse   = F.mse_loss(preds, true)
-    #         rmse  = torch.sqrt(mse)
-    #         mape  = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
-    #         mspe  = torch.mean(((true - preds) / (true + 1e-6))**2)
-
-    #         metrics = {
-    #             "val_mae":  mae,
-    #             "val_mse":  mse,
-    #             "val_rmse": rmse,
-    #             "val_mape": mape,
-    #             "val_mspe": mspe,
-    #         }
-
-    #         # 5) log them all
-    #         self.log_dict(metrics, on_epoch=True, prog_bar=True)
-    #         return {"val_loss": val_loss, "val_mae": mae, "val_mse": mse}
-
-    #     else:  # no_latent
-    #         B = x.size(0)
-    #         t = torch.randint(0, self.timesteps, (B,), device=self.device)
-    #         loss = self.step(x, t, feats, loss_mask=(1-self._mask(x)))
-    #         self.log("val_elbo", loss)
-    #         # for metrics, mask-future and decode
-    #         z = self.encoder(self._mask(x)*x, torch.full((B,),self.timesteps - 1, dtype=torch.long, device=self.device), features=feats)[0]
-    #         full_pred = self.decoder(z, feats)
-    #         preds = full_pred[:, -self.prediction_length:]
-    #         true  = by.permute(0, 2, 1).reshape(B * C, self.prediction_length, 1)
-    #         # 4) compute all metrics in torch
-    #         mae   = F.l1_loss(preds, true)
-    #         mse   = F.mse_loss(preds, true)
-    #         rmse  = torch.sqrt(mse)
-    #         mape  = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
-    #         mspe  = torch.mean(((true - preds) / (true + 1e-6))**2)
-
-    #         metrics = {
-    #             "val_mae":  mae,
-    #             "val_mse":  mse,
-    #             "val_rmse": rmse,
-    #             "val_mape": mape,
-    #             "val_mspe": mspe,
-    #         }
-
-    #         # 5) log them all
-    #         self.log_dict(metrics, on_epoch=True, prog_bar=True)
-    #         return metrics
-
 
     def _ar_step(
         self,
@@ -871,3 +763,116 @@ class ExpDynamight(god_dynamight):
         for key in metrics:
             values = torch.stack([out[key] for out in outputs])
             self.log(f"{key}_avg", values.mean(), prog_bar=True)
+
+    # def validation_step(self, batch, batch_idx):
+    #     bx, by, x_marks, y_marks, feats = self._extract_features(batch)
+    #     x_in = torch.concat([bx,torch.zeros_like(by)],dim=1)
+    #     B, T, C = x_in.shape
+    #     x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+    #     if self.use_features:
+    #         feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, feats.shape[1], feats.shape[2])
+    #     if getattr(self, "joint_finetune_mode", False):
+    #         fin_loss = self._finetune_step(x,feats, batch_idx)
+    #         self.log("val_finetune_loss", fin_loss, prog_bar=True)
+    #         return {"val_finetune_loss": fin_loss}
+        
+    #     if self.pretrain_mode:
+    #         loss = self._pretrain_step(x, feats, batch_idx)
+    #         self.log("val_pretrain_loss", loss)
+    #         return {"val_pretrain_loss": loss}
+
+    #     # Diffusion-mode validation
+    #     if self.diffusion_mode == "no_latent":
+    #         # mirror training no_latent_auto
+    #         seq = torch.randn_like(x)
+    #         for i in reversed(range(self.timesteps)):
+    #             mask_obs = self._mask(x)
+    #             if not self.noise_observed:
+    #                 seq = mask_obs * x + (1-mask_obs) * seq
+    #             seq = self.p_sample(seq,
+    #                 torch.full((x.size(0),), i, device=self.device, dtype=torch.long), i, feats)
+    #         preds = seq[:, -self.prediction_length:]
+
+    #     elif self.diffusion_mode == "conditional":
+
+    #         # preds = self.decoder(z_dn, feats)[:, -self.prediction_length:]
+    #         # self.log_dict({f"val_{k}":v for k,v in stats.items()})
+    #         preds = cond_vali(self, x, feats)
+    #         preds = preds[:, -self.prediction_length:, :]
+    #         true  = by.permute(0, 2, 1).reshape(B * C, self.prediction_length, 1)
+    #         # 4) compute all metrics in torch
+    #         mae   = F.l1_loss(preds, true)
+    #         mse   = F.mse_loss(preds, true)
+    #         rmse  = torch.sqrt(mse)
+    #         mape  = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
+    #         mspe  = torch.mean(((true - preds) / (true + 1e-6))**2)
+
+    #         metrics = {
+    #             "val_mae":  mae,
+    #             "val_mse":  mse,
+    #             "val_rmse": rmse,
+    #             "val_mape": mape,
+    #             "val_mspe": mspe,
+    #         }
+
+    #         # 5) log them all
+    #         self.log_dict(metrics, on_epoch=True, prog_bar=True)
+    #         return metrics
+    #         # compute metrics
+    #     elif self.diffusion_mode == "autoregressive":
+
+    #         val_loss = self._ar_step(x, feats, batch_idx)
+    #         preds = ar_vali(self, x, feats)
+
+    #         preds = preds[:, -self.prediction_length:, :]
+    #         true  = by.permute(0, 2, 1).reshape(B * C, self.prediction_length, 1)
+    #         # print('preds',preds.shape)
+    #         # print('by',by.shape)
+    #         # 4) compute all metrics in torch
+    #         mae   = F.l1_loss(preds, true)
+    #         mse   = F.mse_loss(preds, true)
+    #         rmse  = torch.sqrt(mse)
+    #         mape  = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
+    #         mspe  = torch.mean(((true - preds) / (true + 1e-6))**2)
+
+    #         metrics = {
+    #             "val_mae":  mae,
+    #             "val_mse":  mse,
+    #             "val_rmse": rmse,
+    #             "val_mape": mape,
+    #             "val_mspe": mspe,
+    #         }
+
+    #         # 5) log them all
+    #         self.log_dict(metrics, on_epoch=True, prog_bar=True)
+    #         return {"val_loss": val_loss, "val_mae": mae, "val_mse": mse}
+
+    #     else:  # no_latent
+    #         B = x.size(0)
+    #         t = torch.randint(0, self.timesteps, (B,), device=self.device)
+    #         loss = self.step(x, t, feats, loss_mask=(1-self._mask(x)))
+    #         self.log("val_elbo", loss)
+    #         # for metrics, mask-future and decode
+    #         z = self.encoder(self._mask(x)*x, torch.full((B,),self.timesteps - 1, dtype=torch.long, device=self.device), features=feats)[0]
+    #         full_pred = self.decoder(z, feats)
+    #         preds = full_pred[:, -self.prediction_length:]
+    #         true  = by.permute(0, 2, 1).reshape(B * C, self.prediction_length, 1)
+    #         # 4) compute all metrics in torch
+    #         mae   = F.l1_loss(preds, true)
+    #         mse   = F.mse_loss(preds, true)
+    #         rmse  = torch.sqrt(mse)
+    #         mape  = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
+    #         mspe  = torch.mean(((true - preds) / (true + 1e-6))**2)
+
+    #         metrics = {
+    #             "val_mae":  mae,
+    #             "val_mse":  mse,
+    #             "val_rmse": rmse,
+    #             "val_mape": mape,
+    #             "val_mspe": mspe,
+    #         }
+
+    #         # 5) log them all
+    #         self.log_dict(metrics, on_epoch=True, prog_bar=True)
+    #         return metrics
+

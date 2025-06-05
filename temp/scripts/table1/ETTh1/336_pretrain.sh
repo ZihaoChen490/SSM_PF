@@ -2,22 +2,22 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=0  # 对应 CUDA 设备编号
+device_id=5  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
 target="OT"
-features="S"
+features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=64
+batch_size=32
 num_batches_per_epoch=100
 hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=4
-max_epochs=2000
+max_epochs=600
 learning_rate=1e-3
 gradient_clip_val=1.0
 
@@ -32,7 +32,7 @@ for pred_length in 336; do
       mkdir -p "$OUTDIR"
       # 执行训练命令
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
-        --config-path configs/god_dynamight/exp/pretrain/ \
+        --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=pretrain \
         pretrain.load_pretrain_epochs=null \
