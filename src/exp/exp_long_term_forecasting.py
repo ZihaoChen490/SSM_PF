@@ -242,8 +242,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         else:
             test_loader = None
         val_loader   = val_loader if self.args.train.use_validation_set else None
-        if self.args.use_amp:
-            scaler = torch.cuda.amp.GradScaler()
         # set model modes
         self.model.pretrain_mode = (mode=='pretrain')
         self.model.joint_finetune_mode = (mode=='finetune') or getattr(self.args.diffusion, 'joint_finetune_mode', False)

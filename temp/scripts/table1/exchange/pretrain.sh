@@ -1,6 +1,6 @@
 # 设置基础参数
 context_length=96
-device_id=0,1 # 使用GPU 5
+device_id=0,2 # 使用GPU 5
 seed=32     # 设置随机种子
 
 # 设置数据集参数
@@ -9,7 +9,7 @@ data_path="exchange_rate.csv"
 target="OT"  # 目标变量
 features="M"  # 多变量模式
 dataset="exchange_rate"  # 数据集名称
-run_mode="pretrain"
+run_mode="test_pretrain"
 
 for pred_length in 96; do
 # 运行预训练d
@@ -26,7 +26,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     pretrain.load_pretrain_epochs=null \
     model.params.diffusion_mode=conditional \
     device_config.use_multi_gpu=true \
-    device_config.devices=\'0,1\' \
+    device_config.devices=\'0,2\' \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=exchange_pred${pred_length}_cont${context_length}_s${seed}_${features} \
