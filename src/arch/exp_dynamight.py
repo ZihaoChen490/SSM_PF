@@ -14,7 +14,10 @@ import random
 
 
 import copy
-
+def check_nan(name, tensor):
+    if torch.isnan(tensor).any() or torch.isinf(tensor).any():
+        print(f"[NaN Alert] {name} has invalid values")
+        import pdb; pdb.set_trace()
 class EMA:
     def __init__(self, beta):
         self.beta = beta
@@ -180,8 +183,9 @@ class ExpDynamight(god_dynamight):
                 feats[:, -P:, -1] = 0.0   # pad (future) steps → mask=0
             tk = torch.zeros(B,      dtype=torch.long, device=x.device)
             z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
+            check_nan("z_k", z_k)
             x_recon_k   = self.decoder(z_k,              feats)
-
+            check_nan("x_recon_k", x_recon_k)
             recon = F.mse_loss(x_recon_k, x)
             adv   = self.adv_weight * self._adv_loss(x, x_recon_k, tk, feats)
             # warmup_epochs = 1000

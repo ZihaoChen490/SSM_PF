@@ -144,7 +144,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                                 .reshape(B * C, feats.shape[2], feats.shape[3])
                 else:
                     feats = None
-
+                
                 # run the right forward pass
                 if mode == "pretrain":
                     t0 = torch.zeros(x_flat.size(0), dtype=torch.long, device=self.device)
@@ -213,12 +213,16 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # ─── 1) Data ────────────────────────────────────────────────────────────────
         _, train_loader = self._get_data("train")
         val_dataset, val_loader = self._get_data("val")
+
+
+
         if self.args.train.use_validation_set:
             test_dataset, test_loader = self._get_data("test")
         else:
             test_loader = None
         val_loader   = val_loader if self.args.train.use_validation_set else None
-
+        if self.args.use_amp:
+            scaler = torch.cuda.amp.GradScaler()
         # set model modes
         self.model.pretrain_mode = (mode=='pretrain')
         self.model.joint_finetune_mode = (mode=='finetune') or getattr(self.args.diffusion, 'joint_finetune_mode', False)
