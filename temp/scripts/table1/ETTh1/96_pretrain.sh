@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=6,7  # 对应 CUDA 设备编号
+device_id=0,3  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -16,15 +16,15 @@ num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
 dropout=0.1
-num_components=4
-max_epochs=800
+num_components=7
+max_epochs=200
 learning_rate=1e-3
 gradient_clip_val=1.0
-run_mode="test_pretrain"
+run_mode="pretrain"
 # 循环 sweep 设置
 for pred_length in 96; do
-  for seed in 22; do
-    for diffusion_mode in traditional; do
+  for seed in 23; do
+    for diffusion_mode in conditional; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight_allch/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -50,7 +50,7 @@ for pred_length in 96; do
         train.use_amp=true \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
-        device_config.devices=\'6,7\' \
+        device_config.devices=\'0,3\' \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \
@@ -79,9 +79,10 @@ for pred_length in 96; do
         data.root_path=${root_path} \
         data.data_path=${data_path} \
         data.target=${target} \
-        data.features=${features}
+        data.features=${features} \
+        > "$OUTDIR/${run_mode}_${pred_length}.log" 2>&1
     done
   done
 done
 
-        #device_config.devices=\'2,3,6,7\' \
+        #device_config.devices=\'0,3,0,3\' \

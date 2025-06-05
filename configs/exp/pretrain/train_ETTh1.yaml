@@ -43,7 +43,7 @@ data:
   num_batches_per_epoch:  100
   embed: timeF
   augmentation_ratio:     0
-
+  channel_group_size: 1
 # === Training ===
 train:
   max_epochs:             5000
@@ -53,7 +53,7 @@ train:
   seasonal_patterns:      hourly
   fast_dev_run:           false
   patience:               3000         # early‐stop patience
-  use_amp:                false
+  use_amp:                true
   lradj:                  type1
   inverse:                false
   use_dtw:                false

@@ -703,27 +703,42 @@ class EvalExpPretrainCallback(Callback):
                     # prepare features if needed
                     if features is not None:
                         if pl_module.num_channels == 1:
-                            f = features.unsqueeze(1).expand(-1, B_chunk, -1, -1)
-                            f = f.reshape(-1, f.shape[2], f.shape[3])           # [B*B_chunk, feat_seq, feat_dim]
+                            feats = features.unsqueeze(1).expand(-1, B_chunk, -1, -1)
+                            feats = feats.reshape(-1, feats.shape[2], feats.shape[3])           # [B*B_chunk, feat_seq, feat_dim]
                         else:
-                            f = features
+                            feats = features
                     else:
-                        f = None
+                        feats = None
                     # time tokens
-                    t0 = torch.zeros(x_chunk.size(0), dtype=torch.long, device=device)
-                    # forward pass (switch on your mode)
-                    if self.mode == "pretrain":
-                        z, *_ = pl_module.encoder(x_chunk, t=t0, features=f)
-                        out   = pl_module.decoder(z, f)
-                        out   = out[:, -self.prediction_length:, :]           # [B*B_chunk, pred_len, 1]
-                        
+                    # Now wrap the actual “encoder→decoder” call in autocast if use_amp=True
+                    if trainer.precision == 16:
+                        with torch.cuda.amp.autocast():
+                            if self.mode == "pretrain":
+                                t0 = torch.zeros(x.size(0), dtype=torch.long, device=device)
+                                z, *_ = pl_module.encoder(x, t=t0, features=feats)
+                                out   = pl_module.decoder(z, feats)
+                            else:
+                                dm = pl_module.diffusion_mode
+                                if dm == "autoregressive":
+                                    out = ar_vali(pl_module, x, feats)
+                                elif dm in ("conditional", "reconstruction"):
+                                    out = cond_vali(pl_module, x, feats)
+                                else:  # "no_latent"
+                                    out = no_latent_vali(pl_module, x, feats)
                     else:
-                        if pl_module.diffusion_mode == "autoregressive":
-                            out = ar_vali(pl_module, x_chunk, f)
-                        elif pl_module.diffusion_mode == "conditional" or pl_module.diffusion_mode == "reconstruction":
-                            out = cond_vali(pl_module, x_chunk, f)
-                        elif pl_module.diffusion_mode == "no_latent":
-                            out = no_latent_vali(pl_module, x_chunk, f)
+                        # identical logic without autocast()
+                        if self.mode == "pretrain":
+                            t0 = torch.zeros(x.size(0), dtype=torch.long, device=device)
+                            z, *_ = pl_module.encoder(x, t=t0, features=feats)
+                            out   = pl_module.decoder(z, feats)
+                        else:
+                            dm = pl_module.diffusion_mode
+                            if dm == "autoregressive":
+                                out = ar_vali(pl_module, x, feats)
+                            elif dm in ("conditional", "reconstruction"):
+                                out = cond_vali(pl_module, x, feats)
+                            else:  # "no_latent"
+                                out = no_latent_vali(pl_module, x, feats)
                         out = out[:, -self.prediction_length:, :]
                     # reshape back to [B, pred_len, B_chunk]
                     out = out.cpu().numpy().reshape(-1, B_chunk, self.prediction_length, 1)
