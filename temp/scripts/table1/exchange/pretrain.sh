@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
 device_id=0,2 # 使用GPU 5
-seed=32     # 设置随机种子
+seed=31     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/exchange_rate"
@@ -9,7 +9,7 @@ data_path="exchange_rate.csv"
 target="OT"  # 目标变量
 features="M"  # 多变量模式
 dataset="exchange_rate"  # 数据集名称
-run_mode="test_pretrain"
+run_mode="pretrain"
 
 for pred_length in 96; do
 # 运行预训练d
