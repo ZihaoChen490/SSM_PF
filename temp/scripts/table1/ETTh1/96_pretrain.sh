@@ -26,7 +26,7 @@ for pred_length in 96; do
   for seed in 23; do
     for diffusion_mode in conditional; do
       # 输出目录和 wandb name
-      OUTDIR=./temp/logs/exp_dynamight_allch/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
+      OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       mkdir -p "$OUTDIR"
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"

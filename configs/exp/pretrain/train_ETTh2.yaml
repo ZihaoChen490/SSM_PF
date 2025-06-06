@@ -32,7 +32,7 @@ num_features: 5
 num_channels: 7
 # === Data ===
 data:
-  root_path:              ./temp/datasets/ETTh2
+  root_path:              ./temp/datasets/ETT-small
   data_path:              ETTh2.csv
   setup:                  forecasting   # forecasting | anomaly_detection | classification
   dataset:                ETTh2

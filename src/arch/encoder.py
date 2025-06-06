@@ -303,7 +303,6 @@ class DPVAEEncoder(nn.Module):
         mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)        
         #mu_flat = torch.clamp(mu_flat, min=-10.0, max=10.0)
         logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
-        logvar_flat = torch.clamp(logvar_flat,max=4.0)
         std        = (0.5 * logvar_flat).exp()#.clamp(min=1e-3, max=10.0)
 
         # 3) draw a component index per time step

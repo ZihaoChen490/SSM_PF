@@ -16,8 +16,8 @@ num_batches_per_epoch=100
 hidden_size=128
 num_layers=4
 dropout=0.1
-num_components=4
-max_epochs=600
+num_components=7
+max_epochs=200
 learning_rate=1e-3
 gradient_clip_val=1.0
 
@@ -34,7 +34,7 @@ for pred_length in 336; do
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
-        run_mode=pretrain \
+        run_mode=test_pretrain \
         pretrain.load_pretrain_epochs=null \
         num_features=5 \
         device_config.device=cuda:0 \
