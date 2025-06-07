@@ -21,6 +21,7 @@ pip install dtaidistance PyWavelets opt_einsum
 pip install -U rich
 pip install pytorch-lightning==1.9.5
 pip install imageio patool sktime pykeops orjson
+pip install torchtyping
 ```
 
 ---

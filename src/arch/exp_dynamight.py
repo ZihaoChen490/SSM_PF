@@ -1,12 +1,13 @@
 import copy
 import math
 import random
-from typing import Optional
+from typing import Optional, Tuple
 
 import pytorch_lightning as pl
 import torch
 import torch.nn.functional as F
 from einops import rearrange, repeat
+from torchtyping import TensorType
 
 from src.arch.god_dynamight import god_dynamight, kl_divergence_mixture
 from src.exp.diff_validation import ar_vali, cond_vali, no_latent_ar, no_latent_vali
@@ -130,7 +131,11 @@ class ExpDynamight(god_dynamight):
         self._pad_epochs_left = warmup_padding_epochs if use_warmup_padding else 0
         self._warmup_padding_epochs = warmup_padding_epochs
 
-    def _extract_features(self, batch, mask: bool = False):
+    def _extract_features(self, batch, mask: bool = False) -> Tuple[
+        TensorType["bs", "ctx_len", "chan"],
+        TensorType["bs", "pred_len", "chan"],
+        Optional[TensorType["bs", "pred_len", "f_dim"]],
+    ]:
         bx, by, bxm, bym = (b.to(self.device) for b in batch)
 
         # 1) cast to model dtype
@@ -140,7 +145,7 @@ class ExpDynamight(god_dynamight):
 
         # 2) if no extra “mask‐channel” features are needed, return early
         if self.use_features or bxm is None:
-            return bx, by, bxm, bym, None
+            return bx, by, None
 
         bxm = bxm.to(model_dtype)
         bym = bym.to(model_dtype)
@@ -164,14 +169,14 @@ class ExpDynamight(god_dynamight):
             feats = base_feats
         else:  # num_features == 5
             feats = torch.cat([base_feats, mask_feat], dim=2)
-        return bx, by, bxm, bym, feats
+        return bx, by, feats
 
     def training_step(self, batch, batch_idx):
-        bx, by, _, _, feats = self._extract_features(batch)
+        bx, by, feats = self._extract_features(batch)
         x = torch.cat([bx, by], dim=1)
 
         if self.use_features and self.num_channels == 1:
-            feats = repeat(feats, "b l f -> (b c) l f", c=x.size(2))
+            feats = repeat(feats, "B L F -> (B C) L F", C=x.size(2))
 
         if self.pretrain_mode:
             return self._pretrain_step(x, feats, batch_idx)
@@ -183,8 +188,13 @@ class ExpDynamight(god_dynamight):
         self.freeze_encoder_decoder()
         return self._diffusion_step(x, feats, batch_idx)
 
-    def _pretrain_step(self, x, feats, batch_idx):
-        B, L, _ = x.shape  # L = context + P
+    def _pretrain_step(
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        batch_idx,
+    ):
+        B = x.shape[0]
         P = self.prediction_length
 
         if self.num_channels == 1:
@@ -225,8 +235,7 @@ class ExpDynamight(god_dynamight):
         x_recon_k = self.decoder(z_k, feats)
 
         if do_padding:
-            start = L - P
-            recon = F.mse_loss(x_recon_k[:, start : start + P], x[:, start : start + P])
+            recon = F.mse_loss(x_recon_k[:, -P:], x[:, P:])
         else:
             recon = F.mse_loss(x_recon_k, x)
 
@@ -247,33 +256,42 @@ class ExpDynamight(god_dynamight):
         self.log("ae_kl_loss", kl)
         return loss
 
-    def _repulsion_loss(self, mu_k: torch.Tensor) -> torch.Tensor:
+    def _repulsion_loss(
+        self, mu_k: TensorType["bs", "seq_len", "K", "d"]
+    ) -> TensorType["1"]:
         """
         Encourage the K component means to stay well separated.
-        mu_k: [B, T, K, D] tensor of Gaussian‐mixture means.
+        mu_k: tensor of Gaussian‐mixture means.
         Returns a scalar “repulsion” penalty.
         """
         # collapse batch+time dims → [N, K, D] where N = B*T
-        B, T, K, D = mu_k.shape
         m = rearrange(mu_k, "B T K D -> (B T) K D")
 
-        # average each component’s mean across N → [K, D]
-        m_bar = m.mean(dim=0)  # [K, D]
+        # average each component’s mean across (B T) K D -> K, D
+        m_bar = m.mean(dim=0)
 
         # pairwise squared distances between component means
         # diff[i,j,:] = m_bar[i,:] - m_bar[j,:]
+        # K, D -> K, 1, D - [1, K, D] -> K, K, D
         diff = m_bar.unsqueeze(1) - m_bar.unsqueeze(0)
-        dist2 = (diff**2).sum(-1)  # [K, K]
+        dist2 = (diff**2).sum(-1)  # K, K
 
         # zero‐out diagonal (ignore self‐distance)
-        eye = torch.eye(K, device=dist2.device)
+        eye = torch.eye(mu_k.shape[2], device=dist2.device)
         dist2 = dist2 + eye * 1e6
 
         # repulsion = mean(1 / dist^2)
         rep = (1.0 / dist2).mean()
         return rep
 
-    def _adv_loss(self, real, fake, t, feats, eps=1e-8):
+    def _adv_loss(
+        self,
+        real: TensorType["bs", "seq_len", "chan"],
+        fake: TensorType["bs", "seq_len", "chan"],
+        t: TensorType["bs"],
+        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        eps=1e-8,
+    ):
         _, D_real = self.discriminator(real, t, feats)
         _, D_fake = self.discriminator(fake.detach(), t, feats)
         D_real = D_real.clamp(min=eps, max=1.0 - eps)
@@ -295,7 +313,10 @@ class ExpDynamight(god_dynamight):
         return kl_divergence_mixture(chosen_mu, chosen_lv, pi)
 
     def _diffusion_step(
-        self, x: torch.Tensor, feats: Optional[torch.Tensor], batch_idx: int
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        batch_idx: int,
     ) -> torch.Tensor:
         B = x.size(0)
         P = self.prediction_length
@@ -394,7 +415,13 @@ class ExpDynamight(god_dynamight):
         self.log("diffusion_loss", loss, prog_bar=True)
         return loss
 
-    def step(self, x, t, features, loss_mask):
+    def step(
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        t: TensorType["bs"],
+        features: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        loss_mask: TensorType["bs", "seq_len", "chan"],
+    ):
         noise = torch.randn_like(x)
         if not self.noise_observed:
             noise = torch.where(loss_mask.bool(), noise, x)
@@ -407,7 +434,12 @@ class ExpDynamight(god_dynamight):
         denom = loss_mask.sum().clamp(min=1)
         return (loss * loss_mask).sum() / denom
 
-    def _finetune_step(self, x, feats, batch_idx):
+    def _finetune_step(
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        batch_idx: int,
+    ):
         B = x.shape[0]
         P = self.prediction_length
 
@@ -521,7 +553,12 @@ class ExpDynamight(god_dynamight):
         if not self.pretrain_mode:
             self.ema.step_ema(self.ema_denoiser, self.denoiser)
 
-    def cond_step(self, x, features, batch_idx):
+    def cond_step(
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        features: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        batch_idx: int,
+    ):
         B = x.shape[0]
         L = self.prediction_length
 
@@ -573,7 +610,11 @@ class ExpDynamight(god_dynamight):
             f"{prefix}_mspe": mspe,
         }
 
-    def _predict(self, x: torch.Tensor, feats: Optional[torch.Tensor]) -> torch.Tensor:
+    def _predict(
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
+    ) -> torch.Tensor:
         # Returns full-window predictions [B*C, L, D]
         if self.diffusion_mode == "conditional":
             seq = cond_vali(self, x, feats)
@@ -586,7 +627,7 @@ class ExpDynamight(god_dynamight):
         return seq
 
     def validation_step(self, batch, batch_idx):
-        bx, by, _, _, feats = self._extract_features(batch, mask=True)
+        bx, by, feats = self._extract_features(batch, mask=True)
 
         # build full input x
         x = torch.cat([bx, torch.zeros_like(by)], dim=1)
@@ -676,8 +717,8 @@ class ExpDynamight(god_dynamight):
 
     def _ar_step(
         self,
-        x: torch.Tensor,  # [B, T+S, D]
-        feats: Optional[torch.Tensor],  # [B, T+S, F] or None
+        x: TensorType["bs", "seq_len", "chan"],
+        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
         batch_idx: int,
     ) -> torch.Tensor:
         """
@@ -741,7 +782,7 @@ class ExpDynamight(god_dynamight):
         """
         Compute and log evaluation metrics for all modes.
         """
-        bx, by, _, _, feats = self._extract_features(batch)
+        bx, by, feats = self._extract_features(batch)
         if self.diffusion_mode == "reconstruction":
             x = torch.cat([bx, torch.zeros_like(by)], dim=1)
         else:
@@ -757,7 +798,7 @@ class ExpDynamight(god_dynamight):
             feats = repeat(feats, "B L F -> (B chan) L F", chan=C)
 
         if self.num_channels == 1:
-            by = rearrange(by, "BPL chan -> (B chan) P 1")
+            by = rearrange(by, "B P chan -> (B chan) P 1")
 
         if self.joint_finetune_mode:
             # use joint reconstruction
