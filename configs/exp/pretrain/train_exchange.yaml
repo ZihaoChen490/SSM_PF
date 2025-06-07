@@ -22,7 +22,7 @@ model:
     use_warmup_padding: false      # toggle on/off the warm-up pad behavior
     warmup_padding_epochs: 3      # number of epochs to apply padding
 
-num_channels: 7
+num_channels: 1
 num_features: 4
 
 # === Data ===

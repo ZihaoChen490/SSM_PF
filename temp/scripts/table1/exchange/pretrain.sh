@@ -1,6 +1,6 @@
 # 设置基础参数
 context_length=96
-device_id=0,2 # 使用GPU 5
+device_id=0,1 # 使用GPU 5
 seed=31     # 设置随机种子
 
 # 设置数据集参数
@@ -26,7 +26,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     pretrain.load_pretrain_epochs=null \
     model.params.diffusion_mode=conditional \
     device_config.use_multi_gpu=true \
-    device_config.devices=\'0,2\' \
+    device_config.devices=\'0,1\' \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=exchange_pred${pred_length}_cont${context_length}_s${seed}_${features} \
@@ -46,8 +46,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=7 \
-    train.max_epochs=200 \
-    pretrain.epochs=200 \
+    train.max_epochs=400 \
+    pretrain.epochs=400 \
     diffusion.epochs=10 \
     finetune.epochs=10 \
     train.learning_rate=1e-3 \

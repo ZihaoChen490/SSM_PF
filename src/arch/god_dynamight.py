@@ -738,7 +738,7 @@ class god_dynamight(pl.LightningModule):
         T = float(self.trainer.max_epochs)  # e.g. 200
 
         # parameters
-        no_mask_end   = 0.15 * T   #  0–30: no mask
+        no_mask_end   = 0.2 * T   #  0–30: no mask
         ramp_end      = 0.45 * T   # 30–90: ramp 0→end_mask
         plateau_end   = 0.90 * T   # 90–180: hold at end_mask
         end_mask      = 0.8
@@ -746,7 +746,7 @@ class god_dynamight(pl.LightningModule):
         warmdown_min  = 0.3
 
         if E < no_mask_end:
-            return 0.0
+            return 0.3
         elif E < ramp_end:
             return (E - no_mask_end) / (ramp_end - no_mask_end) * end_mask
         elif E < plateau_end:
