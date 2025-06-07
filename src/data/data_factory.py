@@ -119,7 +119,7 @@ def data_provider(args, flag):
             batch_size=batch_size,
             shuffle=shuffle_flag,
             num_workers=args.data.num_workers or 8,
-            pin_memory=True,
+            pin_memory=False,
             drop_last=drop_last)
         data_loader = CachedIterable(data_loader)
         return data_set, data_loader
