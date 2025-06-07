@@ -80,7 +80,8 @@ run_mode="pretrain"
         data.root_path=${root_path} \
         data.data_path=${data_path} \
         data.target=${target} \
-        data.features=${features}
+        data.features=${features} \
+        > "$OUTDIR/${run_mode}_${pred_length}.log" 2>&1
     done
   done
 

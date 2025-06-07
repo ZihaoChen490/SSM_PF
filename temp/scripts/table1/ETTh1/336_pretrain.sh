@@ -8,7 +8,7 @@ root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
 target="OT"
 features="M"
-encoder_type="dpvae"
+encoder_type="mixture"
 
 # 超参数
 batch_size=32
@@ -20,7 +20,7 @@ num_components=7
 max_epochs=200
 learning_rate=1e-3
 gradient_clip_val=1.0
-
+run_mode="pretrain"
 # 循环 sweep 设置
 for pred_length in 336; do
   for seed in 64; do
@@ -34,7 +34,7 @@ for pred_length in 336; do
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
-        run_mode=test_pretrain \
+        run_mode=${run_mode} \
         pretrain.load_pretrain_epochs=null \
         num_features=5 \
         device_config.device=cuda:0 \
@@ -73,7 +73,8 @@ for pred_length in 336; do
         data.root_path=${root_path} \
         data.data_path=${data_path} \
         data.target=${target} \
-        data.features=${features}
+        data.features=${features} \
+        > "$OUTDIR/${run_mode}_${pred_length}.log" 2>&1
     done
   done
 done

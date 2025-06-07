@@ -734,25 +734,26 @@ class god_dynamight(pl.LightningModule):
         return {"loss": out["loss"], "finetune_loss": out["elbo_loss"]}
 
     def mask_prob(self):
-        max_epochs = float(self.trainer.max_epochs)
-        end_mask   = 0.66
-        # define each phase as a fraction of max_epochs
-        phase1 = 0.2 * max_epochs   # first 20% of training → mask = 0
-        phase2 = 0.5 * max_epochs   # next 50% of training → linearly ramp up
-        # remaining 30%             # last 30% of training → hold at end_mask
-        e = float(self.current_epoch)
-        if e < phase1:
-            # Phase 1 (0% → 20%): no masking
+        E = float(self.current_epoch)
+        T = float(self.trainer.max_epochs)  # e.g. 200
+
+        # parameters
+        no_mask_end   = 0.15 * T   #  0–30: no mask
+        ramp_end      = 0.45 * T   # 30–90: ramp 0→end_mask
+        plateau_end   = 0.90 * T   # 90–180: hold at end_mask
+        end_mask      = 0.8
+        warmdown_end  = T          # 180–200: ramp end_mask→0.3
+        warmdown_min  = 0.3
+
+        if E < no_mask_end:
             return 0.0
-
-        elif e < phase1 + phase2:
-            # Phase 2 (20% → 70%): ramp linearly from 0 → end_mask
-            t = (e - phase1) / phase2
-            return end_mask * t
-
-        else:
-            # Phase 3 (70% → 100%): hold at end_mask
+        elif E < ramp_end:
+            return (E - no_mask_end) / (ramp_end - no_mask_end) * end_mask
+        elif E < plateau_end:
             return end_mask
+        else:
+            return end_mask + (warmdown_min - end_mask) * ((E - plateau_end) / (warmdown_end - plateau_end))
+
             
     def joint_training_step(self, batch, batch_idx):
         # 1. VAE encode
