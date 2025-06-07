@@ -188,444 +188,6 @@ class ExpDynamight(god_dynamight):
         self.freeze_encoder_decoder()
         return self._diffusion_step(x, feats, batch_idx)
 
-    def _pretrain_step(
-        self,
-        x: TensorType["bs", "seq_len", "chan"],
-        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        batch_idx,
-    ):
-        B = x.shape[0]
-        P = self.prediction_length
-
-        if self.num_channels == 1:
-            x = rearrange(x, "B L chan -> (B chan) L 1")
-
-        # TODO update here
-        # decide whether to pad or not
-        do_padding = False  # self.use_warmup_padding and (self._pad_epochs_left > 0)
-
-        x_masked = x.clone()
-        if torch.rand(1).item() < self.mask_prob():
-            x_masked[:, -P:, :] = 0
-            feats = feats.clone()
-            feats[:, -P:, -1] = 0.0  # pad (future) steps → mask=0
-
-        if do_padding:
-            pad = torch.zeros(B, P, 1, device=x.device, dtype=x.dtype)
-            x = torch.cat([x, pad], dim=1)
-            pad = torch.zeros(B, P, 1, device=x.device, dtype=x.dtype)
-            x_masked = torch.cat([x_masked, pad], dim=1)
-
-            if self.use_features:
-                pad = torch.zeros(B, P, feats.size(-1), device=feats.device)
-                feats = torch.cat([feats, pad], dim=1)
-            else:
-                feats = None
-
-        # TODO to remove
-        model_dtype = next(self.encoder.parameters()).dtype
-        input_dtype = x_masked.dtype
-
-        msg = f"DType mismatch: encoder is {model_dtype} but input is {input_dtype}"
-        assert input_dtype == model_dtype, msg
-
-        tk = torch.zeros(B, dtype=torch.long, device=x.device)
-
-        z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
-        x_recon_k = self.decoder(z_k, feats)
-
-        if do_padding:
-            recon = F.mse_loss(x_recon_k[:, -P:], x[:, P:])
-        else:
-            recon = F.mse_loss(x_recon_k, x)
-
-        adv = self.adv_weight * self._adv_loss(x, x_recon_k, tk, feats)
-
-        mu_k, log_var_k = enc_k[-2], enc_k[-1]
-        kl = self._kl_loss(enc_k, mu_k, log_var_k)
-
-        if do_padding:
-            kl_weight = 0.2
-        else:
-            kl_weight = 0.8
-
-        loss = recon + self.adv_weight * adv + kl_weight * kl
-
-        self.log("ae_recon_loss", recon)
-        self.log("ae_adv_loss", adv)
-        self.log("ae_kl_loss", kl)
-        return loss
-
-    def _repulsion_loss(
-        self, mu_k: TensorType["bs", "seq_len", "K", "d"]
-    ) -> TensorType["1"]:
-        """
-        Encourage the K component means to stay well separated.
-        mu_k: tensor of Gaussian‐mixture means.
-        Returns a scalar “repulsion” penalty.
-        """
-        # collapse batch+time dims → [N, K, D] where N = B*T
-        m = rearrange(mu_k, "B T K D -> (B T) K D")
-
-        # average each component’s mean across (B T) K D -> K, D
-        m_bar = m.mean(dim=0)
-
-        # pairwise squared distances between component means
-        # diff[i,j,:] = m_bar[i,:] - m_bar[j,:]
-        # K, D -> K, 1, D - [1, K, D] -> K, K, D
-        diff = m_bar.unsqueeze(1) - m_bar.unsqueeze(0)
-        dist2 = (diff**2).sum(-1)  # K, K
-
-        # zero‐out diagonal (ignore self‐distance)
-        eye = torch.eye(mu_k.shape[2], device=dist2.device)
-        dist2 = dist2 + eye * 1e6
-
-        # repulsion = mean(1 / dist^2)
-        rep = (1.0 / dist2).mean()
-        return rep
-
-    def _adv_loss(
-        self,
-        real: TensorType["bs", "seq_len", "chan"],
-        fake: TensorType["bs", "seq_len", "chan"],
-        t: TensorType["bs"],
-        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        eps=1e-8,
-    ):
-        _, D_real = self.discriminator(real, t, feats)
-        _, D_fake = self.discriminator(fake.detach(), t, feats)
-        D_real = D_real.clamp(min=eps, max=1.0 - eps)
-        D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
-        loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
-        return loss
-
-    def _kl_loss(self, enc, mu, log_var):
-        if not self.regularization == "kl":
-            return torch.tensor(0.0, device=self.device)
-
-        if self.encoder_type == "gaussian":
-            l = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp()) / mu.size(0)
-            return l
-
-        pi, mu_all, log_var_all, comp_idx = enc
-        chosen_mu = torch.gather(mu_all, 1, comp_idx)
-        chosen_lv = torch.gather(log_var_all, 1, comp_idx)
-        return kl_divergence_mixture(chosen_mu, chosen_lv, pi)
-
-    def _diffusion_step(
-        self,
-        x: TensorType["bs", "seq_len", "chan"],
-        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        batch_idx: int,
-    ) -> torch.Tensor:
-        B = x.size(0)
-        P = self.prediction_length
-
-        if self.num_channels == 1:
-            x = rearrange(x, "B L chan -> (B chan) L 1")
-
-        t0 = torch.zeros(B, dtype=torch.long, device=self.device)
-
-        # mask for no_latent & conditional modes
-        if self.diffusion_mode == "no_latent":
-            mask = torch.ones_like(x)
-            mask[:, :-P, :] = 0.0
-            t_rand = torch.randint(0, self.timesteps, (B,), device=self.device)
-            loss = self.step(x, t_rand, feats, loss_mask=mask)
-
-        elif (
-            self.diffusion_mode == "conditional"
-            or self.diffusion_mode == "reconstruction"
-        ):
-            loss, _, _, stats = self.cond_step(x, feats, batch_idx)
-            self.log_dict(stats, on_step=True, on_epoch=True, prog_bar=True)
-
-        elif self.diffusion_mode == "autoregressive":
-            loss = self._ar_step(x, feats, batch_idx)
-
-        elif self.diffusion_mode == "no_latent_auto":
-            # iterative p_sample
-            seq = torch.randn_like(x)
-            for i in reversed(range(self.timesteps)):
-                if not self.noise_observed:
-                    seq[:, :-P, :] = x
-
-                t_i = torch.full((B,), i, device=self.device, dtype=torch.long)
-                seq = self.p_sample(seq, t_i, i, feats)
-
-            pred = seq[:, -P:]
-
-            true = x[:, -P:, :]
-            x_0 = x.clone()
-            x_0[:, -P:, :] = 0
-
-            B, L, D = x.shape
-            T, S, K = self.context_length, self.prediction_length, self.timesteps
-            device = x.device
-
-            # how many future tokens per chunk (last chunk may be smaller)
-            chunk_len = math.ceil(S / K)
-            t0 = torch.zeros(B, dtype=torch.long, device=device)
-            total_loss = 0.0
-
-            # 2) iterate over chunks
-            for k in range(K):
-                # choose a diffusion time for this chunk: decreasing from K−1→0
-                t_k = torch.full((B,), K - 1 - k, dtype=torch.long, device=device)
-                start = k * chunk_len
-                window = x_0[:, start : start + T, :]
-                feat_win = feats[:, start : start + T, :] if feats is not None else None
-                feat_chunk = feats[:, T + k * chunk_len : T + (k + 1) * chunk_len, :]
-                # [B, L, F]
-                remaining = self.prediction_length - start
-
-                Lk = min(chunk_len, max(0, remaining))
-                if Lk == 0:
-                    continue  # skip this iteration
-
-                target = x[:, T + k * chunk_len : T + (k + 1) * chunk_len, :]
-                noise = torch.randn_like(target)
-                noisy = self.q_sample(target, t_k, noise)
-                eps_pred = self.denoiser(noisy, t_k, features=feat_chunk)
-                # slice off the predicted noise for steps T…T+L
-                eps_chunk = eps_pred[:, -chunk_len:, :]  # [B, L, D]
-
-                total_loss += F.mse_loss(eps_chunk, noise)
-                sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t_k, noise.shape)
-                sqrt_one_minus_alphas_cumprod_t = extract(
-                    self.sqrt_one_minus_alphas_cumprod, t_k, noise.shape
-                )
-                betas_t = extract(self.betas, t_k, noise.shape)
-                denoised = sqrt_recip_alphas_t * (
-                    noisy - betas_t * eps_chunk / sqrt_one_minus_alphas_cumprod_t
-                )
-
-                f = None
-                if feats is not None:
-                    f = feats[:, T + k * chunk_len : T + (k + 1) * chunk_len, :]
-
-                x_rec = self.denoiser(denoised, t0, features=f)[0]
-                x_0[:, T + k * chunk_len : T + (k + 1) * chunk_len, :] = x_rec
-
-            # average loss over all K chunks
-            loss = total_loss / K
-        else:
-            raise ValueError(f"Unknown diffusion mode: {self.diffusion_mode}")
-
-        self.log("diffusion_loss", loss, prog_bar=True)
-        return loss
-
-    def step(
-        self,
-        x: TensorType["bs", "seq_len", "chan"],
-        t: TensorType["bs"],
-        features: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        loss_mask: TensorType["bs", "seq_len", "chan"],
-    ):
-        noise = torch.randn_like(x)
-        if not self.noise_observed:
-            noise = torch.where(loss_mask.bool(), noise, x)
-        loss, _, _ = self.p_losses(
-            x, t, features, noise=noise, loss_type="l2", reduction="none"
-        )
-        # compute mean over unmasked or all
-        if self.noise_observed:
-            return loss.mean()
-        denom = loss_mask.sum().clamp(min=1)
-        return (loss * loss_mask).sum() / denom
-
-    def _finetune_step(
-        self,
-        x: TensorType["bs", "seq_len", "chan"],
-        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        batch_idx: int,
-    ):
-        B = x.shape[0]
-        P = self.prediction_length
-
-        if self.num_channels == 1:
-            x = rearrange(x, "B L chan -> (B chan) L 1")
-
-        # optionally mask the future
-        if torch.rand(1).item() < self.mask_prob():
-            x[:, -P:, :] = 0
-
-        # encode at t=0
-        t0 = torch.zeros(B, dtype=torch.long, device=x.device)
-        if self.encoder_type == "gaussian":
-            z0, *enc_k = self.encoder(x, t=t0, features=feats)
-        else:
-            z0, *enc_k = self.encoder(x, t=t0, features=feats)
-
-        # pick a random diffusion time for finetune
-        t = torch.randint(0, self.timesteps, (B,), device=x.device)
-
-        # choose the branch
-        if self.diffusion_mode == "conditional":
-            # guided single‐step diffusion in latent space
-            loss_diff, z_hat, z_noisy, stats = self.cond_step(x, feats, batch_idx)
-            # cond_step already returns DSM + latent recon + KL
-            self.log_dict(
-                {f"fin_{k}": v for k, v in stats.items()}, on_step=True, on_epoch=True
-            )
-
-        elif self.diffusion_mode == "no_latent":
-            mask = torch.ones_like(x)
-            mask[:, :-P, :] = 0
-            loss_diff = self.step(x, t, feats, loss_mask=mask)
-
-        elif self.diffusion_mode == "autoregressive":
-            loss_diff = self._ar_step(x, feats, batch_idx)
-
-        elif self.diffusion_mode == "no_latent_auto":
-            # iterative sampling, then MSE on the final future chunk
-            seq = torch.randn_like(x)
-            for i in reversed(range(self.timesteps)):
-                if not self.noise_observed:
-                    seq[:, :-P, :] = x
-
-                t_i = torch.full((B,), i, dtype=torch.long, device=x.device)
-                seq = self.p_sample(seq, t_i, i, feats)
-
-            pred = seq[:, -P:, :]
-            true = x[:, -P:, :]
-            loss_diff = F.mse_loss(pred, true)
-
-        else:
-            raise ValueError(f"Unknown diffusion mode: {self.diffusion_mode}")
-
-        z = z0
-        if self.diffusion_mode == "conditional":
-            z = z_hat
-
-        # now decode back to data space
-        x_recon = self.decoder(z, feats)
-
-        # reconstruction loss on the full window
-        recon_loss = F.l1_loss(x_recon, x, reduction="mean")
-
-        # adversarial loss
-        adv_loss = self._adv_loss(self, x, x_recon, t, feats, eps=1e-8)
-
-        # KL if you’re doing a mixture/gaussian encoder
-        mu_k, log_var_k = enc_k[-2], enc_k[-1]
-        kl_loss = self._kl_loss(self, enc_k, mu_k, log_var_k)
-
-        # final weighted sum
-        total_loss = (
-            recon_loss
-            + self.adv_weight * adv_loss
-            + self.kl_weight * kl_loss
-            + self.diff_weight * loss_diff
-        )
-
-        self.log_dict(
-            {
-                "finetune_recon": recon_loss,
-                "finetune_adv": adv_loss,
-                "finetune_kl": kl_loss,
-                "finetune_diff": loss_diff,
-                "finetune_loss": total_loss,
-            },
-            on_step=True,
-            on_epoch=True,
-            prog_bar=True,
-        )
-
-        return total_loss
-
-    def optimizer_step(
-        self,
-        epoch,
-        batch_idx,
-        optimizer,
-        optimizer_idx,
-        optimizer_closure,
-        on_tpu=False,
-        using_native_amp=False,
-        using_lbfgs=False,
-    ):
-        # 1) run the normal PL weight update
-        optimizer.step(closure=optimizer_closure)
-        # 2) zero grads
-        optimizer.zero_grad()
-        # 3) push the new denoiser into the EMA copy
-        if not self.pretrain_mode:
-            self.ema.step_ema(self.ema_denoiser, self.denoiser)
-
-    def cond_step(
-        self,
-        x: TensorType["bs", "seq_len", "chan"],
-        features: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        batch_idx: int,
-    ):
-        B = x.shape[0]
-        L = self.prediction_length
-
-        x_ctx = x.clone()
-        x_ctx[:, -L:, :] = 0
-        tk = torch.full((B,), self.timesteps - 1, dtype=torch.long, device=self.device)
-        z_hat_0 = self.encoder(x_ctx, tk, features=features)[0]
-
-        t_rand = torch.randint(0, self.timesteps, (B,), device=self.device)
-        noise = torch.randn_like(z_hat_0)
-
-        # TODO shouldn't z_noisy be passed to p_losses?
-        z_noisy = self.q_sample(z_start=z_hat_0, t=t_rand, noise=noise)
-
-        features_0 = features.clone()
-        features_0[:, -L:, -1] = 1.0
-        sq_err, z_noisy, pred_noise = self.p_losses(
-            z_start=z_hat_0, t=t_rand, features=features_0, noise=noise
-        )
-
-        if self.noise_observed:
-            elbo_loss = sq_err.mean()
-        else:
-            mask = self._mask(x)
-            num_eval = mask.sum()
-            sq_err = sq_err * mask
-            elbo_loss = sq_err.sum() / (num_eval if num_eval else 1)
-        total = elbo_loss
-        return total, pred_noise, z_noisy, {"dsm": elbo_loss, "elbo_loss": elbo_loss}
-
-    def _mask(self, x: torch.Tensor) -> torch.Tensor:
-        m = torch.zeros_like(x)
-        m[:, : -self.prediction_length] = 1
-        return m
-
-    def _compute_metrics(
-        self, preds: torch.Tensor, true: torch.Tensor, prefix: str = "val"
-    ) -> dict:
-        mae = F.l1_loss(preds, true)
-        mse = F.mse_loss(preds, true)
-        rmse = torch.sqrt(mse)
-        mape = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
-        mspe = torch.mean(((true - preds) / (true + 1e-6)) ** 2)
-        return {
-            f"{prefix}_mse": mse,
-            f"{prefix}_mae": mae,
-            f"{prefix}_rmse": rmse,
-            f"{prefix}_mape": mape,
-            f"{prefix}_mspe": mspe,
-        }
-
-    def _predict(
-        self,
-        x: TensorType["bs", "seq_len", "chan"],
-        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
-    ) -> torch.Tensor:
-        # Returns full-window predictions [B*C, L, D]
-        if self.diffusion_mode == "conditional":
-            seq = cond_vali(self, x, feats)
-        elif self.diffusion_mode == "autoregressive":
-            seq = ar_vali(self, x, feats)
-        elif self.diffusion_mode == "no_latent":
-            seq = no_latent_vali(self, x, feats)
-        else:
-            seq = self.no_latent_ar(self, x, feats)
-        return seq
-
     def validation_step(self, batch, batch_idx):
         bx, by, feats = self._extract_features(batch, mask=True)
 
@@ -715,69 +277,6 @@ class ExpDynamight(god_dynamight):
         self.log_dict(metrics, on_epoch=True, prog_bar=True)
         return metrics
 
-    def _ar_step(
-        self,
-        x: TensorType["bs", "seq_len", "chan"],
-        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        batch_idx: int,
-    ) -> torch.Tensor:
-        """
-        One forward+loss computation for AR diffusion over K chunks.
-        """
-        B = x.shape[0]
-        dev = x.device
-        CTX, P, K = self.context_length, self.prediction_length, self.timesteps
-
-        x_mask = x.clone()
-        x_mask[:, -P:, :] = 0
-
-        chunk_len = math.ceil(P / K)
-        total_loss = 0.0
-
-        # 0) Initial buffer: context only (future all zero)
-        xt = x.clone()
-        xt[:, :-P] = 0
-
-        # 2) iterate over chunks
-        tk = (torch.full((B,), K - 1, dtype=torch.long, device=dev),)
-        z_0 = self.encoder(x_mask, tk, features=feats)[0]
-
-        for k in reversed(range(K)):
-            t_k = torch.full((B,), K - k - 1, dtype=torch.long, device=dev)
-
-            pos = CTX + k * chunk_len
-            # compute end‐of‐this‐trunk by clipping at the end of the future window
-            end = min(CTX + P, pos + chunk_len)
-            Lk = end - pos
-
-            # 1) mask *beyond* current chunk
-            noise = torch.randn_like(z_0)
-            z_noisy_k = self.q_sample(z_0, t_k, noise)
-            z_noisy_k[:, pos + Lk :] = 0
-
-            eps_pred_k = self.denoiser(z_noisy_k, t_k, features=feats)
-            eps_chunk = eps_pred_k[:, pos : pos + Lk, :]  # [B, Lk, D]
-            noise_chunk = noise[:, pos : pos + Lk, :]  # same shape
-
-            sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t_k, noise.shape)
-            sqrt_one_minus_alphas_cumprod_t = extract(
-                self.sqrt_one_minus_alphas_cumprod, t_k, noise.shape
-            )
-            betas_t = extract(self.betas, t_k, noise.shape)
-            z_denoised_k = sqrt_recip_alphas_t * (
-                z_noisy_k - betas_t * eps_pred_k / sqrt_one_minus_alphas_cumprod_t
-            )
-            x_hat = self.decoder(z_denoised_k, feats)  # [B, Lk, D]
-
-            # 5) DSM loss on just this chunk
-            total_loss += F.mse_loss(eps_chunk, noise_chunk)
-            total_loss += F.mse_loss(
-                x_hat[:, pos : pos + Lk, :], x[:, pos : pos + Lk, :]
-            )
-
-        # average loss over all K chunks
-        return total_loss / K
-
     def test_step(self, batch, batch_idx):
         """
         Compute and log evaluation metrics for all modes.
@@ -854,6 +353,507 @@ class ExpDynamight(god_dynamight):
         self.log("test/mape", mape)
 
         return {"test_mse": mse, "test_mae": mae, "test_rmse": rmse, "test_mape": mape}
+
+    def optimizer_step(
+        self,
+        epoch,
+        batch_idx,
+        optimizer,
+        optimizer_idx,
+        optimizer_closure,
+        on_tpu=False,
+        using_native_amp=False,
+        using_lbfgs=False,
+    ):
+        # 1) run the normal PL weight update
+        optimizer.step(closure=optimizer_closure)
+        # 2) zero grads
+        optimizer.zero_grad()
+        # 3) push the new denoiser into the EMA copy
+        if not self.pretrain_mode:
+            self.ema.step_ema(self.ema_denoiser, self.denoiser)
+
+    def _pretrain_step(
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        batch_idx,
+    ):
+        B = x.shape[0]
+        P = self.prediction_length
+
+        if self.num_channels == 1:
+            x = rearrange(x, "B L chan -> (B chan) L 1")
+
+        # TODO update here
+        # decide whether to pad or not
+        do_padding = False  # self.use_warmup_padding and (self._pad_epochs_left > 0)
+
+        x_masked = x.clone()
+        if torch.rand(1).item() < self.mask_prob():
+            x_masked[:, -P:, :] = 0
+            feats = feats.clone()
+            feats[:, -P:, -1] = 0.0  # pad (future) steps → mask=0
+
+        if do_padding:
+            pad = torch.zeros(B, P, 1, device=x.device, dtype=x.dtype)
+            x = torch.cat([x, pad], dim=1)
+            pad = torch.zeros(B, P, 1, device=x.device, dtype=x.dtype)
+            x_masked = torch.cat([x_masked, pad], dim=1)
+
+            if self.use_features:
+                pad = torch.zeros(B, P, feats.size(-1), device=feats.device)
+                feats = torch.cat([feats, pad], dim=1)
+            else:
+                feats = None
+
+        # TODO to remove
+        model_dtype = next(self.encoder.parameters()).dtype
+        input_dtype = x_masked.dtype
+
+        msg = f"DType mismatch: encoder is {model_dtype} but input is {input_dtype}"
+        assert input_dtype == model_dtype, msg
+
+        tk = torch.zeros(B, dtype=torch.long, device=x.device)
+
+        z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
+        x_recon_k = self.decoder(z_k, feats)
+
+        if do_padding:
+            recon = F.mse_loss(x_recon_k[:, -P:], x[:, P:])
+        else:
+            recon = F.mse_loss(x_recon_k, x)
+
+        adv = self.adv_weight * self._adv_loss(x, x_recon_k, tk, feats)
+
+        mu_k, log_var_k = enc_k[-2], enc_k[-1]
+        kl = self._kl_loss(enc_k, mu_k, log_var_k)
+
+        if do_padding:
+            kl_weight = 0.2
+        else:
+            kl_weight = 0.8
+
+        loss = recon + self.adv_weight * adv + kl_weight * kl
+
+        self.log("ae_recon_loss", recon)
+        self.log("ae_adv_loss", adv)
+        self.log("ae_kl_loss", kl)
+        return loss
+
+    def _finetune_step(
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        batch_idx: int,
+    ):
+        B = x.shape[0]
+        P = self.prediction_length
+
+        if self.num_channels == 1:
+            x = rearrange(x, "B L chan -> (B chan) L 1")
+
+        # optionally mask the future
+        if torch.rand(1).item() < self.mask_prob():
+            x[:, -P:, :] = 0
+
+        # encode at t=0
+        t0 = torch.zeros(B, dtype=torch.long, device=x.device)
+        if self.encoder_type == "gaussian":
+            z0, *enc_k = self.encoder(x, t=t0, features=feats)
+        else:
+            z0, *enc_k = self.encoder(x, t=t0, features=feats)
+
+        # pick a random diffusion time for finetune
+        t = torch.randint(0, self.timesteps, (B,), device=x.device)
+
+        # choose the branch
+        if self.diffusion_mode == "conditional":
+            # guided single‐step diffusion in latent space
+            loss_diff, z_hat, z_noisy, stats = self._cond_step(x, feats, batch_idx)
+            # cond_step already returns DSM + latent recon + KL
+            self.log_dict(
+                {f"fin_{k}": v for k, v in stats.items()}, on_step=True, on_epoch=True
+            )
+
+        elif self.diffusion_mode == "no_latent":
+            mask = torch.ones_like(x)
+            mask[:, :-P, :] = 0
+            loss_diff = self._no_latent_step(x, t, feats, loss_mask=mask)
+
+        elif self.diffusion_mode == "autoregressive":
+            loss_diff = self._ar_step(x, feats, batch_idx)
+
+        elif self.diffusion_mode == "no_latent_auto":
+            # iterative sampling, then MSE on the final future chunk
+            seq = torch.randn_like(x)
+            for i in reversed(range(self.timesteps)):
+                if not self.noise_observed:
+                    seq[:, :-P, :] = x
+
+                t_i = torch.full((B,), i, dtype=torch.long, device=x.device)
+                seq = self.p_sample(seq, t_i, i, feats)
+
+            pred = seq[:, -P:, :]
+            true = x[:, -P:, :]
+            loss_diff = F.mse_loss(pred, true)
+
+        else:
+            raise ValueError(f"Unknown diffusion mode: {self.diffusion_mode}")
+
+        z = z0
+        if self.diffusion_mode == "conditional":
+            z = z_hat
+
+        # now decode back to data space
+        x_recon = self.decoder(z, feats)
+
+        # reconstruction loss on the full window
+        recon_loss = F.l1_loss(x_recon, x, reduction="mean")
+
+        # adversarial loss
+        adv_loss = self._adv_loss(self, x, x_recon, t, feats, eps=1e-8)
+
+        # KL if you’re doing a mixture/gaussian encoder
+        mu_k, log_var_k = enc_k[-2], enc_k[-1]
+        kl_loss = self._kl_loss(self, enc_k, mu_k, log_var_k)
+
+        # final weighted sum
+        total_loss = (
+            recon_loss
+            + self.adv_weight * adv_loss
+            + self.kl_weight * kl_loss
+            + self.diff_weight * loss_diff
+        )
+
+        self.log_dict(
+            {
+                "finetune_recon": recon_loss,
+                "finetune_adv": adv_loss,
+                "finetune_kl": kl_loss,
+                "finetune_diff": loss_diff,
+                "finetune_loss": total_loss,
+            },
+            on_step=True,
+            on_epoch=True,
+            prog_bar=True,
+        )
+
+        return total_loss
+
+    def _diffusion_step(
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        batch_idx: int,
+    ) -> torch.Tensor:
+        B = x.size(0)
+        P = self.prediction_length
+
+        if self.num_channels == 1:
+            x = rearrange(x, "B L chan -> (B chan) L 1")
+
+        t0 = torch.zeros(B, dtype=torch.long, device=self.device)
+
+        # mask for no_latent & conditional modes
+        if self.diffusion_mode == "no_latent":
+            mask = torch.ones_like(x)
+            mask[:, :-P, :] = 0.0
+            t_rand = torch.randint(0, self.timesteps, (B,), device=self.device)
+            loss = self._no_latent_step(x, t_rand, feats, loss_mask=mask)
+
+        elif (
+            self.diffusion_mode == "conditional"
+            or self.diffusion_mode == "reconstruction"
+        ):
+            loss, _, _, stats = self._cond_step(x, feats, batch_idx)
+            self.log_dict(stats, on_step=True, on_epoch=True, prog_bar=True)
+
+        elif self.diffusion_mode == "autoregressive":
+            loss = self._ar_step(x, feats, batch_idx)
+
+        elif self.diffusion_mode == "no_latent_auto":
+            # iterative p_sample
+            seq = torch.randn_like(x)
+            for i in reversed(range(self.timesteps)):
+                if not self.noise_observed:
+                    seq[:, :-P, :] = x
+
+                t_i = torch.full((B,), i, device=self.device, dtype=torch.long)
+                seq = self.p_sample(seq, t_i, i, feats)
+
+            pred = seq[:, -P:]
+
+            true = x[:, -P:, :]
+            x_0 = x.clone()
+            x_0[:, -P:, :] = 0
+
+            B, L, D = x.shape
+            T, S, K = self.context_length, self.prediction_length, self.timesteps
+            device = x.device
+
+            # how many future tokens per chunk (last chunk may be smaller)
+            chunk_len = math.ceil(S / K)
+            t0 = torch.zeros(B, dtype=torch.long, device=device)
+            total_loss = 0.0
+
+            # 2) iterate over chunks
+            for k in range(K):
+                # choose a diffusion time for this chunk: decreasing from K−1→0
+                t_k = torch.full((B,), K - 1 - k, dtype=torch.long, device=device)
+                start = k * chunk_len
+                window = x_0[:, start : start + T, :]
+                feat_win = feats[:, start : start + T, :] if feats is not None else None
+                feat_chunk = feats[:, T + k * chunk_len : T + (k + 1) * chunk_len, :]
+                # [B, L, F]
+                remaining = self.prediction_length - start
+
+                Lk = min(chunk_len, max(0, remaining))
+                if Lk == 0:
+                    continue  # skip this iteration
+
+                target = x[:, T + k * chunk_len : T + (k + 1) * chunk_len, :]
+                noise = torch.randn_like(target)
+                noisy = self.q_sample(target, t_k, noise)
+                eps_pred = self.denoiser(noisy, t_k, features=feat_chunk)
+                # slice off the predicted noise for steps T…T+L
+                eps_chunk = eps_pred[:, -chunk_len:, :]  # [B, L, D]
+
+                total_loss += F.mse_loss(eps_chunk, noise)
+                sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t_k, noise.shape)
+                sqrt_one_minus_alphas_cumprod_t = extract(
+                    self.sqrt_one_minus_alphas_cumprod, t_k, noise.shape
+                )
+                betas_t = extract(self.betas, t_k, noise.shape)
+                denoised = sqrt_recip_alphas_t * (
+                    noisy - betas_t * eps_chunk / sqrt_one_minus_alphas_cumprod_t
+                )
+
+                f = None
+                if feats is not None:
+                    f = feats[:, T + k * chunk_len : T + (k + 1) * chunk_len, :]
+
+                x_rec = self.denoiser(denoised, t0, features=f)[0]
+                x_0[:, T + k * chunk_len : T + (k + 1) * chunk_len, :] = x_rec
+
+            # average loss over all K chunks
+            loss = total_loss / K
+        else:
+            raise ValueError(f"Unknown diffusion mode: {self.diffusion_mode}")
+
+        self.log("diffusion_loss", loss, prog_bar=True)
+        return loss
+
+    def _no_latent_step(
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        t: TensorType["bs"],
+        features: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        loss_mask: TensorType["bs", "seq_len", "chan"],
+    ):
+        noise = torch.randn_like(x)
+        if not self.noise_observed:
+            noise = torch.where(loss_mask.bool(), noise, x)
+        loss, _, _ = self.p_losses(
+            x, t, features, noise=noise, loss_type="l2", reduction="none"
+        )
+        # compute mean over unmasked or all
+        if self.noise_observed:
+            return loss.mean()
+        denom = loss_mask.sum().clamp(min=1)
+        return (loss * loss_mask).sum() / denom
+
+    def _ar_step(
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        batch_idx: int,
+    ) -> torch.Tensor:
+        """
+        One forward+loss computation for AR diffusion over K chunks.
+        """
+        B = x.shape[0]
+        dev = x.device
+        CTX, P, K = self.context_length, self.prediction_length, self.timesteps
+
+        x_mask = x.clone()
+        x_mask[:, -P:, :] = 0
+
+        chunk_len = math.ceil(P / K)
+        total_loss = 0.0
+
+        # 0) Initial buffer: context only (future all zero)
+        xt = x.clone()
+        xt[:, :-P] = 0
+
+        # 2) iterate over chunks
+        tk = (torch.full((B,), K - 1, dtype=torch.long, device=dev),)
+        z_0 = self.encoder(x_mask, tk, features=feats)[0]
+
+        for k in reversed(range(K)):
+            t_k = torch.full((B,), K - k - 1, dtype=torch.long, device=dev)
+
+            pos = CTX + k * chunk_len
+            # compute end‐of‐this‐trunk by clipping at the end of the future window
+            end = min(CTX + P, pos + chunk_len)
+            Lk = end - pos
+
+            # 1) mask *beyond* current chunk
+            noise = torch.randn_like(z_0)
+            z_noisy_k = self.q_sample(z_0, t_k, noise)
+            z_noisy_k[:, pos + Lk :] = 0
+
+            eps_pred_k = self.denoiser(z_noisy_k, t_k, features=feats)
+            eps_chunk = eps_pred_k[:, pos : pos + Lk, :]  # [B, Lk, D]
+            noise_chunk = noise[:, pos : pos + Lk, :]  # same shape
+
+            sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t_k, noise.shape)
+            sqrt_one_minus_alphas_cumprod_t = extract(
+                self.sqrt_one_minus_alphas_cumprod, t_k, noise.shape
+            )
+            betas_t = extract(self.betas, t_k, noise.shape)
+            z_denoised_k = sqrt_recip_alphas_t * (
+                z_noisy_k - betas_t * eps_pred_k / sqrt_one_minus_alphas_cumprod_t
+            )
+            x_hat = self.decoder(z_denoised_k, feats)  # [B, Lk, D]
+
+            # 5) DSM loss on just this chunk
+            total_loss += F.mse_loss(eps_chunk, noise_chunk)
+            total_loss += F.mse_loss(
+                x_hat[:, pos : pos + Lk, :], x[:, pos : pos + Lk, :]
+            )
+
+        # average loss over all K chunks
+        return total_loss / K
+
+    def _cond_step(
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        features: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        batch_idx: int,
+    ):
+        B = x.shape[0]
+        L = self.prediction_length
+
+        x_ctx = x.clone()
+        x_ctx[:, -L:, :] = 0
+        tk = torch.full((B,), self.timesteps - 1, dtype=torch.long, device=self.device)
+        z_hat_0 = self.encoder(x_ctx, tk, features=features)[0]
+
+        t_rand = torch.randint(0, self.timesteps, (B,), device=self.device)
+        noise = torch.randn_like(z_hat_0)
+
+        # TODO shouldn't z_noisy be passed to p_losses?
+        z_noisy = self.q_sample(z_start=z_hat_0, t=t_rand, noise=noise)
+
+        features_0 = features.clone()
+        features_0[:, -L:, -1] = 1.0
+        sq_err, z_noisy, pred_noise = self.p_losses(
+            z_start=z_hat_0, t=t_rand, features=features_0, noise=noise
+        )
+
+        if self.noise_observed:
+            elbo_loss = sq_err.mean()
+        else:
+            mask = self._mask(x)
+            num_eval = mask.sum()
+            sq_err = sq_err * mask
+            elbo_loss = sq_err.sum() / (num_eval if num_eval else 1)
+        total = elbo_loss
+        return total, pred_noise, z_noisy, {"dsm": elbo_loss, "elbo_loss": elbo_loss}
+
+    def _predict(
+        self,
+        x: TensorType["bs", "seq_len", "chan"],
+        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
+    ) -> torch.Tensor:
+        # Returns full-window predictions [B*C, L, D]
+        if self.diffusion_mode == "conditional":
+            seq = cond_vali(self, x, feats)
+        elif self.diffusion_mode == "autoregressive":
+            seq = ar_vali(self, x, feats)
+        elif self.diffusion_mode == "no_latent":
+            seq = no_latent_vali(self, x, feats)
+        else:
+            seq = self.no_latent_ar(self, x, feats)
+        return seq
+
+    def _mask(self, x: torch.Tensor) -> torch.Tensor:
+        m = torch.zeros_like(x)
+        m[:, : -self.prediction_length] = 1
+        return m
+
+    def _repulsion_loss(
+        self, mu_k: TensorType["bs", "seq_len", "K", "d"]
+    ) -> TensorType["1"]:
+        """
+        Encourage the K component means to stay well separated.
+        mu_k: tensor of Gaussian‐mixture means.
+        Returns a scalar “repulsion” penalty.
+        """
+        # collapse batch+time dims → [N, K, D] where N = B*T
+        m = rearrange(mu_k, "B T K D -> (B T) K D")
+
+        # average each component’s mean across (B T) K D -> K, D
+        m_bar = m.mean(dim=0)
+
+        # pairwise squared distances between component means
+        # diff[i,j,:] = m_bar[i,:] - m_bar[j,:]
+        # K, D -> K, 1, D - [1, K, D] -> K, K, D
+        diff = m_bar.unsqueeze(1) - m_bar.unsqueeze(0)
+        dist2 = (diff**2).sum(-1)  # K, K
+
+        # zero‐out diagonal (ignore self‐distance)
+        eye = torch.eye(mu_k.shape[2], device=dist2.device)
+        dist2 = dist2 + eye * 1e6
+
+        # repulsion = mean(1 / dist^2)
+        rep = (1.0 / dist2).mean()
+        return rep
+
+    def _adv_loss(
+        self,
+        real: TensorType["bs", "seq_len", "chan"],
+        fake: TensorType["bs", "seq_len", "chan"],
+        t: TensorType["bs"],
+        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
+        eps=1e-8,
+    ):
+        _, D_real = self.discriminator(real, t, feats)
+        _, D_fake = self.discriminator(fake.detach(), t, feats)
+        D_real = D_real.clamp(min=eps, max=1.0 - eps)
+        D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
+        loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
+        return loss
+
+    def _kl_loss(self, enc, mu, log_var):
+        if not self.regularization == "kl":
+            return torch.tensor(0.0, device=self.device)
+
+        if self.encoder_type == "gaussian":
+            l = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp()) / mu.size(0)
+            return l
+
+        pi, mu_all, log_var_all, comp_idx = enc
+        chosen_mu = torch.gather(mu_all, 1, comp_idx)
+        chosen_lv = torch.gather(log_var_all, 1, comp_idx)
+        return kl_divergence_mixture(chosen_mu, chosen_lv, pi)
+
+    def _compute_metrics(
+        self, preds: torch.Tensor, true: torch.Tensor, prefix: str = "val"
+    ) -> dict:
+        mae = F.l1_loss(preds, true)
+        mse = F.mse_loss(preds, true)
+        rmse = torch.sqrt(mse)
+        mape = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
+        mspe = torch.mean(((true - preds) / (true + 1e-6)) ** 2)
+        return {
+            f"{prefix}_mse": mse,
+            f"{prefix}_mae": mae,
+            f"{prefix}_rmse": rmse,
+            f"{prefix}_mape": mape,
+            f"{prefix}_mspe": mspe,
+        }
 
     def test_epoch_end(self, outputs):
         if not outputs:
