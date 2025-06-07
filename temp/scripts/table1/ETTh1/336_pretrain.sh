@@ -8,7 +8,7 @@ root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
 target="OT"
 features="M"
-encoder_type="mixture"
+encoder_type="dpvae"
 
 # 超参数
 batch_size=32
@@ -17,7 +17,7 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=200
+max_epochs=300
 learning_rate=1e-3
 gradient_clip_val=1.0
 run_mode="pretrain"

@@ -144,7 +144,7 @@ class ExpDynamight(god_dynamight):
         by = by.to(model_dtype)
 
         # 2) if no extra “mask‐channel” features are needed, return early
-        if self.use_features or bxm is None:
+        if not self.use_features or bxm is None:
             return bx, by, None
 
         bxm = bxm.to(model_dtype)
@@ -174,7 +174,7 @@ class ExpDynamight(god_dynamight):
     def training_step(self, batch, batch_idx):
         bx, by, feats = self._extract_features(batch)
         x = torch.cat([bx, by], dim=1)
-
+        #print(f"[DEBUG] x shape: {x.shape}, feats shape: {feats.shape if feats is not None else None}")
         if self.use_features and self.num_channels == 1:
             feats = repeat(feats, "B L F -> (B C) L F", C=x.size(2))
 
@@ -223,8 +223,9 @@ class ExpDynamight(god_dynamight):
                 feats_masked[:, -P:, -1] = 0.0
 
             # d) Run encoder→decoder on the masked input
-            tk = torch.zeros((B,), dtype=torch.long, device=x_masked.device)
-
+            tk = torch.zeros((x.size(0),), dtype=torch.long, device=x_masked.device)
+            # print('tk:', tk.shape)
+            # print(f"[DEBUG] x_masked shape: {x_masked.shape}, feats_masked shape: {feats_masked.shape if feats_masked is not None else None}")
             z_k = self.encoder(x_masked, t=tk, features=feats_masked)[0]
             x_recon_k = self.decoder(z_k, feats_masked)
             x_recon_k = torch.nan_to_num(x_recon_k, nan=0.0, posinf=1e2, neginf=-1e2)
@@ -414,7 +415,7 @@ class ExpDynamight(god_dynamight):
         msg = f"DType mismatch: encoder is {model_dtype} but input is {input_dtype}"
         assert input_dtype == model_dtype, msg
 
-        tk = torch.zeros(B, dtype=torch.long, device=x.device)
+        tk = torch.zeros(x_masked.size(0), dtype=torch.long, device=x.device)
 
         z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
         x_recon_k = self.decoder(z_k, feats)
