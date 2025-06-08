@@ -740,19 +740,19 @@ class god_dynamight(pl.LightningModule):
         # parameters
         no_mask_end   = 0.2 * T   #  0–30: no mask
         ramp_end      = 0.45 * T   # 30–90: ramp 0→end_mask
-        plateau_end   = 0.90 * T   # 90–180: hold at end_mask
-        end_mask      = 0.8
+        plateau_end   = 0.95 * T   # 90–180: hold at end_mask
+        end_mask      = 0.66
         warmdown_end  = T          # 180–200: ramp end_mask→0.3
-        warmdown_min  = 0.3
+        warmdown_min  = 0.7
 
         if E < no_mask_end:
             return 0.3
         elif E < ramp_end:
-            return (E - no_mask_end) / (ramp_end - no_mask_end) * end_mask
+            return min(0.3,(E - no_mask_end) / (ramp_end - no_mask_end) * end_mask)
         elif E < plateau_end:
             return end_mask
         else:
-            return end_mask + (warmdown_min - end_mask) * ((E - plateau_end) / (warmdown_end - plateau_end))
+            return end_mask #+ (warmdown_min - end_mask) * ((E - plateau_end) / (warmdown_end - plateau_end))
 
             
     def joint_training_step(self, batch, batch_idx):

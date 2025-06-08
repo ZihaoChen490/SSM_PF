@@ -12,7 +12,6 @@ encoder_type="dpvae"
 
 # 超参数
 batch_size=32
-num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
 dropout=0.1
@@ -21,10 +20,10 @@ max_epochs=200
 learning_rate=1e-3
 gradient_clip_val=1.0
 pred_length=96
-
-run_mode="pretrain"
+seed=64
+num_batches_per_epoch=100
 # 循环 sweep 设置
-  for seed in 67; do
+  for run_mode in "pretrain" "test_pretrain"; do
     for diffusion_mode in conditional; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}

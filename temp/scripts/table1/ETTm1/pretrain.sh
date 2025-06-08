@@ -8,7 +8,7 @@ data_path="ETTm1.csv"
 target="OT"
 features="M"
 dataset="ETTm1"
-run_mode="pretrain"
+run_mode="test_pretrain"
 # GPU and prediction length assignment
 declare -A GPU_MAP=( [96]=0 [192]=1 [336]=2 [720]=3 )
 
