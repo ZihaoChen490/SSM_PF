@@ -130,6 +130,9 @@ class ExpDynamight(god_dynamight):
         self.use_warmup_padding = use_warmup_padding
         self._pad_epochs_left = warmup_padding_epochs if use_warmup_padding else 0
         self._warmup_padding_epochs = warmup_padding_epochs
+        self.mask_patience = 5
+        self._best_val = float('inf')
+        self._epochs_since_improve = 0
 
     def _extract_features(self, batch, mask: bool = False) -> Tuple[
         TensorType["bs", "ctx_len", "chan"],
@@ -309,7 +312,7 @@ class ExpDynamight(god_dynamight):
         # Generate predictions depending on mode
         if self.pretrain_mode:
             # autoencoder reconstructs full sequence
-            t0 = torch.zeros((B,), dtype=torch.long, device=self.device)
+            t0 = torch.zeros((x.size(0),), dtype=torch.long, device=self.device)
             z = self.encoder(x, t=t0, features=feats)[0]
             preds = self.decoder(z, feats)
 
@@ -875,6 +878,50 @@ class ExpDynamight(god_dynamight):
         for key in metrics:
             values = torch.stack([out[key] for out in outputs])
             self.log(f"{key}_avg", values.mean(), prog_bar=True)
+
+    def on_validation_end(self) -> None:
+        """Lightning hook: after each validation, update our patience counters."""
+        val_loss = self.trainer.callback_metrics.get("val_pretrain_loss")
+        if val_loss is None:
+            return
+        # if improved, reset; else increment
+        if val_loss < self._best_val:
+            self._best_val = val_loss
+            self._epochs_since_improve = 0
+        else:
+            self._epochs_since_improve += 1
+
+    def mask_prob(self):
+        E = float(self.current_epoch)
+        T = float(self.trainer.max_epochs)  # e.g. 200
+
+        # your original schedule breakpoints
+        no_mask_end  = 0.20 * T   #  0–40: no mask
+        ramp_end     = 0.45 * T   # 40–90: ramp 0→end_mask
+        plateau_end  = 0.95 * T   # 90–190: hold at end_mask
+        end_mask     = 0.66
+        warmdown_min = 0.30       # final floor
+
+        # 1) compute “base” masking from original schedule
+        if E < no_mask_end:
+            p = 0.0
+        elif E < ramp_end:
+            p = (E - no_mask_end) / (ramp_end - no_mask_end) * end_mask
+        elif E < plateau_end:
+            p = end_mask
+        else:
+            # ramp *down* from end_mask to warmdown_min
+            p = end_mask + (warmdown_min - end_mask) * ((E - plateau_end) / (T - plateau_end))
+
+        # 2) if we’ve plateaued on val‐loss for a while, *decrease* mask to give the model
+        #    easier reconstructions and let it catch up.
+        if self._epochs_since_improve >= self.mask_patience:
+            # scale p back by half (you can tune this factor)
+            p = p * 0.5
+            # optionally reset counter so we only do this once per plateau
+            # self._epochs_since_improve = 0
+
+        return p
 
     # def validation_step(self, batch, batch_idx):
     #     bx, by, x_marks, y_marks, feats = self._extract_features(batch)
