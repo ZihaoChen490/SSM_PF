@@ -130,7 +130,7 @@ class ExpDynamight(god_dynamight):
         self.use_warmup_padding = use_warmup_padding
         self._pad_epochs_left = warmup_padding_epochs if use_warmup_padding else 0
         self._warmup_padding_epochs = warmup_padding_epochs
-        self.mask_patience = 10
+        self.mask_patience = 7
         self._best_val = float('inf')
         self._epochs_since_improve = 0
 
@@ -897,8 +897,8 @@ class ExpDynamight(god_dynamight):
 
         # your original schedule breakpoints
         no_mask_end  = 0.20 * T   #  0–40: no mask
-        ramp_end     = 0.45 * T   # 40–90: ramp 0→end_mask
-        plateau_end  = 0.95 * T   # 90–190: hold at end_mask
+        ramp_end     = 0.90 * T   # 40–90: ramp 0→end_mask
+        plateau_end  = 0.90 * T   # 90–190: hold at end_mask
         end_mask     = 0.66
         warmdown_min = 0.30       # final floor
 
@@ -911,7 +911,7 @@ class ExpDynamight(god_dynamight):
             p = end_mask
         else:
             # ramp *down* from end_mask to warmdown_min
-            p = end_mask + (warmdown_min - end_mask) * ((E - plateau_end) / (T - plateau_end))
+            p = (warmdown_min - end_mask) * ((E - plateau_end) / (T - plateau_end))
 
         # 2) adaptive adjustment after plateau
         if self._epochs_since_improve >= self.mask_patience:
