@@ -130,7 +130,7 @@ class ExpDynamight(god_dynamight):
         self.use_warmup_padding = use_warmup_padding
         self._pad_epochs_left = warmup_padding_epochs if use_warmup_padding else 0
         self._warmup_padding_epochs = warmup_padding_epochs
-        self.mask_patience = 5
+        self.mask_patience = 10
         self._best_val = float('inf')
         self._epochs_since_improve = 0
 
@@ -904,22 +904,23 @@ class ExpDynamight(god_dynamight):
 
         # 1) compute “base” masking from original schedule
         if E < no_mask_end:
-            p = 0.0
+            p = 0.3
         elif E < ramp_end:
-            p = (E - no_mask_end) / (ramp_end - no_mask_end) * end_mask
+            p = min(0.3,(E - no_mask_end) / (ramp_end - no_mask_end) * end_mask)
         elif E < plateau_end:
             p = end_mask
         else:
             # ramp *down* from end_mask to warmdown_min
             p = end_mask + (warmdown_min - end_mask) * ((E - plateau_end) / (T - plateau_end))
 
-        # 2) if we’ve plateaued on val‐loss for a while, *decrease* mask to give the model
-        #    easier reconstructions and let it catch up.
+        # 2) adaptive adjustment after plateau
         if self._epochs_since_improve >= self.mask_patience:
-            # scale p back by half (you can tune this factor)
-            p = p * 0.5
-            # optionally reset counter so we only do this once per plateau
-            # self._epochs_since_improve = 0
+            if p < 0.7:
+                p = min(p + 0.1, 1.0)   # bump it up but cap at 1.0
+            else:
+                p = p * 0.5            # cut in half when it’s already high
+            # reset so you don’t keep adjusting every epoch of the plateau
+            self._epochs_since_improve = 0
 
         return p
 
