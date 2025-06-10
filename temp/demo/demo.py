@@ -46,7 +46,7 @@ from visualization import (
 )
 
 # --- Load configuration and model ---
-cfg = load_config("config/uncond/train_exchange.yaml")
+cfg = load_config("configs/exp/pretrain/train_exchange.yaml")
 cfg.wandb.name = "exchange_feat1_lags0_0_pred192_context96"
 cfg.pretrain_epochs = 500 
 cfg.max_epochs = 1000 
@@ -58,9 +58,15 @@ cfg.use_lags = False
 cfg.use_features = True
 cfg.diffusion_mode = "autoregressive"
 cfg.sampler = "ddpm" 
-cfg.sampler_params.scale = 1.0
-
-model, device = load_model(cfg)
+save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
+mode="pretrain"
+diffusion_mode = cfg.diffusion_mode
+epoch= cfg.load_pretrain_epochs
+if mode == "diffusion":
+    ckpt_path = save_dir / f"{mode}_{diffusion_mode}-epoch={epoch:02d}.ckpt"
+else:
+    ckpt_path = save_dir / f"{mode}-epoch={epoch:02d}.ckpt"
+model, device = load_model(cfg, ckpt_path)
 # Set the model’s save directory initially.
 model.save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
 

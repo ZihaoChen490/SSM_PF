@@ -3,7 +3,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from io import BytesIO
 from PIL import Image
-from src.utils import extract
+from src.utils.tools import extract
 
 
 def generate_initial_latent(model, seed):
