@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
-device_id=0,1 # 使用GPU 5
-seed=31     # 设置随机种子
+device_id=0 # 使用GPU 5
+seed=32     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/exchange_rate"
@@ -9,8 +9,7 @@ data_path="exchange_rate.csv"
 target="OT"  # 目标变量
 features="M"  # 多变量模式
 dataset="exchange_rate"  # 数据集名称
-run_mode="pretrain"
-
+for run_mode in "pretrain" "test_pretrain"; do
 for pred_length in 96; do
 # 运行预训练d
 OUTDIR=./temp/logs/exp_dynamight/exchange_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -26,7 +25,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     pretrain.load_pretrain_epochs=null \
     model.params.diffusion_mode=conditional \
     device_config.use_multi_gpu=true \
-    device_config.devices=\'0,1\' \
+    device_config.devices=\'0\' \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=exchange_pred${pred_length}_cont${context_length}_s${seed}_${features} \
@@ -46,12 +45,12 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=7 \
-    train.max_epochs=400 \
-    pretrain.epochs=400 \
+    train.max_epochs=800 \
+    pretrain.epochs=800 \
     diffusion.epochs=10 \
     finetune.epochs=10 \
     train.learning_rate=1e-3 \
-    train.gradient_clip_val=1.0 \
+    train.gradient_clip_val=0.01 \
     train.inverse=false \
     train.use_validation_set=true \
     data.root_path=${root_path} \
@@ -59,4 +58,5 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     data.target=${target} \
     data.features=${features} \
     > "$OUTDIR/${run_mode}_${pred_length}.log" 2>&1
+done
 done
