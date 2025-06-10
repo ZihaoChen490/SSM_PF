@@ -907,7 +907,7 @@ class ExpDynamight(god_dynamight):
         if E < no_mask_end:
             p = 0.3
         elif E < ramp_end:
-            p = min(0.3,(E - no_mask_end) / (ramp_end - no_mask_end) * end_mask)
+            p = max(0.3,(E - no_mask_end) / (ramp_end - no_mask_end) * end_mask)
         elif E < plateau_end:
             p = end_mask
         else:
