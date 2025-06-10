@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=2  # 对应 CUDA 设备编号
+device_id=4  # 对应 CUDA 设备编号
 dataset="ETTm2"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm2.csv"
@@ -16,9 +16,9 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=800
+max_epochs=1000
 learning_rate=1e-3
-gradient_clip_val=1.0
+gradient_clip_val=0.01
 pred_length=96
 seed=64
 num_batches_per_epoch=100

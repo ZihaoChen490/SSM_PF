@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=0,3  # 对应 CUDA 设备编号
+device_id=2  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -12,12 +12,12 @@ encoder_type="dpvae"
 
 # 超参数
 batch_size=32
-num_batches_per_epoch=null
+num_batches_per_epoch=200
 hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=400
+max_epochs=800
 learning_rate=1e-3
 gradient_clip_val=1.0
 # 循环 sweep 设置
@@ -50,7 +50,7 @@ for pred_length in 96 192 336; do
         train.use_amp=true \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
-        device_config.devices=\'0,3\' \
+        device_config.devices=\'2\' \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \
@@ -85,4 +85,4 @@ for pred_length in 96 192 336; do
   done
 done
 done
-        #device_config.devices=\'0,3,0,3\' \
+        #device_config.devices=\'2,2\' \

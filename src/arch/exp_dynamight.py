@@ -246,6 +246,7 @@ class ExpDynamight(god_dynamight):
                         "max": x_recon_k.max().item(),
                         "min": x_recon_k.min().item(),
                         "std": x_recon_k.std().item(),
+                        "mask_prob": self.mask_prob(),
                     },
                 )
                 # Your existing logging utilities
