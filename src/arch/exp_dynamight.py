@@ -133,7 +133,7 @@ class ExpDynamight(god_dynamight):
         self.mask_patience = 7
         self._best_val = float('inf')
         self._epochs_since_improve = 0
-        self.current_mask_prob = 0.3
+        self.current_mask_prob = 0.0
 
     def _extract_features(self, batch, mask: bool = False) -> Tuple[
         TensorType["bs", "ctx_len", "chan"],
@@ -906,7 +906,7 @@ class ExpDynamight(god_dynamight):
         warmdown_min= 0.30
 
         if E < no_mask_end:
-            base_p = 0.3
+            base_p = 0.0
         elif E < ramp_end:
             raw = (E - no_mask_end) / (ramp_end - no_mask_end) * end_mask
             base_p = max(0.3, raw)
@@ -916,14 +916,14 @@ class ExpDynamight(god_dynamight):
             base_p = end_mask + (warmdown_min - end_mask) * ((E - plateau_end) / (T - plateau_end))
 
         # 2) ensure your persistent p never falls below that floor
-        self.current_mask_prob = max(self.current_mask_prob, base_p)
+        self.current_mask_prob = 0.9*self.current_mask_prob + 0.1*base_p
 
         # 3) if you hit patience, bump or cut in half *that* running value
         if self._epochs_since_improve >= self.mask_patience:
             if self.current_mask_prob < 0.7:
-                self.current_mask_prob = min(self.current_mask_prob + 0.1, 1.0)
+                self.current_mask_prob = min(self.current_mask_prob + 0.03, 1.0)
             else:
-                self.current_mask_prob *= 0.5
+                self.current_mask_prob *= 0.25
             self._epochs_since_improve = 0
 
         return self.current_mask_prob
