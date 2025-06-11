@@ -247,6 +247,7 @@ class ExpDynamight(god_dynamight):
                         "min": x_recon_k.min().item(),
                         "std": x_recon_k.std().item(),
                         "mask_prob": self.mask_prob(),
+                        "epoch_improve": self._epochs_since_improve,
                     },
                 )
                 # Your existing logging utilities
@@ -897,10 +898,10 @@ class ExpDynamight(god_dynamight):
         T = float(self.trainer.max_epochs)  # e.g. 200
 
         # your original schedule breakpoints
-        no_mask_end  = 0.20 * T   #  0–40: no mask
+        no_mask_end  = 0.05 * T   #  0–40: no mask
         ramp_end     = 0.90 * T   # 40–90: ramp 0→end_mask
         plateau_end  = 0.90 * T   # 90–190: hold at end_mask
-        end_mask     = 0.66
+        end_mask     = 0.80
         warmdown_min = 0.30       # final floor
 
         # 1) compute “base” masking from original schedule
