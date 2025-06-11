@@ -133,6 +133,7 @@ class ExpDynamight(god_dynamight):
         self.mask_patience = 7
         self._best_val = float('inf')
         self._epochs_since_improve = 0
+        self.current_mask_prob = 0.3
 
     def _extract_features(self, batch, mask: bool = False) -> Tuple[
         TensorType["bs", "ctx_len", "chan"],
@@ -895,36 +896,37 @@ class ExpDynamight(god_dynamight):
 
     def mask_prob(self):
         E = float(self.current_epoch)
-        T = float(self.trainer.max_epochs)  # e.g. 200
+        T = float(self.trainer.max_epochs)
 
-        # your original schedule breakpoints
-        no_mask_end  = 0.05 * T   #  0–40: no mask
-        ramp_end     = 0.90 * T   # 40–90: ramp 0→end_mask
-        plateau_end  = 0.90 * T   # 90–190: hold at end_mask
-        end_mask     = 0.80
-        warmdown_min = 0.30       # final floor
+        # 1) compute a base floor from your schedule
+        no_mask_end = 0.05 * T
+        ramp_end    = 0.90 * T
+        plateau_end = 0.90 * T
+        end_mask    = 0.80
+        warmdown_min= 0.30
 
-        # 1) compute “base” masking from original schedule
         if E < no_mask_end:
-            p = 0.3
+            base_p = 0.3
         elif E < ramp_end:
-            p = max(0.3,(E - no_mask_end) / (ramp_end - no_mask_end) * end_mask)
+            raw = (E - no_mask_end) / (ramp_end - no_mask_end) * end_mask
+            base_p = max(0.3, raw)
         elif E < plateau_end:
-            p = end_mask
+            base_p = end_mask
         else:
-            # ramp *down* from end_mask to warmdown_min
-            p = (warmdown_min - end_mask) * ((E - plateau_end) / (T - plateau_end))
+            base_p = end_mask + (warmdown_min - end_mask) * ((E - plateau_end) / (T - plateau_end))
 
-        # 2) adaptive adjustment after plateau
+        # 2) ensure your persistent p never falls below that floor
+        self.current_mask_prob = max(self.current_mask_prob, base_p)
+
+        # 3) if you hit patience, bump or cut in half *that* running value
         if self._epochs_since_improve >= self.mask_patience:
-            if p < 0.7:
-                p = min(p + 0.1, 1.0)   # bump it up but cap at 1.0
+            if self.current_mask_prob < 0.7:
+                self.current_mask_prob = min(self.current_mask_prob + 0.1, 1.0)
             else:
-                p = p * 0.5            # cut in half when it’s already high
-            # reset so you don’t keep adjusting every epoch of the plateau
+                self.current_mask_prob *= 0.5
             self._epochs_since_improve = 0
 
-        return p
+        return self.current_mask_prob
 
     # def validation_step(self, batch, batch_idx):
     #     bx, by, x_marks, y_marks, feats = self._extract_features(batch)
