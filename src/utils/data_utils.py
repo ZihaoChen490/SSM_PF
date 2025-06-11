@@ -97,7 +97,8 @@ def create_dynamight_model(config):
             lr=config.optimizer.lr,
             init_skip=config.model.params.init_skip,
             num_components=config.model.params.num_components,
-            diffusion_mode=config.model.params.diffusion_mode
+            diffusion_mode=config.model.params.diffusion_mode,
+            model_type="exp_dynamight",
         )
         print('diffusion_mode:',config.model.params.diffusion_mode)
     else:

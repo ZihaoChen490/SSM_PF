@@ -47,10 +47,10 @@ from visualization import (
 
 # --- Load configuration and model ---
 cfg = load_config("configs/exp/pretrain/train_exchange.yaml")
-cfg.wandb.name = "exchange_feat1_lags0_0_pred192_context96"
-cfg.pretrain_epochs = 500 
+cfg.wandb.name = "exchange_pred192_cont96_s31_M_s4"
+cfg.pretrain_epochs = 22 
 cfg.max_epochs = 1000 
-cfg.load_pretrain_epochs = 500 
+cfg.load_pretrain_epochs = 21 
 cfg.num_samples = 100 
 cfg.prediction_length = 192
 cfg.context_length = 96
@@ -58,21 +58,24 @@ cfg.use_lags = False
 cfg.use_features = True
 cfg.diffusion_mode = "autoregressive"
 cfg.sampler = "ddpm" 
-save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
+cfg.device_config.device="cuda:7"
+save_dir = Path.cwd() / cfg.log_dir
 mode="pretrain"
 diffusion_mode = cfg.diffusion_mode
 epoch= cfg.load_pretrain_epochs
 if mode == "diffusion":
-    ckpt_path = save_dir / f"{mode}_{diffusion_mode}-epoch={epoch:02d}.ckpt"
+    ckpt_path = save_dir / "diffusion" / f"{mode}_{diffusion_mode}-epoch={epoch:02d}.ckpt"
 else:
-    ckpt_path = save_dir / f"{mode}-epoch={epoch:02d}.ckpt"
+    ckpt_path = save_dir / "pretrain" / f"{mode}-epoch={epoch:02d}.ckpt"
 model, device = load_model(cfg, ckpt_path)
 # Set the model’s save directory initially.
 model.save_dir = Path.cwd() / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
-
+from src.exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
+exp = Exp_Long_Term_Forecast(cfg)
 # --- Prepare DataLoaders and related objects ---
-train_loader, test_loader, transformed_data, transformation, training_data, dataset = load_datasets(cfg)
-
+train_dataset, train_loader = exp._get_data("train")
+val_dataset, val_loader = exp._get_data("val")
+test_dataset, test_loader = exp._get_data("test")
 # Global variable holding the model used for inference/training.
 global_model = model
 
@@ -101,30 +104,15 @@ def get_checkpoint_choices():
     options = get_checkpoint_options(global_model.save_dir)
     return list(options.keys())
 
-def load_selected_checkpoint(chosen_epoch: str):
-    global global_model, device
-    print("chosen_epoch:", chosen_epoch)
-    if not chosen_epoch:
-        return "No checkpoint selected. Please choose a valid epoch from the dropdown."
-    global_model = model
-    save_dir = global_model.save_dir
-    if save_dir is None:
-        return "Save directory is not set."
-    
-    try:
-        epoch_int = int(chosen_epoch)
-    except Exception as e:
-        return f"Error converting checkpoint epoch: {e}"
-    
-    ckpt_file = Path(save_dir) / f"diff_{global_model.diffusion_mode}_epoch_{epoch_int}.ckpt"
-    print("ckpt_file:", ckpt_file)
-    if ckpt_file.exists():
-        print(f"Reloading model from {ckpt_file}")
-        global_model=load_pretrained_model(global_model, ckpt_file, device)
-        global_model = global_model.to(device)
-        return f"Model reloaded from epoch {chosen_epoch}."
-    else:
-        return "Checkpoint not found."
+def load_selected_checkpoint(selection: str):
+    # selection is like "conditional:diffusion-conditional-epoch=07.ckpt"
+    kind, stem = selection.split(":", 1)
+    path = save_dir / (kind if kind!="pretrain" else "pretrain") / (stem + ".ckpt")
+    if not path.exists():
+        return f"❌ {path} not found"
+    global_model = load_pretrained_model(global_model, path, device)
+    return f"✅ Loaded {path.name}"
+
 
 def save_current_checkpoint():
     """
@@ -138,56 +126,102 @@ def save_current_checkpoint():
     torch.save(global_model.state_dict(), checkpoint_path)
     return f"Checkpoint saved to {checkpoint_path}"
 
-def refresh_checkpoint_dropdown():
-    """
-    Refresh the checkpoint dropdown choices by scanning the save directory.
-    Returns a Gradio update with the new list of choices.
-    """
-    choices = get_checkpoint_choices()
-    if choices:
-        return gr.update(choices=choices, value=choices[0])
+def get_checkpoint_choices(mode: str):
+    ckpts = []
+    base = save_dir / mode
+    if mode == "diffusion":
+        # scan subfolders for each diffusion type
+        for sub in ["conditional", "autoregressive"]:
+            d = base / sub
+            if d.exists():
+                for f in sorted(d.glob("*.ckpt")):
+                    # label them like “conditional:epoch=05”
+                    ckpts.append(f"{sub}:{f.stem}")
     else:
-        return gr.update(choices=[], value="")
+        # pretrain or finetune
+        if base.exists():
+            for f in sorted(base.glob("*.ckpt")):
+                ckpts.append(f"pretrain:{f.stem}")
+    return ckpts
+
+def refresh_checkpoint_dropdown(mode: str):
+    return get_checkpoint_choices(mode)
 
 # --- Define Inference Function ---
-def research_predict(dataset_split: str, sample_index: int, diffusion_steps: int, noise_strategy: str):
+def research_predict(dataset_split: str,
+                     sample_index: int,
+                     diffusion_steps: int,
+                     noise_strategy: str):
     """
-    Run latent diffusion inference using the global model and return plots.
+    Run latent-diffusion inference using the global_model.
+    Returns 5 matplotlib figures (forward, reverse, latent, compare, metrics)
+    or an error message plus four None’s.
     """
     try:
         loader = train_loader if dataset_split == "Train" else test_loader
         batch = next(iter(loader))
-        ground_truth = batch.get("past_target")  # adjust if necessary
+        # unpack exactly as the new validation_step signature
+        bx, by, feats = model._extract_features(batch)
+        # build the ground truth for plotting
+        ground_truth = torch.cat([bx, by], dim=1).cpu().numpy()
         
-        forward_latents, reverse_latents, predicted_output, per_step_metrics = run_demo_sample_with_noise_strategy(
-            global_model, batch, diffusion_steps, noise_strategy=noise_strategy
+
+        # call the updated sampler
+        (fwd_latents,
+         rev_latents,
+         pred_output,
+         per_step_metrics) = run_demo_sample_with_noise_strategy(
+            global_model,
+            batch,
+            diffusion_steps,
+            noise_strategy=noise_strategy
         )
-        
-        fig_forward = plot_diffusion_evolution(forward_latents, global_model, sample_idx=sample_index, channel=0)
-        fig_reverse = plot_diffusion_steps(reverse_latents, global_model, sample_idx=sample_index, channel=0)
-        fig_latent = plot_noisy_vs_denoised(forward_latents[0], reverse_latents[-1], global_model, sample_idx=sample_index, channel=0)
-        fig_compare = plot_forecast_vs_groundtruth(predicted_output, ground_truth, sample_idx=sample_index, channel=0)
+
+        # now build your figures
+        fig_forward = plot_diffusion_evolution(fwd_latents,
+                                               global_model,
+                                               sample_idx=sample_index,
+                                               channel=0)
+        fig_reverse = plot_diffusion_steps(rev_latents,
+                                           global_model,
+                                           sample_idx=sample_index,
+                                           channel=0)
+        fig_latent = plot_noisy_vs_denoised(fwd_latents[0],
+                                            rev_latents[-1],
+                                            global_model,
+                                            sample_idx=sample_index,
+                                            channel=0)
+        fig_compare = plot_forecast_vs_groundtruth(pred_output,
+                                                   ground_truth,
+                                                   sample_idx=sample_index,
+                                                   channel=0)
         fig_metrics = plot_step_metrics(per_step_metrics)
-        
+
         return fig_forward, fig_reverse, fig_latent, fig_compare, fig_metrics
-    except Exception as e:
-            import traceback
-            error_text = traceback.format_exc()
-            print("Error in inference:", error_text)
-            return "Error occurred. Check server logs.", None, None, None, None
+
+    except Exception:
+        import traceback
+        tb = traceback.format_exc()
+        print("Error in inference:", tb)
+        # Gradio will render the string as text
+        return f"Error occurred:\n{tb}", None, None, None, None
 
 
 
 # --- Define Training Function ---
 import concurrent.futures
 
-def start_model_training(diff_epochs: int, lr_value: float):
+def start_model_training(mode: str, diff_epochs: int, lr_value: float):
+    # now accepts “mode” from the UI
     global global_model, cfg, training_data, transformation, dataset, test_loader
 
-    # Update config with user-specified epochs and learning rate.
+    # update config
     cfg.max_epochs = diff_epochs
-    cfg.lr = lr_value  # assume run_training uses cfg.lr
+    cfg.lr = lr_value
+    cfg.mode = mode  # tell your train() which mode to run
 
+    # proceed as before...
+    exp.train(mode=mode)
     # Set up a StringIO stream to capture logging output.
     log_stream = io.StringIO()
     # Get the root logger (or specify a particular logger if desired).
@@ -199,13 +233,12 @@ def start_model_training(diff_epochs: int, lr_value: float):
     formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
     stream_handler.setFormatter(formatter)
     logger.addHandler(stream_handler)
-
+    
     try:
         # Run training.
-        run_training(cfg, global_model, training_data, transformation, dataset, test_loader)
-        
+        exp.train(mode="pretrain")    
         # Reload the final checkpoint.
-        ckpt_path = global_model.save_dir / f"diff_{global_model.diffusion_mode}_epoch_{str(int(cfg.max_epochs)-1)}.ckpt"
+        ckpt_path = save_dir / "pretrain" / f"{mode}-epoch={epoch:02d}.ckpt"
         if ckpt_path.exists():
             logger.info(f"Reloading model from {ckpt_path}")
             global_model=load_pretrained_model(global_model, ckpt_path, device)
@@ -234,7 +267,7 @@ with gr.Blocks() as demo:
         with gr.TabItem("Inference"):
             with gr.Row():
                 inf_dataset = gr.Dropdown(choices=["Train", "Test"], label="Dataset Split", value="Test")
-                inf_sample = gr.Slider(minimum=0, maximum=len(test_loader)-1, step=1, value=0, label="Sample Index")
+                inf_sample = gr.Slider(minimum=0, maximum=len(test_dataset)-1, step=1, value=0, label="Sample Index")
             with gr.Row():
                 inf_steps = gr.Slider(minimum=1, maximum=min(100, global_model.timesteps-1), step=1, value=min(50, global_model.timesteps-1), label="Diffusion Steps")
                 inf_noise_strategy = gr.Dropdown(choices=["Standard Gaussian", "Scaled Gaussian", "Alternative Noise"], label="Noise Injection Strategy", value="Standard Gaussian")
@@ -257,19 +290,38 @@ with gr.Blocks() as demo:
         # --- Training Tab ---
         with gr.TabItem("Training"):
             with gr.Row():
-                train_epochs = gr.Number(label="Diffusion Training Epochs", value=cfg.max_epochs, precision=0)
-                train_lr = gr.Number(label="Learning Rate", value=cfg.lr, precision=6)
-            train_btn = gr.Button("Start Training")
-            train_log = gr.Textbox(label="Training Log")
+                train_mode = gr.Dropdown(
+                    choices=["pretrain", "diffusion", "finetune"],
+                    value="pretrain",
+                    label="Training Mode"
+                )
+                train_epochs = gr.Number(label="Epochs", value=cfg.max_epochs, precision=0)
+                train_lr     = gr.Number(label="Learning Rate", value=cfg.train.learning_rate, precision=6)
+            train_btn  = gr.Button("Start Training")
+            train_log  = gr.Textbox(label="Training Log")
             train_btn.click(
                 fn=start_model_training,
-                inputs=[train_epochs, train_lr],
-                outputs=train_log
+                inputs=[train_mode, train_epochs, train_lr],
+                outputs=[train_log]
             )
             with gr.Row():
-                checkpoint_dropdown_ui = gr.Dropdown(choices=get_checkpoint_choices(), label="Available Checkpoints (Epoch)", value=(get_checkpoint_choices()[0] if get_checkpoint_choices() else ""))
+                checkpoint_mode = gr.Dropdown(
+                    choices=["pretrain", "diffusion", "finetune"],
+                    value="pretrain",
+                    label="Checkpoint Type"
+                )
+                checkpoint_dropdown_ui = gr.Dropdown(
+                    choices=get_checkpoint_choices("pretrain"),
+                    label="Available Checkpoints"
+                )
+                refresh_ckpt_btn = gr.Button("Refresh List")
                 load_ckpt_btn = gr.Button("Load Selected Checkpoint")
-                refresh_ckpt_btn = gr.Button("Refresh Checkpoint List")
+
+            refresh_ckpt_btn.click(
+                fn=refresh_checkpoint_dropdown,
+                inputs=[checkpoint_mode],
+                outputs=[checkpoint_dropdown_ui]
+            )
             ckpt_status_ui = gr.Textbox(label="Checkpoint Load Status")
             load_ckpt_btn.click(fn=load_selected_checkpoint, inputs=checkpoint_dropdown_ui, outputs=ckpt_status_ui)
             refresh_ckpt_btn.click(fn=refresh_checkpoint_dropdown, inputs=[], outputs=checkpoint_dropdown_ui)
