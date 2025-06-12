@@ -54,6 +54,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         wandb.init(
             entity=self.args.wandb.entity,
             project=self.args.wandb.project,
+            mode="offline" if not self.args.wandb.enable else "online",
             name=f"{self.args.wandb.name}-{self.args.model.type}")
 
         

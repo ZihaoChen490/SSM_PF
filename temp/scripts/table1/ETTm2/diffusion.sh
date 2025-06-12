@@ -16,11 +16,11 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=500
+max_epochs=400
 learning_rate=1e-3
-gradient_clip_val=0.01
+gradient_clip_val=1.0
 pred_length=96
-seed=64
+seed=69
 num_batches_per_epoch=100
 # 循环 sweep 设置
   for run_mode in "pretrain" "test_pretrain"; do
@@ -37,6 +37,7 @@ num_batches_per_epoch=100
         --config-name train_ETTm2 \
         run_mode=${run_mode} \
         pretrain.load_pretrain_epochs=null \
+        wandb.enable=false \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
         device_config.device=cuda:0 \

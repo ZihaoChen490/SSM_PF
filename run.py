@@ -25,6 +25,7 @@ def get_logger(cfg: DictConfig, mode: str):
     save_dir = Path.cwd() / cfg.log_dir
     wandb_logger = lightning.pytorch.loggers.WandbLogger(
                 entity=cfg.wandb.entity,
+                mode="disabled" if not cfg.wandb.enable else "online",
                 project=cfg.wandb.project,
                 name=f"{cfg.wandb.name}-{mode}",
                 save_dir=str(save_dir))

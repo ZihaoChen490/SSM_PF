@@ -290,13 +290,11 @@ class ExpDynamight(god_dynamight):
         """
         bx, by, feats = self._extract_features(batch)
         if self.diffusion_mode == "reconstruction":
-            x = torch.cat([bx, torch.zeros_like(by)], dim=1)
-        else:
             x = torch.cat([bx, by], dim=1)
-
+        else:
+            x = torch.cat([bx, torch.zeros_like(by)], dim=1)
         B, L, C = x.shape
         P = self.prediction_length
-
         if self.num_channels == 1:
             x = rearrange(x, "B L chan -> (B chan) L 1")
 
