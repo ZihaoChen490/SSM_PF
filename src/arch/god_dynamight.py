@@ -13,7 +13,7 @@ import pandas as pd
 
 import torch.nn.functional as F
 import pytorch_lightning as pl
-from torch.optim.lr_scheduler import ReduceLROnPlateau
+from torch.optim.lr_scheduler import ReduceLROnPlateau, CosineAnnealingWarmRestarts
 from src.utils.tools import lagged_sequence_values, FeatureEmbedder, time_features_from_frequency_str
 from src.arch.discriminator import DynamightDisciminator
 from src.arch.encoder import DynamightEncoder , DPVAEEncoder, DynamightGaussianEncoder, TransformerEncoder
@@ -327,32 +327,25 @@ class god_dynamight(pl.LightningModule):
         if self.pretrain_mode:
             # 1) optimizer over encoder/decoder/discriminator
             stage1_params = (list(self.encoder.parameters()) + list(self.decoder.parameters())+ list(self.discriminator.parameters())  )
-            base_lr   = 1e-3
-            optimizer = torch.optim.Adam(stage1_params, lr=base_lr)
-            # 2) total number of optimizer steps across all epochs
             #    estimated_stepping_batches is num_train_batches * max_epochs
-            total_steps = getattr(self.trainer, "estimated_stepping_batches", None)
-            if total_steps is None:
-                # fallback: assume you set num_batches_per_epoch yourself
-                batches_per_epoch = self.trainer.limit_train_batches or len(self.trainer.datamodule.train_dataloader())
-                total_steps = batches_per_epoch * self.trainer.max_epochs
+            optimizer = torch.optim.Adam(stage1_params, lr=self.lr)
+            #total_steps = int(128) * int(self.trainer.max_epochs) //2
+            total_steps = self.trainer.estimated_stepping_batches
+            num_cycles = 3
+            cycle_length = total_steps // num_cycles
 
-            # 3) OneCycleLR: warm up then anneal over all steps
-            scheduler = torch.optim.lr_scheduler.OneCycleLR(
+            scheduler = CosineAnnealingWarmRestarts(
                 optimizer,
-                max_lr=base_lr * 10,     # 10× the base LR at peak
-                total_steps=total_steps,
-                pct_start=0.3,           # 30% of steps rising, 70% falling
-                anneal_strategy="cos",   # cosine annealing down
+                T_0=cycle_length,          # steps in first cycle
+                T_mult=1,                  # keep subsequent cycles same length
+                eta_min=0.0,               # min LR in each cycle
             )
 
-            return [optimizer], [
-                {
-                    "scheduler": scheduler,
-                    "interval": "step",       # step every batch
-                    "monitor": "val_pretrain_loss",
-                }
-            ]
+            return [optimizer], [{
+                "scheduler": scheduler,
+                "interval": "step",
+                "monitor": "val_pretrain_loss",
+            }]
 
         # ===== Finetune or Diffusion mode =====
         monitor = "val_finetune_loss" if self.joint_finetune_mode else "val_diffusion_loss"

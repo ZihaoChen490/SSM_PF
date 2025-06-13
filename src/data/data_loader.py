@@ -458,6 +458,8 @@ class Dataset_Custom(Dataset):
         # new: group channels into blocks of this size
         self.group_size   = channel_group_size
         self.num_groups   = math.ceil(self.C / self.group_size)
+        
+        
 
     def __len__(self):
         # total samples = time_windows × channel_groups
