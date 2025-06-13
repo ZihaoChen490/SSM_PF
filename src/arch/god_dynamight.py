@@ -323,69 +323,46 @@ class god_dynamight(pl.LightningModule):
 
 
     def configure_optimizers(self):
-        # ===== Pretrain mode =====
         if self.pretrain_mode:
-            # 1) optimizer over encoder/decoder/discriminator
-            stage1_params = (list(self.encoder.parameters()) + list(self.decoder.parameters())+ list(self.discriminator.parameters())  )
-            base_lr   = 1e-3
-            optimizer = torch.optim.Adam(stage1_params, lr=base_lr)
-            # 2) total number of optimizer steps across all epochs
-            #    estimated_stepping_batches is num_train_batches * max_epochs
-            total_steps = getattr(self.trainer, "estimated_stepping_batches", None)
-            if total_steps is None:
-                # fallback: assume you set num_batches_per_epoch yourself
-                batches_per_epoch = self.trainer.limit_train_batches or len(self.trainer.datamodule.train_dataloader())
-                total_steps = batches_per_epoch * self.trainer.max_epochs
-
-            # 3) OneCycleLR: warm up then anneal over all steps
-            scheduler = torch.optim.lr_scheduler.OneCycleLR(
-                optimizer,
-                max_lr=base_lr * 10,     # 10× the base LR at peak
-                total_steps=total_steps,
-                pct_start=0.3,           # 30% of steps rising, 70% falling
-                anneal_strategy="cos",   # cosine annealing down
-            )
-
-            return [optimizer], [
-                {
-                    "scheduler": scheduler,
-                    "interval": "step",       # step every batch
-                    "monitor": "val_pretrain_loss",
-                }
-            ]
-
-        # ===== Finetune or Diffusion mode =====
-        monitor = "val_finetune_loss" if self.joint_finetune_mode else "val_diffusion_loss"
+            monitor = "pretrain_loss"
+            stage1_params = list(self.encoder.parameters()) + list(self.decoder.parameters()) + list(self.discriminator.parameters())
+            self.lr=1e-3
+            optimizer = torch.optim.Adam(stage1_params, lr=self.lr)
+            #total_steps = int(128) * int(self.trainer.max_epochs) //2
+            total_steps = self.trainer.estimated_stepping_batches
+            scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps)
+            return [optimizer], {"scheduler": scheduler, "monitor": monitor}
+        monitor = "finetune_loss" if self.joint_finetune_mode else "diffusion_loss"
         params = (
-            list(self.denoiser.parameters())
-            + list(self.encoder.parameters())
-            + list(self.decoder.parameters()) )
-        optimizer = torch.optim.AdamW(params,    lr=self.lr,    weight_decay=self.weight_decay    )
-
-        # A) Cosine annealing with restarts every quarter of total epochs
+            list(self.denoiser.parameters()) +
+            list(self.encoder.parameters()) +
+            list(self.decoder.parameters())
+            )
+        optimizer = torch.optim.AdamW(
+            params,
+            lr=self.lr,
+            weight_decay=self.weight_decay
+        )
+        # Cosine annealing with restarts
         scheduler_cosine = {
-            "scheduler": torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
+            'scheduler': torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
                 optimizer,
                 T_0=max(1, self.trainer.max_epochs // 4),
                 T_mult=2,
             ),
-            "interval": "epoch",
-            "monitor": monitor,
+            'interval': 'epoch',
+            'monitor': monitor
         }
-
-        # B) Fallback if metric plateaus
+        # Reduce on plateau of the same metric
         scheduler_plateau = {
-            "scheduler": torch.optim.lr_scheduler.ReduceLROnPlateau(
+            'scheduler': torch.optim.lr_scheduler.ReduceLROnPlateau(
                 optimizer,
-                mode="min",
+                mode='min',
                 factor=0.5,
                 patience=5,
-                min_lr=1e-6,
-            ),
-            "interval": "epoch",
-            "monitor": monitor,
-        }
-
+                min_lr=1e-6,     ),
+            'interval': 'epoch',
+            'monitor': monitor     }
         return [optimizer], [scheduler_cosine, scheduler_plateau]
 
 
