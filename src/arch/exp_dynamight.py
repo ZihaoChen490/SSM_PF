@@ -295,13 +295,12 @@ class ExpDynamight(god_dynamight):
             x = torch.cat([bx, torch.zeros_like(by)], dim=1)
         B, L, C = x.shape
         P = self.prediction_length
-        if self.num_channels == 1:
-            x = rearrange(x, "B L chan -> (B chan) L 1")
 
         if self.use_features and self.num_channels == 1:
             feats = repeat(feats, "B L F -> (B chan) L F", chan=C)
 
         if self.num_channels == 1:
+            x = rearrange(x, "B L chan -> (B chan) L 1")
             by = rearrange(by, "B P chan -> (B chan) P 1")
 
         if self.joint_finetune_mode:

@@ -323,7 +323,6 @@ class god_dynamight(pl.LightningModule):
 
 
     def configure_optimizers(self):
-        # ===== Pretrain mode =====
         if self.pretrain_mode:
             # 1) optimizer over encoder/decoder/discriminator
             stage1_params = (list(self.encoder.parameters()) + list(self.decoder.parameters())+ list(self.discriminator.parameters())  )
@@ -343,35 +342,35 @@ class god_dynamight(pl.LightningModule):
         # ===== Finetune or Diffusion mode =====
         monitor = "val_finetune_loss" if self.joint_finetune_mode else "val_diffusion_loss"
         params = (
-            list(self.denoiser.parameters())
-            + list(self.encoder.parameters())
-            + list(self.decoder.parameters()) )
-        optimizer = torch.optim.AdamW(params,    lr=self.lr,    weight_decay=self.weight_decay    )
-
-        # A) Cosine annealing with restarts every quarter of total epochs
+            list(self.denoiser.parameters()) +
+            list(self.encoder.parameters()) +
+            list(self.decoder.parameters())
+            )
+        optimizer = torch.optim.AdamW(
+            params,
+            lr=self.lr,
+            weight_decay=self.weight_decay
+        )
+        # Cosine annealing with restarts
         scheduler_cosine = {
-            "scheduler": torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
+            'scheduler': torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
                 optimizer,
                 T_0=max(1, self.trainer.max_epochs // 4),
                 T_mult=2,
             ),
-            "interval": "epoch",
-            "monitor": monitor,
+            'interval': 'epoch',
+            'monitor': monitor
         }
-
-        # B) Fallback if metric plateaus
+        # Reduce on plateau of the same metric
         scheduler_plateau = {
-            "scheduler": torch.optim.lr_scheduler.ReduceLROnPlateau(
+            'scheduler': torch.optim.lr_scheduler.ReduceLROnPlateau(
                 optimizer,
-                mode="min",
+                mode='min',
                 factor=0.5,
                 patience=5,
-                min_lr=1e-6,
-            ),
-            "interval": "epoch",
-            "monitor": monitor,
-        }
-
+                min_lr=1e-6,     ),
+            'interval': 'epoch',
+            'monitor': monitor     }
         return [optimizer], [scheduler_cosine, scheduler_plateau]
 
 
