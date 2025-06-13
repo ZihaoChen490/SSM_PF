@@ -99,7 +99,6 @@ class god_dynamight(pl.LightningModule):
         self.pretrain_mode=pretrain_mode
         self.diffusion_mode=diffusion_mode
         self.joint_finetune_mode=joint_finetune_mode
-        self.lr = 1e-3
         self.weight_decay = 1e-5
         self.adam_betas = (0.9, 0.999)
         self.noise_observed = noise_observed
