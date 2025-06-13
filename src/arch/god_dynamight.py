@@ -13,7 +13,7 @@ import pandas as pd
 
 import torch.nn.functional as F
 import pytorch_lightning as pl
-from torch.optim.lr_scheduler import ReduceLROnPlateau
+from torch.optim.lr_scheduler import ReduceLROnPlateau, CosineAnnealingWarmRestarts
 from src.utils.tools import lagged_sequence_values, FeatureEmbedder, time_features_from_frequency_str
 from src.arch.discriminator import DynamightDisciminator
 from src.arch.encoder import DynamightEncoder , DPVAEEncoder, DynamightGaussianEncoder, TransformerEncoder
@@ -324,15 +324,30 @@ class god_dynamight(pl.LightningModule):
 
     def configure_optimizers(self):
         if self.pretrain_mode:
-            monitor = "pretrain_loss"
-            stage1_params = list(self.encoder.parameters()) + list(self.decoder.parameters()) + list(self.discriminator.parameters())
-            self.lr=1e-3
+            # 1) optimizer over encoder/decoder/discriminator
+            stage1_params = (list(self.encoder.parameters()) + list(self.decoder.parameters())+ list(self.discriminator.parameters())  )
+            #    estimated_stepping_batches is num_train_batches * max_epochs
             optimizer = torch.optim.Adam(stage1_params, lr=self.lr)
             #total_steps = int(128) * int(self.trainer.max_epochs) //2
             total_steps = self.trainer.estimated_stepping_batches
-            scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps)
-            return [optimizer], {"scheduler": scheduler, "monitor": monitor}
-        monitor = "finetune_loss" if self.joint_finetune_mode else "diffusion_loss"
+            num_cycles = 3
+            cycle_length = total_steps // num_cycles
+
+            scheduler = CosineAnnealingWarmRestarts(
+                optimizer,
+                T_0=cycle_length,          # steps in first cycle
+                T_mult=1,                  # keep subsequent cycles same length
+                eta_min=0.0,               # min LR in each cycle
+            )
+
+            return [optimizer], [{
+                "scheduler": scheduler,
+                "interval": "step",
+                "monitor": "val_pretrain_loss",
+            }]
+
+        # ===== Finetune or Diffusion mode =====
+        monitor = "val_finetune_loss" if self.joint_finetune_mode else "val_diffusion_loss"
         params = (
             list(self.denoiser.parameters()) +
             list(self.encoder.parameters()) +
