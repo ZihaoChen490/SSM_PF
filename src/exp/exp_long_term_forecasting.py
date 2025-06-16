@@ -322,10 +322,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # trainer
         limit_train = self.args.data.get("num_batches_per_epoch", None)
         limit_val   = self.args.train.get("limit_val_batches",   None)
-        plugin = CustomNativeMixedPrecisionPlugin(
-                precision=16,
-                device="cuda"
-            )
+        precision_value = self.precision_map[self.precision_mode]
+        use_native = (precision_value == 16)
+        plugins = []
+        if precision_value == 16:
+            plugins = [CustomNativeMixedPrecisionPlugin(precision=16, device="cuda")]
         trainer = pl.Trainer(
             logger=wandb_logger,
             default_root_dir=self.save_dir,
@@ -339,10 +340,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             check_val_every_n_epoch=self.args.train.get("check_val_every_n_epoch", 10) if self.args.train.use_validation_set else 0,
             detect_anomaly=False,
             amp_level=None,
-            plugins=[plugin],
+            plugins=plugins,
             limit_val_batches=limit_val,
             limit_train_batches=limit_train,
-            amp_backend = "native" if self.args.train.use_amp else None,
+            amp_backend = "native" if use_native else None,
             gradient_clip_algorithm="norm",
             enable_progress_bar=False,
         )
