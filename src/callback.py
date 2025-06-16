@@ -645,6 +645,7 @@ class EvalExpPretrainCallback(Callback):
             ckpt_path = save_dir / f"{self.mode}-epoch={epoch:02d}.ckpt"
         trainer.save_checkpoint(str(ckpt_path))
         device = pl_module.device
+        model_dtype = next(pl_module.encoder.parameters()).dtype
         pl_module.eval()
 
         # 检查是否是 traffic 或 electricity 数据集
@@ -668,9 +669,9 @@ class EvalExpPretrainCallback(Callback):
                 #     x_in = torch.cat([bx, by], dim=1)
                 B, T, C = x_in.shape
                 if pl_module.num_channels == 1:
-                    x = x_in.permute(0, 2, 1).reshape(B * C, T, 1)
+                    x = x_in.permute(0, 2, 1).reshape(B * C, T, 1).to(model_dtype)
                 else:
-                    x = x_in
+                    x = x_in.to(model_dtype)
                 t = torch.randint(0, pl_module.timesteps, (x.size(0),), device=device)
                 
                 if not pl_module.use_features:
@@ -729,6 +730,9 @@ class EvalExpPretrainCallback(Callback):
                         # identical logic without autocast()
                         if self.mode == "pretrain":
                             t0 = torch.zeros(x.size(0), dtype=torch.long, device=device)
+                            # print(f"x_masked: {x.dtype}, feats_masked: {feats.dtype}, t: {t0.dtype}")
+                            # p0 = next(pl_module.encoder.parameters())
+                            # print(f"encoder weight dtype = {p0.dtype}")
                             z, *_ = pl_module.encoder(x, t=t0, features=feats)
                             out   = pl_module.decoder(z, feats)
                         else:

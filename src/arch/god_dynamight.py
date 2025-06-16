@@ -327,13 +327,13 @@ class god_dynamight(pl.LightningModule):
             stage1_params = (list(self.encoder.parameters()) + list(self.decoder.parameters())+ list(self.discriminator.parameters())  )
             #    estimated_stepping_batches is num_train_batches * max_epochs
             optimizer = torch.optim.Adam(stage1_params, lr=self.lr)
-            #total_steps = int(128) * int(self.trainer.max_epochs) //2
-            total_steps = self.trainer.estimated_stepping_batches
-            scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=50 * self.lr, total_steps=total_steps)
+            total_steps = int(128) * int(self.trainer.max_epochs) //2
+            #total_steps = self.trainer.estimated_stepping_batches
+            scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps)
             return [optimizer], [
                 {
                     "scheduler": scheduler,
-                    "interval": "step",       # step every batch
+                    "interval": "epoch",       # step every batch
                     "monitor": "val_pretrain_loss",
                 }
             ]

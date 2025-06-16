@@ -230,6 +230,9 @@ class ExpDynamight(god_dynamight):
             tk = torch.zeros((x.size(0),), dtype=torch.long, device=x_masked.device)
             # print('tk:', tk.shape)
             # print(f"[DEBUG] x_masked shape: {x_masked.shape}, feats_masked shape: {feats_masked.shape if feats_masked is not None else None}")
+            #print(f"x_masked: {x_masked.dtype}, feats_masked: {feats_masked.dtype}, t: {tk.dtype}")
+            #p0 = next(self.encoder.parameters())
+            #print(f"encoder weight dtype = {p0.dtype}")
             z_k = self.encoder(x_masked, t=tk, features=feats_masked)[0]
             x_recon_k = self.decoder(z_k, feats_masked)
             x_recon_k = torch.nan_to_num(x_recon_k, nan=0.0, posinf=1e2, neginf=-1e2)
