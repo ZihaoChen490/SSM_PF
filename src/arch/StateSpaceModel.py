@@ -21,13 +21,19 @@ class SinusoidalPositionEmbeddings(nn.Module):
 
     def forward(self, time):
         device = time.device
+        #print(f"[Sinusoidal] time tensor dtype: {time.dtype}")
         half_dim = self.dim // 2
         embeddings = math.log(10000) / (half_dim - 1)
         embeddings = torch.exp(
-            torch.arange(half_dim, device=device) * -embeddings
-        )
+            torch.arange(half_dim, device=device) * -embeddings   )
+        #print(f"[Sinusoidal] freq tensor dtype: {embeddings.dtype}")
+
         embeddings = time[:, None] * embeddings[None, :]
+        #print(f"[Sinusoidal] scaled embeddings dtype: {embeddings.dtype}")
+
         embeddings = torch.cat((embeddings.sin(), embeddings.cos()), dim=-1)
+        #print(f"[Sinusoidal] output dtype: {embeddings.dtype}")
+
         return embeddings
 
 

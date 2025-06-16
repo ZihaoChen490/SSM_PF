@@ -274,6 +274,9 @@ class DPVAEEncoder(nn.Module):
 
     def forward(self, x, t, features=None):
         B, T, _ = x.shape
+        # print(f"x dtype:        {x.dtype}")
+        # print(f"t dtype:        {t.dtype}")
+        # print(f"features dtype: {features.dtype if features is not None else 'None'}")
         ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
         #ssm = torch.clamp(ssm, -10.0, +10.0)
         # --- 1) sample stick-breaking weights via Kumaraswamy ---
