@@ -133,7 +133,7 @@ class ExpDynamight(god_dynamight):
         self.mask_patience = 7
         self._best_val = float('inf')
         self._epochs_since_improve = 0
-        self.current_mask_prob = 0.0
+        self.current_mask_prob = 0.2
 
     def _extract_features(self, batch, mask: bool = False) -> Tuple[
         TensorType["bs", "ctx_len", "chan"],
@@ -395,7 +395,7 @@ class ExpDynamight(god_dynamight):
 
         x_masked = x.clone()
         if torch.rand(1).item() < self.mask_prob():
-            x_masked[:, -P:, :] = 0
+            x_masked[:, -P:, :] = 0.0
             feats = feats.clone()
             feats[:, -P:, -1] = 0.0  # pad (future) steps → mask=0
 
