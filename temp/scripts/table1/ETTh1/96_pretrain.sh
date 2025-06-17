@@ -36,7 +36,7 @@ for pred_length in 96; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=null \
+        pretrain.load_pretrain_epochs=2 \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
         device_config.device=cuda:0 \
