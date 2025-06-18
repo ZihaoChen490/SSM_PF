@@ -66,6 +66,7 @@ def train_pipeline(cfg: DictConfig, mode: str):
         else:
             raise ValueError(f"Unknown mode: {mode}")
         # optional resume-from-pretrain for pretrain-mode
+        print('load_epoch', load_epoch,'mode', mode)
         resume_ckpt = None
         if (mode == "pretrain" or mode=="diffusion") and load_epoch:
             resume_ckpt = str(ckpt_pattern).format(load_epoch - 1)

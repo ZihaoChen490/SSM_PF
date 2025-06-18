@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # 1) cd into your folder
-cd /nethome/zchen959/great-explosion-murder-god-dynamight/temp/logs/exp_dynamight/
+cd /nethome/zchen959/great_explosion_murder_god_dynamight/temp/logs/exp_dynamight/
 
 # 2) loop over any dirs matching *_s32_M_s[0-9]
 for dir in *_s*_M; do

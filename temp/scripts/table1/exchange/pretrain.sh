@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
-device_id=0 # 使用GPU 5
-seed=32     # 设置随机种子
+device_id=4 # 使用GPU 5
+seed=42     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/exchange_rate"
@@ -19,26 +19,27 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     --config-path configs/exp/pretrain/ \
     --config-name train_exchange \
     run_mode=${run_mode} \
-    train.precision_mode=mixed16 \
-    train.use_amp=true \
+    train.precision_mode=float64 \
+    train.use_amp=false \
     model.encoder_type=dpvae \
-    pretrain.load_pretrain_epochs=null \
+    wandb.enable=false \
+    pretrain.load_pretrain_epochs=96 \
     model.params.diffusion_mode=conditional \
-    device_config.use_multi_gpu=true \
-    device_config.devices=\'0\' \
+    device_config.use_multi_gpu=false \
+    device_config.devices=\'4\' \
     seed=${seed} \
     data.dataset=${dataset} \
     wandb.name=exchange_pred${pred_length}_cont${context_length}_s${seed}_${features} \
     model.params.enc_in=1 \
     model.params.c_out=1 \
     num_channels=1 \
+    data.channel_group_size=1 \
     train.check_val_every_n_epoch=2 \
     train.eval_every=2 \
-    data.batch_size=32 \
+    data.batch_size=16 \
     data.context_length=${context_length} \
     data.prediction_length=${pred_length} \
-    data.num_batches_per_epoch=100 \
-    data.channel_group_size=1 \
+    data.num_batches_per_epoch=null \
     model.type=exp_dynamight \
     model.params.hidden_size=128 \
     model.params.num_layers=4 \
