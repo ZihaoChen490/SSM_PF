@@ -19,7 +19,25 @@ import torch
 from pathlib import Path
 import wandb
 import torch.distributed as dist
+import os, glob, imageio
 
+def create_gif_from_folder(png_folder: str,
+                           gif_name: str = "training_evolution.gif",
+                           duration: float = 0.5):
+    """
+    Reads all .png files in `png_folder` (sorted by name) and writes
+    them into an animated GIF called `gif_name` in the same folder.
+    """
+    if not os.path.isdir(png_folder):
+        raise FileNotFoundError(f"{png_folder} does not exist")
+    png_files = sorted(glob.glob(os.path.join(png_folder, "*.png")))
+    if not png_files:
+        raise FileNotFoundError(f"No PNGs found in {png_folder}")
+    images = [imageio.imread(p) for p in png_files]
+    gif_path = os.path.join(png_folder, gif_name)
+    imageio.mimsave(gif_path, images, duration=duration)
+    print(f"✅ GIF saved to {gif_path}")
+    return gif_path
 
 
 def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=None, zt=None, x_noisy=None):

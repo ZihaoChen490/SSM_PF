@@ -173,13 +173,12 @@ import torch
 from torch.distributions import Beta
 
 
-def run_demo_sample_with_noise_strategy(model, batch, diffusion_steps, noise_strategy="Standard Gaussian"):
+def run_demo_sample_with_noise_strategy(model, bx,by,feats, diffusion_steps, noise_strategy="Standard Gaussian"):
     """
     Runs one sample through forward and reverse diffusion.
     batch is a tuple (bx, by, feats) matching your validation_step signature.
     """
     device = next(model.parameters()).device
-    bx, by, feats = model._extract_features(batch)
 
     # Move tensors to device
     bx, by = bx.to(device), by.to(device)
@@ -189,10 +188,12 @@ def run_demo_sample_with_noise_strategy(model, batch, diffusion_steps, noise_str
     # Extract encoder input: concatenates bx and by in pretrain mode,
     # but here we want the “past” only for the demo.
     x_first = torch.cat([bx, by], dim=1)
+    # print(f"[DEBUG] x_first shape: {x_first.shape}, feats shape: {feats.shape if feats is not None else None}"
+    # )
     feat_first = feats
-    #print(f"[DEBUG] x shape: {x.shape}, feats shape: {feats.shape if feats is not None else None}")
     
     t0 = torch.zeros(x_first.shape[0], dtype=torch.long, device=device)
+    print(f"[DEBUG] x shape: {x_first.shape}, t0 shape: {t0.shape}, feats shape: {feats.shape if feats is not None else None}")
 
     with torch.no_grad():
         # encoder returns tuple; first element is latent
