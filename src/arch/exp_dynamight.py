@@ -824,31 +824,19 @@ class ExpDynamight(god_dynamight):
         fake: TensorType["bs", "seq_len", "chan"],
         t:    TensorType["bs"],
         feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        keep_rate: float = 0.9,
-        eps=1e-15,
+        eps=1e-8,
     ):
-        # 0) build a random mask that keeps each time‐step with probability keep_rate
-        # mask shape: [bs, seq_len, 1]
-        mask = (torch.rand(real.shape[0], real.shape[1], device=real.device) < keep_rate).unsqueeze(-1).float()
-
-        # 1) apply it to real and fake
-        real_masked = real * mask
-        fake_masked = fake * mask
 
         # 2) run the discriminator on masked inputs
-        _, D_real = self.discriminator(real_masked, t, feats)
-        _, D_fake = self.discriminator(fake_masked.detach(), t, feats)
+        _, D_real = self.discriminator(real, t, feats)
+        _, D_fake = self.discriminator(fake.detach(), t, feats)
 
-        # 3) clamp to avoid log(0)/log(1)
-        D_real = D_real.clamp(min=eps, max=1.0 - eps)
-        D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
+        # # 3) clamp to avoid log(0)/log(1)
+        # D_real = D_real.clamp(min=eps, max=1.0 - eps)
+        # D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
 
         # 4) compute per‐position BCE loss
-        per_pos = -(torch.log(D_real) + torch.log(1.0 - D_fake))
-
-        # 5) average only over the *kept* positions
-        valid_count = mask.sum().clamp(min=1.0)
-        loss = (per_pos * mask).sum() / valid_count
+        loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
 
         return loss
 
