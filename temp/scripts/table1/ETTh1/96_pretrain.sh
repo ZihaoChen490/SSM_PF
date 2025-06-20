@@ -23,7 +23,7 @@ gradient_clip_val=0.01
 # 循环 sweep 设置
 for run_mode in "pretrain" "test_pretrain"; do
 for pred_length in 96; do
-  for seed in 12; do
+  for seed in 13; do
     for diffusion_mode in conditional; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}

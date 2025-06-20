@@ -49,24 +49,21 @@ def plot_diffusion_evolution(latents, model=None, sample_idx=0, channel=0):
     """
     # 选择要展示的时间步
     num_steps = len(latents)
-    
     # 只选择4个关键时间步：开始、1/3、2/3和结束
     if num_steps >= 4:
         step_indices = [0, num_steps//3, 2*num_steps//3, num_steps-1]
     else:
         step_indices = list(range(num_steps))
-    
     # 创建图形
     fig, ax = plt.subplots(figsize=(10, 6))
     
     # 为每个关键时间步绘制一条线
     colors = ['blue', 'green', 'orange', 'red']
     labels = ['Original Sample', '1/3 Steps', '2/3 Steps', 'Final Noisy Sample']
-    
     for i, step_idx in enumerate(step_indices):
         if i >= len(colors):  # 确保不会超出颜色数量
             break
-            
+
         latent = latents[step_idx]
         # 确保潜在表示是张量并移到CPU
         latent_np = latent.detach().cpu().numpy()

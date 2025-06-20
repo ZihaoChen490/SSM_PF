@@ -27,6 +27,7 @@ from src.sampler.latent_guidance import LatentGuidance
 from pytorch_lightning.plugins.precision import NativeMixedPrecisionPlugin
 from torch.cuda.amp import GradScaler
 import wandb
+from src.utils.plot_utils import create_gif_from_folder
 
 class CustomNativeMixedPrecisionPlugin(NativeMixedPrecisionPlugin):
     def __init__(self, precision: int, device: torch.device):
@@ -488,7 +489,13 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         out_csv = Path(self.save_dir) / f"{mode}-metrics.csv"
         df.to_csv(out_csv, index=False)
         print(f"Saved all test metrics to {out_csv}")
-
+        try:
+            vis_folder = os.path.join(self.save_dir, "visualizations")
+            create_gif_from_folder(vis_folder,
+                                gif_name=f"{mode}_evolution.gif",
+                                duration=0.5)
+        except Exception as e:
+            print(f"⚠️ Skipped GIF creation: {e}")
         return all_metrics
 
     def _load_checkpoint(self, path: Union[str, Path]):
