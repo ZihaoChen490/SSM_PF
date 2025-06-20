@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据list参数
 context_length=96
-device_id=0  # 对应 CUDA 设备编号
+device_id=1  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -17,9 +17,9 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=800
+max_epochs=2000
 learning_rate=1e-3
-gradient_clip_val=0.01
+gradient_clip_val=1.0
 # 循环 sweep 设置
 for run_mode in "pretrain" "test_pretrain"; do
 for pred_length in 96; do
