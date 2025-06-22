@@ -824,16 +824,16 @@ class ExpDynamight(god_dynamight):
         fake: TensorType["bs", "seq_len", "chan"],
         t:    TensorType["bs"],
         feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        eps=1e-8,
+        eps=1e-16,
     ):
 
         # 2) run the discriminator on masked inputs
         _, D_real = self.discriminator(real, t, feats)
         _, D_fake = self.discriminator(fake.detach(), t, feats)
 
-        # # 3) clamp to avoid log(0)/log(1)
-        # D_real = D_real.clamp(min=eps, max=1.0 - eps)
-        # D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
+        # 3) clamp to avoid log(0)/log(1)
+        D_real = D_real.clamp(min=eps, max=1.0 - eps)
+        D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
 
         # 4) compute per‐position BCE loss
         loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
