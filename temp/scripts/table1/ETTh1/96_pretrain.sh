@@ -12,16 +12,16 @@ encoder_type="dpvae"
 
 # 超参数
 batch_size=32
-num_batches_per_epoch=100
+num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=2000
+max_epochs=600
 learning_rate=1e-3
 gradient_clip_val=1.0
 # 循环 sweep 设置
-for run_mode in "pretrain" "test_pretrain"; do
+for run_mode in "diffusion" "test_diffusion"; do
 for pred_length in 96; do
   for seed in 13; do
     for diffusion_mode in conditional; do
@@ -36,7 +36,7 @@ for pred_length in 96; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=2 \
+        pretrain.load_pretrain_epochs=126 \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
         device_config.device=cuda:0 \

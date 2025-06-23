@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=3  # 对应 CUDA 设备编号
+device_id=2  # 对应 CUDA 设备编号
 dataset="ETTm2"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm2.csv"
@@ -16,14 +16,14 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=3000
+max_epochs=2000
 learning_rate=1e-3
 gradient_clip_val=1.0
 pred_length=96
 seed=69
 num_batches_per_epoch=100
 # 循环 sweep 设置
-  for run_mode in "pretrain" "test_pretrain"; do
+  for run_mode in "diffusion" "test_diffusion"; do
     for diffusion_mode in conditional; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -36,7 +36,7 @@ num_batches_per_epoch=100
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTm2 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=null \
+        pretrain.load_pretrain_epochs=596 \
         wandb.enable=false \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
@@ -47,7 +47,7 @@ num_batches_per_epoch=100
         model.params.use_warmup_padding=false \
         model.params.enc_in=1 \
         model.params.c_out=1 \
-        train.precision_mode=float64 \
+        train.precision_mode=mixed16 \
         train.use_amp=true \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \

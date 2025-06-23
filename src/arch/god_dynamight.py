@@ -339,7 +339,7 @@ class god_dynamight(pl.LightningModule):
             ]
 
         # ===== Finetune or Diffusion mode =====
-        monitor = "val_finetune_loss" if self.joint_finetune_mode else "val_diffusion_loss"
+        monitor = "val_finetune_loss" if self.joint_finetune_mode else "diffusion_loss"
         params = (
             list(self.denoiser.parameters()) +
             list(self.encoder.parameters()) +
