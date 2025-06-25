@@ -486,7 +486,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             print(f"   → results: {metrics}")
         # 4) save out
         df = pd.DataFrame(all_metrics).sort_values('epoch')
-        out_csv = Path(self.save_dir) / f"{mode}-metrics.csv"
+        if mode == "pretrain":
+            out_csv = Path(self.save_dir) / f"{mode}-metrics.csv"
+        else:
+            out_csv = Path(self.save_dir) / f"{mode}_{self.model.diffusion_mode}-metrics.csv"
         df.to_csv(out_csv, index=False)
         print(f"Saved all test metrics to {out_csv}")
         try:

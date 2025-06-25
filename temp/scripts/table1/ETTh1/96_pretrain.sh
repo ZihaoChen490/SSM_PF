@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据list参数
 context_length=96
-device_id=1  # 对应 CUDA 设备编号
+device_id=2  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -17,13 +17,13 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=600
+max_epochs=200
 learning_rate=1e-3
 gradient_clip_val=1.0
 # 循环 sweep 设置
-for run_mode in "diffusion" "test_diffusion"; do
+for run_mode in "pretrain" "test_pretrain"; do
 for pred_length in 96; do
-  for seed in 13; do
+  for seed in 12; do
     for diffusion_mode in conditional; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -36,7 +36,7 @@ for pred_length in 96; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=126 \
+        pretrain.load_pretrain_epochs=null \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
         device_config.device=cuda:0 \
@@ -46,7 +46,7 @@ for pred_length in 96; do
         model.params.use_warmup_padding=false \
         model.params.enc_in=1 \
         model.params.c_out=1 \
-        train.precision_mode=float64 \
+        train.precision_mode=mixed16 \
         train.use_amp=false \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
@@ -69,7 +69,7 @@ for pred_length in 96; do
         diffusion.load_epochs=${max_epochs} \
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
-        model.params.diffusion_mode=conditional \
+        model.params.diffusion_mode=${diffusion_mode} \
         train.max_epochs=${max_epochs} \
         pretrain.epochs=${max_epochs} \
         train.learning_rate=${learning_rate} \
@@ -80,7 +80,7 @@ for pred_length in 96; do
         data.data_path=${data_path} \
         data.target=${target} \
         data.features=${features} \
-        > "$OUTDIR/${run_mode}_${pred_length}.log" 2>&1
+        > "$OUTDIR/${run_mode}_${diffusion_mode}_${pred_length}.log" 2>&1
     done
   done
 done
