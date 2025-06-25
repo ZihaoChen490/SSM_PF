@@ -16,7 +16,7 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=2000
+max_epochs=20
 learning_rate=1e-3
 gradient_clip_val=1.0
 pred_length=96
@@ -24,7 +24,7 @@ seed=69
 num_batches_per_epoch=100
 # 循环 sweep 设置
   for run_mode in "diffusion" "test_diffusion"; do
-    for diffusion_mode in conditional; do
+    for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -70,7 +70,7 @@ num_batches_per_epoch=100
         diffusion.load_epochs=${max_epochs} \
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
-        model.params.diffusion_mode=conditional \
+        model.params.diffusion_mode=${diffusion_mode} \
         train.max_epochs=${max_epochs} \
         pretrain.epochs=${max_epochs} \
         train.learning_rate=${learning_rate} \
@@ -81,7 +81,7 @@ num_batches_per_epoch=100
         data.data_path=${data_path} \
         data.target=${target} \
         data.features=${features} \
-        > "$OUTDIR/${run_mode}_${pred_length}.log" 2>&1
+        > "$OUTDIR/${run_mode}_${diffusion_mode}_${pred_length}.log" 2>&1
     done
   done
 

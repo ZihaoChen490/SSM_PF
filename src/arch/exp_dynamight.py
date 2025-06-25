@@ -279,12 +279,25 @@ class ExpDynamight(god_dynamight):
         y_seq = y_seq = torch.cat([bx, by], dim=1)
         if self.num_channels == 1:
             y_seq = rearrange(y_seq, "B T C -> (B C) T 1")
-
+        
         true = y_seq[:, -P:, :]
 
         # compute and log metrics
         metrics = self._compute_metrics(preds, true, prefix="val")
         self.log_dict(metrics, on_epoch=True, prog_bar=True)
+        # final_step for your diffusion is model.timesteps
+        if batch_idx == 2:
+            x = torch.cat([bx, by], dim=1)
+            if self.num_channels == 1:
+                x = rearrange(x, "B T C -> (B C) T 1")
+            fig_path = Figure_3_plot_diffusion(
+                    model=self,
+                    x = x,                     # your full input sequence
+                    features=feats,
+                    device=x.device,
+                    final_step=self.timesteps,
+                    step_interval=5,         # or pull from cfg
+                  )
         return metrics
 
     def test_step(self, batch, batch_idx):
@@ -694,7 +707,7 @@ class ExpDynamight(god_dynamight):
         xt[:, :-P] = 0
 
         # 2) iterate over chunks
-        tk = (torch.full((B,), K - 1, dtype=torch.long, device=dev),)
+        tk = torch.full((B,), K - 1, dtype=torch.long, device=dev)
         z_0 = self.encoder(x_mask, tk, features=feats)[0]
 
         for k in reversed(range(K)):
