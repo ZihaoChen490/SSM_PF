@@ -236,7 +236,7 @@ class ExpDynamight(god_dynamight):
             #print(f"encoder weight dtype = {p0.dtype}")
             z_k = self.encoder(x_masked, t=tk, features=feats_masked)[0]
             x_recon_k = self.decoder(z_k, feats_masked)
-            x_recon_k = torch.nan_to_num(x_recon_k, nan=0.0, posinf=1e2, neginf=-1e2)
+            #x_recon_k = torch.nan_to_num(x_recon_k, nan=0.0, posinf=1e2, neginf=-1e2)
 
             # e) Compute MSE *only* on the last P timesteps of the reconstruction
             #      compare x_recon_k[:, -P:, :] against x_unmasked[:, -P:, :]
@@ -959,7 +959,7 @@ class ExpDynamight(god_dynamight):
         fake: TensorType["bs", "seq_len", "chan"],
         t:    TensorType["bs"],
         feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        eps=1e-16,
+        eps=1e-32,
     ):
 
         # 2) run the discriminator on masked inputs
@@ -972,6 +972,8 @@ class ExpDynamight(god_dynamight):
 
         # 4) compute per‐position BCE loss
         loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
+        #loss_D = torch.mean(F.relu(1.0 - D_real)) + torch.mean(F.relu(1.0 + D_fake))
+
 
         return loss
 
