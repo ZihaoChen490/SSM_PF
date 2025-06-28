@@ -1,47 +1,53 @@
 #!/bin/bash
 
-# 固定上下文长度和数据参数
+# 固定上下文长度和数据list参数
 context_length=96
 device_id=1  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
 target="OT"
-features="S"
+features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=64
-num_batches_per_epoch=100
+batch_size=32
+num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
 dropout=0.1
-num_components=4
-max_epochs=2100
+num_components=7
+max_epochs=1000
 learning_rate=1e-3
 gradient_clip_val=1.0
-
 # 循环 sweep 设置
+for run_mode in "pretrain" "test_pretrain" "diffusion" "test_diffusion"; do
 for pred_length in 192; do
-  for seed in 32; do
-    for diffusion_mode in conditional; do
-      echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
+  for seed in 13; do
+    for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
-      OUTDIR=./temp/logs/exp_dynamight/${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_s${seed}_${features}
-      WANDB_NAME=${dataset}_${encoder_type}_pred${pred_length}_cont${context_length}_s${seed}_${features}
+      OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
+      WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       mkdir -p "$OUTDIR"
+      echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
+      echo "OUTDIR=${OUTDIR},run_mode=${run_mode}"
       # 执行训练命令
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
-        --config-path configs/god_dynamight/exp/pretrain/ \
+        --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
-        run_mode=test_pretrain \
+        run_mode=${run_mode} \
         pretrain.load_pretrain_epochs=null \
-        num_features=5 \
+        train.check_val_every_n_epoch=2 \
+        train.eval_every=2 \
         device_config.device=cuda:0 \
+        num_features=5 \
+        num_channels=1 \
         device_config.use_multi_gpu=false \
         model.params.use_warmup_padding=false \
-        train.precision_mode=mixed16 \
-        train.use_amp=true \
+        model.params.enc_in=1 \
+        model.params.c_out=1 \
+        train.precision_mode=float64 \
+        train.use_amp=false \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
         device_config.devices=\'0\' \
@@ -63,7 +69,7 @@ for pred_length in 192; do
         diffusion.load_epochs=${max_epochs} \
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
-        model.params.diffusion_mode=conditional \
+        model.params.diffusion_mode=${diffusion_mode} \
         train.max_epochs=${max_epochs} \
         pretrain.epochs=${max_epochs} \
         train.learning_rate=${learning_rate} \
@@ -73,9 +79,10 @@ for pred_length in 192; do
         data.root_path=${root_path} \
         data.data_path=${data_path} \
         data.target=${target} \
-        data.features=${features}
+        data.features=${features} \
+        > "$OUTDIR/${run_mode}_${diffusion_mode}_${pred_length}.log" 2>&1
     done
   done
 done
-
-        #device_config.devices=\'2,3,6,7\' \
+done
+        #device_config.devices=\'2,2\' \

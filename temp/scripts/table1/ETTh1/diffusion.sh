@@ -21,10 +21,10 @@ max_epochs=200
 learning_rate=1e-3
 gradient_clip_val=1.0
 # 循环 sweep 设置
-for run_mode in "diffusion" "test_diffusion"; do
+for run_mode in "test_diffusion"; do
 for pred_length in 96; do
   for seed in 12; do
-    for diffusion_mode in conditional; do
+    for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -36,7 +36,7 @@ for pred_length in 96; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=611 \
+        pretrain.load_pretrain_epochs=100 \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
         device_config.device=cuda:0 \

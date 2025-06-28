@@ -134,6 +134,7 @@ class ExpDynamight(god_dynamight):
         self._best_val = float('inf')
         self._epochs_since_improve = 0
         self.current_mask_prob = 0.2
+        self.ar_mode = "fixed"  # default AR mode
 
     def _extract_features(self, batch, mask: bool = False) -> Tuple[
         TensorType["bs", "ctx_len", "chan"],
@@ -274,14 +275,14 @@ class ExpDynamight(god_dynamight):
         pred_full = self._predict(x, feats)
         # only keep last prediction_length steps
         preds = pred_full[:, -P:, :]
-
+        
         # ground truth
-        y_seq = y_seq = torch.cat([bx, by], dim=1)
+        y_seq = torch.cat([bx, by], dim=1)
         if self.num_channels == 1:
             y_seq = rearrange(y_seq, "B T C -> (B C) T 1")
         
         true = y_seq[:, -P:, :]
-
+        print(f"[DEBUG] preds shape: {preds.shape}, true shape: {true.shape}, feats shape: {feats.shape if feats is not None else None}")
         # compute and log metrics
         metrics = self._compute_metrics(preds, true, prefix="val")
         self.log_dict(metrics, on_epoch=True, prog_bar=True)
@@ -290,7 +291,7 @@ class ExpDynamight(god_dynamight):
             x = torch.cat([bx, by], dim=1)
             if self.num_channels == 1:
                 x = rearrange(x, "B T C -> (B C) T 1")
-            fig_path = Figure_3_plot_diffusion(
+            Figure_3_plot_diffusion(
                     model=self,
                     x = x,                     # your full input sequence
                     features=feats,
@@ -304,10 +305,11 @@ class ExpDynamight(god_dynamight):
         """
         Compute and log evaluation metrics for all modes.
         """
-        bx, by, feats = self._extract_features(batch)
         if self.diffusion_mode == "reconstruction":
+            bx, by, feats = self._extract_features(batch,mask=False)
             x = torch.cat([bx, by], dim=1)
         else:
+            bx, by, feats = self._extract_features(batch,mask=True)
             x = torch.cat([bx, torch.zeros_like(by)], dim=1)
         B, L, C = x.shape
         P = self.prediction_length
@@ -683,7 +685,17 @@ class ExpDynamight(god_dynamight):
         denom = loss_mask.sum().clamp(min=1)
         return (loss * loss_mask).sum() / denom
 
-    def _ar_step(
+    def _ar_step(self, x, feats, batch_idx):
+        if   self.ar_mode == "fixed":
+            return self._ar_step_fixed(x, feats, batch_idx)
+        elif self.ar_mode == "random_chunk":
+            return self._ar_step_random_chunk(x, feats, batch_idx)
+        elif self.ar_mode == "varied_horizon":
+            return self._ar_step_varied_horizon(x, feats, batch_idx)
+        else:
+            raise ValueError(f"Unknown ar_mode={self.ar_mode!r}")
+
+    def _ar_step_fixed(
         self,
         x: TensorType["bs", "seq_len", "chan"],
         feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
@@ -707,11 +719,12 @@ class ExpDynamight(god_dynamight):
         xt[:, :-P] = 0
 
         # 2) iterate over chunks
-        tk = torch.full((B,), K - 1, dtype=torch.long, device=dev)
-        z_0 = self.encoder(x_mask, tk, features=feats)[0]
+        tk = torch.full((B,), 0, dtype=torch.long, device=dev)
+        z_0, *enc_k = self.encoder(x_mask, tk, features=feats)
 
         for k in reversed(range(K)):
-            t_k = torch.full((B,), K - k - 1, dtype=torch.long, device=dev)
+            #t_k = torch.full((B,), K - k - 1, dtype=torch.long, device=dev)
+            t_k = torch.randint(0, self.timesteps, (B,), device=dev)
 
             pos = CTX + k * chunk_len
             # compute end‐of‐this‐trunk by clipping at the end of the future window
@@ -720,6 +733,7 @@ class ExpDynamight(god_dynamight):
 
             # 1) mask *beyond* current chunk
             noise = torch.randn_like(z_0)
+            print(f"[DEBUG] z_0 shape: {z_0.shape}, noise shape: {noise.shape}, feats shape: {feats.shape if feats is not None else None}")
             z_noisy_k = self.q_sample(z_0, t_k, noise)
             z_noisy_k[:, pos + Lk :] = 0
 
@@ -739,12 +753,120 @@ class ExpDynamight(god_dynamight):
 
             # 5) DSM loss on just this chunk
             total_loss += F.mse_loss(eps_chunk, noise_chunk)
-            total_loss += F.mse_loss(
-                x_hat[:, pos : pos + Lk, :], x[:, pos : pos + Lk, :]
-            )
+            total_loss += F.mse_loss( x_hat, x  )
 
         # average loss over all K chunks
         return total_loss / K
+
+
+    def _ar_step_random_chunk(self, x, feats, batch_idx):
+        B, Ltot, D = x.shape
+        CTX, P, K = self.context_length, self.prediction_length, self.timesteps
+        chunk_len = math.ceil(P / K)
+
+        # 1) zero out the future in x_mask and encode at t=K-1
+        x_mask = x.clone()
+        x_mask[:, -P:, :] = 0
+        tk0 = torch.full((B,), 0, dtype=torch.long, device=x.device)
+        z_0, *enc_k = self.encoder(x_mask, tk0, features=feats)  # [B, Ltot, D]
+
+        # 2) sample one t_k per sample ∈ [0,K) and compute corresponding chunk‐idx
+        t_k = torch.randint(0, K, (B,), dtype=torch.long, device=x.device)      # [B]
+        k_idx = (K - 1 - t_k)                                                    # [B]
+
+        # 3) get your noised latent & denoiser output for the whole batch
+        noise    = torch.randn_like(z_0)                                         # [B,L,D]
+        z_noisy  = self.q_sample(z_0, t_k, noise)                                # [B,L,D]
+        eps_pred = self.denoiser(z_noisy, t_k, features=feats)                   # [B,L,D]
+
+        # 4) vectorized extract of alpha/beta
+        full_shape   = z_noisy.shape                                             # (B,L,D)
+        sqrt_r_all   = extract(self.sqrt_recip_alphas, t_k, full_shape)          # (B,L,D)
+        sqrt_om_all  = extract(self.sqrt_one_minus_alphas_cumprod, t_k, full_shape)
+        beta_all     = extract(self.betas, t_k, full_shape)
+
+        # 5) build a (B,L) mask that’s 1 only over each sample’s one chunk
+        #    mask[b, CTX+k_idx[b]*chunk_len : CTX+k_idx[b]*chunk_len+Lk[b]] = 1
+        starts = CTX + k_idx * chunk_len                                         # [B]
+        # per-sample true chunk length (clamp end-of-window)
+        ends   = torch.minimum(starts + chunk_len, torch.full((B,), CTX+P, device=x.device))
+        # build index grid of shape (B,chunk_len)
+        offs   = torch.arange(chunk_len, device=x.device).unsqueeze(0)           # (1,chunk_len)
+        idxs   = starts.unsqueeze(1) + offs                                      # (B,chunk_len)
+        # boolean mask of valid positions
+        valid = offs < (ends - starts).unsqueeze(1)                              # (B,chunk_len)
+        # scatter into (B,L)
+        mask = torch.zeros(B, Ltot, device=x.device, dtype=torch.bool)
+        mask[torch.arange(B).unsqueeze(1), idxs.clamp(max=Ltot-1)] = valid
+        mask = mask.unsqueeze(-1).float()                                        # (B,L,1) → broadcast to D
+
+        # 6) compute latent‐space DSM loss *and* x‐space reconstruction loss in two vector ops
+        # latent DSM:
+        loss_latent = F.mse_loss(eps_pred * mask, noise * mask, reduction="mean")
+        # reconstruct chunk:
+        z_clean = sqrt_r_all * (noise - beta_all * eps_pred / sqrt_om_all)       # (B,L,D)
+        x_hat   = self.decoder(z_clean, feats)                                   # (B,L,D)
+        loss_x    = F.mse_loss(x_hat * mask, x * mask, reduction="mean")
+
+        return loss_latent + loss_x
+
+
+    def _ar_step_varied_horizon(self, x, feats, batch_idx, min_horizon=1):
+        """
+        Auto-regressive step with a random forecasting horizon.
+        Masks the last P tokens (random) and uses the remaining context for encoding.
+        """
+        import math
+        import torch
+        import torch.nn.functional as F
+
+        B, Ltot, D = x.shape
+        K = self.timesteps
+
+        # 0) pick a random horizon P in [min_horizon, Ltot]
+        P = torch.randint(min_horizon, Ltot + 1, (1,)).item()
+        CTX = Ltot - P
+        chunk_len = math.ceil(P / K)
+
+        # 1) mask out the last P tokens and encode at t = CTX-1
+        x_mask = x.clone()
+        x_mask[:, CTX:, :] = 0
+        t0 = torch.full((B,), 0, dtype=torch.long, device=x.device)
+        z_0, *enc = self.encoder(x_mask, t0, features=feats)  # [B, Ltot, D]
+
+        # 2) sample one t_k per sample and compute its chunk index
+        t_k = torch.randint(0, K, (B,), dtype=torch.long, device=x.device)
+        k_idx = (K - 1 - t_k)  # [B]
+
+        # 3) noise & denoise the entire latent window
+        noise = torch.randn_like(z_0)                           # [B, Ltot, D]
+        z_noisy = self.q_sample(z_0, t_k, noise)                # [B, Ltot, D]
+        eps_pred = self.denoiser(z_noisy, t_k, features=feats)  # [B, Ltot, D]
+
+        # 4) extract alpha/beta schedules
+        full_shape = z_noisy.shape
+        sqrt_r_all  = extract(self.sqrt_recip_alphas, t_k, full_shape)
+        sqrt_om_all = extract(self.sqrt_one_minus_alphas_cumprod, t_k, full_shape)
+        beta_all    = extract(self.betas, t_k, full_shape)
+
+        # 5) build a mask for each sample's one chunk
+        starts = CTX + k_idx * chunk_len
+        ends   = torch.minimum(starts + chunk_len, torch.full((B,), Ltot, device=x.device))
+        offs   = torch.arange(chunk_len, device=x.device).unsqueeze(0)
+        idxs   = starts.unsqueeze(1) + offs
+        valid = offs < (ends - starts).unsqueeze(1)
+
+        mask = torch.zeros(B, Ltot, device=x.device, dtype=torch.bool)
+        mask[torch.arange(B).unsqueeze(1), idxs.clamp(max=Ltot-1)] = valid
+        mask = mask.unsqueeze(-1).float()  # [B, Ltot, 1]
+
+        # 6) compute losses
+        loss_latent = F.mse_loss(eps_pred * mask, noise * mask, reduction="mean")
+        z_clean = sqrt_r_all * (noise - beta_all * eps_pred / sqrt_om_all)
+        x_hat   = self.decoder(z_clean, feats)
+        loss_x  = F.mse_loss(x_hat, x, reduction="mean")
+
+        return 0.01*loss_latent + loss_x
 
     def _cond_step(
         self,
