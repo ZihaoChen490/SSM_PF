@@ -370,24 +370,24 @@ class ExpDynamight(god_dynamight):
 
         return {"test_mse": mse, "test_mae": mae, "test_rmse": rmse, "test_mape": mape}
 
-    def optimizer_step(
-        self,
-        epoch,
-        batch_idx,
-        optimizer,
-        optimizer_idx,
-        optimizer_closure,
-        on_tpu=False,
-        using_native_amp=False,
-        using_lbfgs=False,
-    ):
-        # 1) run the normal PL weight update
-        optimizer.step(closure=optimizer_closure)
-        # 2) zero grads
-        optimizer.zero_grad()
-        # 3) push the new denoiser into the EMA copy
-        if not self.pretrain_mode:
-            self.ema.step_ema(self.ema_denoiser, self.denoiser)
+    # def optimizer_step(
+    #     self,
+    #     epoch,
+    #     batch_idx,
+    #     optimizer,
+    #     optimizer_idx,
+    #     optimizer_closure,
+    #     on_tpu=False,
+    #     using_native_amp=False,
+    #     using_lbfgs=False,
+    # ):
+    #     # 1) run the normal PL weight update
+    #     optimizer.step(closure=optimizer_closure)
+    #     # 2) zero grads
+    #     optimizer.zero_grad()
+    #     # 3) push the new denoiser into the EMA copy
+    #     if not self.pretrain_mode:
+    #         self.ema.step_ema(self.ema_denoiser, self.denoiser)
 
     def _pretrain_step(
         self,
