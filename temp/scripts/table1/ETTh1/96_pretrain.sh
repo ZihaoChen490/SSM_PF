@@ -17,14 +17,14 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=200
+max_epochs=400
 learning_rate=1e-4
 gradient_clip_val=1.0
 # 循环 sweep 设置
-for run_mode in "test_pretrain"; do
-for pred_length in 96 192 336 720; do
+for run_mode in "pretrain" "test_pretrain"; do
+for pred_length in 96; do
   for seed in 12; do
-    for diffusion_mode in autoregressive; do
+    for diffusion_mode in conditional; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -46,7 +46,7 @@ for pred_length in 96 192 336 720; do
         model.params.use_warmup_padding=false \
         model.params.enc_in=1 \
         model.params.c_out=1 \
-        train.precision_mode=mixed16 \
+        train.precision_mode=float64 \
         train.use_amp=false \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \

@@ -11,7 +11,7 @@ features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=32
+batch_size=8
 num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
@@ -22,7 +22,7 @@ learning_rate=1e-3
 gradient_clip_val=1.0
 # 循环 sweep 设置
 for run_mode in "pretrain" "test_pretrain" "diffusion" "test_diffusion"; do
-for pred_length in 336; do
+for pred_length in 720; do
   for seed in 12; do
     for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
@@ -36,7 +36,7 @@ for pred_length in 336; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=130 \
+        pretrain.load_pretrain_epochs=null \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
         device_config.device=cuda:0 \

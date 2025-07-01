@@ -235,32 +235,76 @@ class ExpDynamight(god_dynamight):
             # e) Compute MSE *only* on the last P timesteps of the reconstruction
             #      compare x_recon_k[:, -P:, :] against x_unmasked[:, -P:, :]
             loss = F.mse_loss(x_recon_k[:, -P:, :], x[:, -P:, :])
+            
+            
+            
+            #    mse_map: (B, P, C)
+            mse_map        = (x_recon_k[:, -P:, :] - x[:, -P:, :])**2
+            #    flatten P×C and average → (B,)
+            mse_per_sample = mse_map.view(B, -1).mean(dim=1)
 
-            if batch_idx == 2:
-                t = torch.zeros(B, dtype=torch.long, device=x.device)
+            # 2) Pick the top‐K worst samples in this batch
+            K = 3
+            worst_vals, worst_idxs = torch.topk(mse_per_sample, min(K, B))
+
+            # 3) For each “worst” sample, log stats + run your existing helpers
+            for rank, idx in enumerate(worst_idxs):
+                sample_idx = idx.item()
+
+                # a) optional debug print
                 print(
-                    "[DEBUG] x_recon_k stats:",
-                    {
-                        "mean": x_recon_k.mean().item(),
-                        "max": x_recon_k.max().item(),
-                        "min": x_recon_k.min().item(),
-                        "std": x_recon_k.std().item(),
-                        "mask_prob": self.mask_prob(),
-                        "epoch_improve": self._epochs_since_improve,
-                    },
+                    f"[DEBUG] Worst#{rank} in batch {batch_idx}: "
+                    f"sample {sample_idx} → MSE={worst_vals[rank]:.4f}"
                 )
-                # Your existing logging utilities
+
+                # b) prepare a single‐example “batch” for your helpers
+                x_s   = x[sample_idx : sample_idx+1]           # (1, T, C)
+                xr_s  = x_recon_k[sample_idx : sample_idx+1]   # (1, T, C)
+                feats_s = (
+                    feats[sample_idx : sample_idx+1]
+                    if (feats is not None and self.num_channels==1)
+                    else None
+                )
+                t_s   = torch.zeros(1, dtype=torch.long, device=x.device)
+
+                # c) log with your usual utilities
                 meta_pretrain(
                     self,
-                    x,
-                    x_recon_k,
-                    loss,
-                    batch,
-                    batch_idx,
-                    t,
-                    features=feats,
+                    x_s,
+                    xr_s,
+                    F.mse_loss(xr_s[:, -P:, :], x_s[:, -P:, :]),
+                    batch,          # you can pass the full batch or drop it here
+                    batch_idx,      # still know which batch it came from
+                    t_s,
+                    features=feats_s,
                 )
-                Figure_2_plot_pretrain(self, x, x_recon_k, feats)
+                Figure_2_plot_pretrain(self, x_s, xr_s, feats_s)
+
+            # if batch_idx == 2:
+            #     t = torch.zeros(B, dtype=torch.long, device=x.device)
+            #     print(
+            #         "[DEBUG] x_recon_k stats:",
+            #         {
+            #             "mean": x_recon_k.mean().item(),
+            #             "max": x_recon_k.max().item(),
+            #             "min": x_recon_k.min().item(),
+            #             "std": x_recon_k.std().item(),
+            #             "mask_prob": self.mask_prob(),
+            #             "epoch_improve": self._epochs_since_improve,
+            #         },
+            #     )
+            #     # Your existing logging utilities
+            #     meta_pretrain(
+            #         self,
+            #         x,
+            #         x_recon_k,
+            #         loss,
+            #         batch,
+            #         batch_idx,
+            #         t,
+            #         features=feats,
+            #     )
+            #     Figure_2_plot_pretrain(self, x, x_recon_k, feats)
 
             self.log("val_pretrain_loss", loss)
             return {"val_pretrain_loss": loss}
@@ -440,17 +484,13 @@ class ExpDynamight(god_dynamight):
         else:
             recon = F.mse_loss(x_recon_k, x)
 
-        adv = self.adv_weight * self._adv_loss(x, x_recon_k, tk, feats)
+        adv = self._adv_loss(x, x_recon_k, tk, feats)
 
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
         kl = self._kl_loss(enc_k, mu_k, log_var_k)
 
-        if do_padding:
-            kl_weight = 0.2
-        else:
-            kl_weight = 0.8
 
-        loss = recon + self.adv_weight * adv + kl_weight * kl
+        loss = recon +  adv + kl
 
         self.log("ae_recon_loss", recon)
         self.log("ae_adv_loss", adv)
@@ -528,7 +568,7 @@ class ExpDynamight(god_dynamight):
         recon_loss = F.l1_loss(x_recon, x, reduction="mean")
 
         # adversarial loss
-        adv_loss = self._adv_loss(self, x, x_recon, t, feats, eps=1e-8)
+        adv_loss = self._adv_loss(self, x, x_recon, t, feats)
 
         # KL if you’re doing a mixture/gaussian encoder
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
@@ -960,9 +1000,9 @@ class ExpDynamight(god_dynamight):
         _, D_real = self.discriminator(real, t, feats)
         _, D_fake = self.discriminator(fake.detach(), t, feats)
 
-        # 3) clamp to avoid log(0)/log(1)
-        D_real = D_real.clamp(min=eps, max=1.0 - eps)
-        D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
+        # # 3) clamp to avoid log(0)/log(1)
+        # D_real = D_real.clamp(min=eps, max=1.0 - eps)
+        # D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
 
         # 4) compute per‐position BCE loss
         loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
