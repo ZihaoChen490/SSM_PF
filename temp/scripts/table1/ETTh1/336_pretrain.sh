@@ -21,7 +21,7 @@ max_epochs=400
 learning_rate=1e-3
 gradient_clip_val=1.0
 # 循环 sweep 设置
-for run_mode in "pretrain" "test_pretrain" "diffusion" "test_diffusion"; do
+for run_mode in "pretrain" "test_pretrain"; do
 for pred_length in 720; do
   for seed in 12; do
     for diffusion_mode in autoregressive; do

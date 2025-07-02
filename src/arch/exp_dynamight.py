@@ -135,6 +135,8 @@ class ExpDynamight(god_dynamight):
         self._epochs_since_improve = 0
         self.current_mask_prob = 0.2
         self.ar_mode = "fixed"  # default AR mode
+        self._selected_val_batch = 1  
+        self._worst_logged = False
 
     def _extract_features(self, batch, mask: bool = False) -> Tuple[
         TensorType["bs", "ctx_len", "chan"],
@@ -236,49 +238,47 @@ class ExpDynamight(god_dynamight):
             #      compare x_recon_k[:, -P:, :] against x_unmasked[:, -P:, :]
             loss = F.mse_loss(x_recon_k[:, -P:, :], x[:, -P:, :])
             
-            
-            
-            #    mse_map: (B, P, C)
-            mse_map        = (x_recon_k[:, -P:, :] - x[:, -P:, :])**2
-            #    flatten P×C and average → (B,)
-            mse_per_sample = mse_map.view(B, -1).mean(dim=1)
+            if batch_idx == self._selected_val_batch:            
+                #    mse_map: (B, P, C)
+                mse_map        = (x_recon_k[:, -P:, :] - x[:, -P:, :])**2
+                #    flatten P×C and average → (B,)
+                mse_per_sample = mse_map.view(B, -1).mean(dim=1)
+                # 2) Pick the top‐K worst samples in this batch
+                K = 3
+                worst_vals, worst_idxs = torch.topk(mse_per_sample, min(K, B))
 
-            # 2) Pick the top‐K worst samples in this batch
-            K = 3
-            worst_vals, worst_idxs = torch.topk(mse_per_sample, min(K, B))
+                # 3) For each “worst” sample, log stats + run your existing helpers
+                for rank, idx in enumerate(worst_idxs):
+                    sample_idx = idx.item()
 
-            # 3) For each “worst” sample, log stats + run your existing helpers
-            for rank, idx in enumerate(worst_idxs):
-                sample_idx = idx.item()
+                    # a) optional debug print
+                    print(
+                        f"[DEBUG] Worst#{rank} in batch {batch_idx}: "
+                        f"sample {sample_idx} → MSE={worst_vals[rank]:.4f}"
+                    )
 
-                # a) optional debug print
-                print(
-                    f"[DEBUG] Worst#{rank} in batch {batch_idx}: "
-                    f"sample {sample_idx} → MSE={worst_vals[rank]:.4f}"
-                )
+                    # b) prepare a single‐example “batch” for your helpers
+                    x_s   = x[sample_idx : sample_idx+1]           # (1, T, C)
+                    xr_s  = x_recon_k[sample_idx : sample_idx+1]   # (1, T, C)
+                    feats_s = (
+                        feats[sample_idx : sample_idx+1]
+                        if (feats is not None and self.num_channels==1)
+                        else None
+                    )
+                    t_s   = torch.zeros(1, dtype=torch.long, device=x.device)
 
-                # b) prepare a single‐example “batch” for your helpers
-                x_s   = x[sample_idx : sample_idx+1]           # (1, T, C)
-                xr_s  = x_recon_k[sample_idx : sample_idx+1]   # (1, T, C)
-                feats_s = (
-                    feats[sample_idx : sample_idx+1]
-                    if (feats is not None and self.num_channels==1)
-                    else None
-                )
-                t_s   = torch.zeros(1, dtype=torch.long, device=x.device)
-
-                # c) log with your usual utilities
-                meta_pretrain(
-                    self,
-                    x_s,
-                    xr_s,
-                    F.mse_loss(xr_s[:, -P:, :], x_s[:, -P:, :]),
-                    batch,          # you can pass the full batch or drop it here
-                    batch_idx,      # still know which batch it came from
-                    t_s,
-                    features=feats_s,
-                )
-                Figure_2_plot_pretrain(self, x_s, xr_s, feats_s)
+                    # c) log with your usual utilities
+                    meta_pretrain(
+                        self,
+                        x_s,
+                        xr_s,
+                        F.mse_loss(xr_s[:, -P:, :], x_s[:, -P:, :]),
+                        batch,          # you can pass the full batch or drop it here
+                        batch_idx,      # still know which batch it came from
+                        t_s,
+                        features=feats_s,
+                    )
+                    Figure_2_plot_pretrain(self, x_s, xr_s, feats_s)
 
             # if batch_idx == 2:
             #     t = torch.zeros(B, dtype=torch.long, device=x.device)
@@ -1066,6 +1066,7 @@ class ExpDynamight(god_dynamight):
         if val_loss is None:
             return
         # if improved, reset; else increment
+        self._selected_val_batch = random.randint(1, 20)
         if val_loss < self._best_val:
             self._best_val = val_loss
             self._epochs_since_improve = 0
