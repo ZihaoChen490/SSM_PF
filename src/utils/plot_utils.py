@@ -43,7 +43,7 @@ def create_gif_from_folder(png_folder: str,
     return gif_path
 
 
-def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=None, zt=None, x_noisy=None):
+def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=None, zt=None, x_noisy=None,num=1):
 
     sample_idx = 0
     with torch.no_grad():
@@ -157,7 +157,7 @@ def meta_pretrain(model, x, x_recon, recon_loss, batch, batch_idx, t, features=N
         # 7) save & log
         out_dir = Path(model.save_dir) / "visualizations" / str(item_id)
         out_dir.mkdir(parents=True, exist_ok=True)
-        fname = out_dir / f"meta_pretrain_epoch{model.current_epoch:03d}_{item_id}.png"
+        fname = out_dir / f"meta_pretrain_epoch{model.current_epoch:03d}_{item_id}_worse_sample_{num}.png"
         fig.savefig(fname, dpi=150)
         # log to wandb
         wandb.log({f"meta_pretrain/{item_id}": wandb.Image(fig, caption=f"Epoch {model.current_epoch} / {item_id}")})
@@ -168,6 +168,9 @@ def Figure_2_plot_pretrain(
     x,               # Tensor [B, T, C]
     x_recon,           # Tensor [B, T, C]
     features=None,
+    sample_idx = 0,
+    worst_idx = 1
+
 ):
     """
     Updated pretrain visualization for the new batch format.
@@ -175,7 +178,6 @@ def Figure_2_plot_pretrain(
     import matplotlib.pyplot as plt
     from pathlib import Path
     import wandb
-    sample_idx = 0
 
     # window lengths
     L_ctx = model.context_length
@@ -367,7 +369,7 @@ def Figure_2_plot_pretrain(
     fig.tight_layout(rect=[0, 0.03, 1, 0.97])
 
     # save & log
-    out_path = save_dir / f"Figure_2_pretrain_epoch_{model.current_epoch:04d}.png"
+    out_path = save_dir / f"Figure_2_pretrain_epoch_{model.current_epoch:04d}_worst_{worst_idx}.png"
     if dist.is_initialized():
         rank = dist.get_rank()
     else:
@@ -1230,160 +1232,303 @@ def Figure_3_plot_diffusion(
     device: torch.device,
     final_step: int,
     step_interval: int = 5,
-    sample_idx: int = 0,           # which sample to visualize
+    sample_idx: int = 0,           # which batch sample to visualize
 ):
     """
-    Generates a multi-row, multi-column figure of diffusion snapshots.
-    Rows correspond to:
-      0) Orig vs. Recon
-      1) Noisy vs. Denoised latent
-      2) Noise histogram + Gaussian fit
-      3) Freq spec Orig vs. Recon
-      4) Freq spec Noisy vs. Denoised
-    Columns are timesteps selected at `step_interval` up to `final_step`.
-    Saves to disk and logs to W&B.
+    Visualize AR diffusion in SSM feature space.
+    Rows:
+      0) original vs. reconstruction (data space)
+      1) noisy vs. denoised feature (first feature dimension)
+      2) feature‐noise histogram + Gaussian fit
+      3) freq spec original vs. reconstruction
+      4) freq spec noisy vs. denoised feature
+    Columns: timesteps 0..final_step at step_interval.
     """
-
     B, T, C = x.shape
-    assert 0 <= sample_idx < B, f"sample_idx must be in [0, {B})"
+    assert 0 <= sample_idx < B
 
-    # send everything to the right device
     x = x.to(device)
-    x_masked = x.clone()  # [B, T, C]
-    x_masked[:,model.context_length:, :]=0.0  # [B, T-C, C] if context_length < T
-    t0 = torch.zeros(B, dtype=torch.long, device=device)
-    z_start, *_ = model.encoder(x_masked, t=t0, features=features)
-    z_start = z_start.to(device)
-    f0 = None
-    if features is not None:
-        features = features.to(device)
-        f0 = features[sample_idx:sample_idx+1]  # [1, T, F]
+    x_masked = x.clone()
+    x_masked[:, model.context_length:, :] = 0
 
-    # slice out our single example
-    x0 = x[sample_idx:sample_idx+1]           # [1, T, C]
-    z0 = z_start[sample_idx:sample_idx+1]     # [1, T, C]
+    # prepare SSM features once
+    t0 = torch.full((B,), model.timesteps - 1, dtype=torch.long, device=device)
+    f_start = model.encoder.main_backbone(x_masked, t0, features.to(device) if features is not None else None)
+    f_start = f_start[sample_idx:sample_idx+1].detach()  # [1, T, D_feat]
 
-    # prepare snapshots
-    steps = list(range(0, final_step-1, step_interval))
-    if steps[-1] != final_step-1:
-        steps.append(final_step-1)
+    # original signal and buffer
+    x0 = x[sample_idx:sample_idx+1, :, 0].cpu().numpy()
+    recon_signals = {}
+    noisy_feats   = {}
+    denoised_feats= {}
+    mu_signals     = {}
+    logvar_signals = {}
+
+    steps = list(range(0, final_step, step_interval))
+    if steps[-1] != final_step - 1:
+        steps.append(final_step - 1)
     n_cols = len(steps)
     n_rows = 5
 
-    # prepare storage
-    orig_signal = x0[0, :, 0].cpu().numpy()
-    recon_signals: Dict[int, np.ndarray] = {}
-    noisy_latents: Dict[int, np.ndarray] = {}
-    denoised_latents: Dict[int, np.ndarray] = {}
-
-    # generate per‐step data
     for t in steps:
-        t_tensor = torch.full((1,), t, device=device, dtype=torch.long)  # [1]
+        t_tensor = torch.full((1,), t, device=device, dtype=torch.long)
 
-        # 1) add noise
-        z_noisy = model.q_sample(z_start=z0, t=t_tensor)  # [1, T, C]
-        # ensure channel dim exists
-        if z_noisy.ndim == 2:
-            z_noisy = z_noisy.unsqueeze(-1)               # [1, T, 1]
+        # forward noising in feature space
+        noise    = torch.randn_like(f_start)
+        f_noisy  = model.q_sample(f_start, t_tensor, noise)
 
-        # 2) predict & denoise
-        pred_noise = model.denoiser(z_noisy, t=t_tensor, features=f0)
-        a = extract(model.sqrt_recip_alphas, t_tensor, z_noisy.shape)
-        b = extract(model.sqrt_one_minus_alphas_cumprod, t_tensor, z_noisy.shape)
-        bet = extract(model.betas, t_tensor, z_noisy.shape)
+        # denoise
+        eps_pred = model.denoiser(f_noisy, t_tensor, features.to(device) if features is not None else None)
+        sqrt_recip_alphas_t = extract(model.sqrt_recip_alphas, t_tensor, noise.shape)
+        sqrt_one_minus_alphas_cumprod_t = extract(
+            model.sqrt_one_minus_alphas_cumprod, t_tensor, noise.shape
+        )
+        betas_t = extract(model.betas, t_tensor, noise.shape)
+        f_denoised =sqrt_recip_alphas_t * (
+                f_noisy - betas_t * eps_pred / sqrt_one_minus_alphas_cumprod_t
+            )
+        # decode from denoised features
+        # use decoder_from_features if available, else via ssm_to_latent+decoder
+        if hasattr(model, "decoder_from_features"):
+            x_recon = model.decoder_from_features(f_denoised, features)[0,:,0].detach().cpu().numpy()
+         # b) decode to data-space
+        else:
+            z_pred, pi, mu_flat, logvar_flat, comp_idx = model.ssm_to_latent(f_denoised)
+            x_recon = model.decoder(z_pred, features)[0,:,0].cpu().numpy()
 
-        z_denoised = a * (z_noisy - bet * pred_noise) / (b + 1e-8)
+            # extract the *chosen* μ and logvar per time-step
+            idx = comp_idx[0]  # shape [T]
+            # mu_flat: [1, T, K, D_latent], assume D_latent=1 for simplicity
+            mu_chosen     = mu_flat[0, torch.arange(T), idx, 0].cpu().numpy()
+            logvar_chosen = logvar_flat[0, torch.arange(T), idx, 0].cpu().numpy()
+            mu_signals[t]     = mu_chosen
+            logvar_signals[t] = logvar_chosen
 
-        # 3) decode the *denoised* latent
-        x_recon_t = model.decoder(z_denoised, f0)[0, :, 0].cpu().numpy()   # [T]
-        # record
-        recon_signals[t]    = x_recon_t
-        noisy_latents[t]    = z_noisy[0, :, 0].cpu().numpy()
-        denoised_latents[t] = z_denoised[0, :, 0].cpu().numpy()
+        recon_signals[t]   = x_recon
+        noisy_feats[t]     = f_noisy[0,:,0].cpu().numpy()
+        denoised_feats[t]  = f_denoised[0,:,0].cpu().numpy()
 
-    # --- now plot all rows × cols ----------------------------------------------------------------
-    fig, axes = plt.subplots(n_rows, n_cols, figsize=(3*n_cols, 3*n_rows), squeeze=False)
+    # now plot
+    n_cols = len(steps)
+    fig, axes = plt.subplots(5, n_cols, figsize=(3*n_cols, 15), squeeze=False)
 
+    orig = x[sample_idx,:,0].cpu().numpy()
     for col, t in enumerate(steps):
-        orig = orig_signal
-        recon = recon_signals[t]
-        noisy = noisy_latents[t]
-        denoised = denoised_latents[t]
+        # row 0: signal
+        ax0 = axes[0,col]
+        ax0.plot(orig, label="Orig")
+        ax0.plot(recon_signals[t], '--', label="Recon")
+        ax0.axvline(model.context_length, color='gray', ls='--')
+        if col==0: ax0.set_ylabel("Signal")
+        ax0.set_title(f"t={t}")
+        if col==0: ax0.legend(fontsize=6)
 
-        # Row 0: orig vs recon
-        ax = axes[0,col]
-        ax.plot(orig,    label="Orig")
-        ax.plot(recon,   linestyle="--", label="Recon")
-        ax.axvline(model.context_length, color="gray", linestyle="--")
-        mse = np.mean((orig - recon)**2)
-        ax.text(0.02,0.9, f"MSE={mse:.3f}", transform=ax.transAxes, fontsize=7)
-        if col==0: ax.set_ylabel("Signal")
-        ax.set_title(f"t={t}")
+        # row 1: feature
+        ax1 = axes[1,col]
+        ax1.plot(noisy_feats[t], label="NoisyFeat")
+        ax1.plot(denoised_feats[t], '--', label="DenoisedFeat")
+        if col==0: ax1.set_ylabel("Feat[0]")
+        if col==0: ax1.legend(fontsize=6)
 
-        # Row 1: noisy vs denoised latent
-        ax = axes[1,col]
-        ax.plot(noisy,      label="Noisy")
-        ax.plot(denoised,   linestyle="--", label="Denoised")
-        l2 = np.linalg.norm(noisy-denoised)/(np.linalg.norm(noisy)+1e-8)
-        ax.text(0.02,0.9, f"L2={l2:.3f}", transform=ax.transAxes, fontsize=7)
-        if col==0: ax.set_ylabel("Latent")
+        # row 2: μ over time
+        ax2 = axes[2,col]
+        ax2.plot(mu_signals[t], color='C2')
+        if col==0: ax2.set_ylabel("chosen μ")
+        
+        # row 3: log-variance over time
+        ax3 = axes[3,col]
+        ax3.plot(logvar_signals[t], color='C3')
+        if col==0: ax3.set_ylabel("chosen logvar")
 
-        # Row 2: noise histogram
-        ax = axes[2,col]
-        noise = noisy - denoised
-        noise = np.nan_to_num(noise)
-        ax.hist(noise, bins=30, density=True, alpha=0.6)
-        mu, sd = noise.mean(), noise.std()
-        xs = np.linspace(noise.min(), noise.max(), 200)
-        ax.plot(xs, norm.pdf(xs, mu, sd), 'r-')
-        if col==0: ax.set_ylabel("Density")
-
-        # Row 3: freq orig vs recon
-        ax = axes[3,col]
-        fa = np.abs(np.fft.rfft(orig))
-        fb = np.abs(np.fft.rfft(recon))
-        ax.plot(fa,      label="OrigFreq")
-        ax.plot(fb, '--',label="ReconFreq")
-        sc = np.linalg.norm(fa-fb)/(np.linalg.norm(fa)+1e-8)
-        ax.text(0.02,0.9,f"SC={sc:.3f}",transform=ax.transAxes,fontsize=7)
-        if col==0: ax.set_ylabel("Mag")
-
-        # Row 4: freq noisy vs denoised
-        ax = axes[4,col]
-        fn = np.abs(np.fft.rfft(noisy))
-        fd = np.abs(np.fft.rfft(denoised))
-        ax.plot(fn,      label="NoisyFreq")
-        ax.plot(fd,'--', label="DenFreq")
-        sc2 = np.linalg.norm(fn-fd)/(np.linalg.norm(fn)+1e-8)
-        ax.text(0.02,0.9,f"SC={sc2:.3f}",transform=ax.transAxes,fontsize=7)
-        if col==0: ax.set_ylabel("Mag")
-
-        # only show legend on first column
-        if col==0:
-            for r in range(n_rows):
-                axes[r,0].legend(fontsize=6)
+        # row 4: freq spectra
+        ax4 = axes[4,col]
+        fn = np.abs(np.fft.rfft(noisy_feats[t]))
+        fd = np.abs(np.fft.rfft(denoised_feats[t]))
+        ax4.plot(fn, label="NoisyFreq")
+        ax4.plot(fd, '--', label="DenFreq")
+        if col==0: ax4.set_ylabel("Mag")
+        if col==0: ax4.legend(fontsize=6)
 
     plt.tight_layout()
-    fig.suptitle("Diffusion Snapshots", y=1.02)
-
-    # --- Save & log -----------------------------------------------------------------------------------------
-    save_dir = Path(model.save_dir) / "Figure_3"
-    save_dir.mkdir(parents=True, exist_ok=True)
-    out_path = save_dir / f"Figure_3_diffusion_epoch_{model.current_epoch}_sample_{sample_idx}.png"
+    fig.suptitle("Feature-Space Diffusion + μ/logvar", y=1.02)
+    out_dir = Path(model.save_dir) / "Figure_3"
+    out_dir.mkdir(exist_ok=True, parents=True)
+    out_path = out_dir / f"fig3_epoch{model.current_epoch}_sample{sample_idx}.png"
     fig.savefig(out_path, dpi=150)
-    # prepare save dir
     plt.close(fig)
 
     try:
-        wandb.log({"diffusion_snapshots": wandb.Image(str(out_path))})
-    except Exception as e:
-        print(f"W&B logging failed: {e}")
+        import wandb
+        wandb.log({"feature_mu_logvar_snapshots": wandb.Image(str(out_path))})
+    except Exception:
+        pass
 
-    # barrier for multi‐GPU
     if dist.is_initialized():
         dist.barrier()
 
     return out_path
+
+# def Figure_3_plot_diffusion(
+#     model,
+#     x: torch.Tensor,              # [B, T, C]
+#     features: Optional[torch.Tensor],
+#     device: torch.device,
+#     final_step: int,
+#     step_interval: int = 5,
+#     sample_idx: int = 0,           # which sample to visualize
+# ):
+#     """
+#     Generates a multi-row, multi-column figure of diffusion snapshots.
+#     Rows correspond to:
+#       0) Orig vs. Recon
+#       1) Noisy vs. Denoised latent
+#       2) Noise histogram + Gaussian fit
+#       3) Freq spec Orig vs. Recon
+#       4) Freq spec Noisy vs. Denoised
+#     Columns are timesteps selected at `step_interval` up to `final_step`.
+#     Saves to disk and logs to W&B.
+#     """
+
+#     B, T, C = x.shape
+#     assert 0 <= sample_idx < B, f"sample_idx must be in [0, {B})"
+
+#     # send everything to the right device
+#     x = x.to(device)
+#     x_masked = x.clone()  # [B, T, C]
+#     x_masked[:,model.context_length:, :]=0.0  # [B, T-C, C] if context_length < T
+#     t0 = torch.zeros(B, dtype=torch.long, device=device)
+#     z_start, *_ = model.encoder(x_masked, t=t0, features=features)
+#     z_start = z_start.to(device)
+#     f0 = None
+#     if features is not None:
+#         features = features.to(device)
+#         f0 = features[sample_idx:sample_idx+1]  # [1, T, F]
+
+#     # slice out our single example
+#     x0 = x[sample_idx:sample_idx+1]           # [1, T, C]
+#     z0 = z_start[sample_idx:sample_idx+1]     # [1, T, C]
+
+#     # prepare snapshots
+#     steps = list(range(0, final_step-1, step_interval))
+#     if steps[-1] != final_step-1:
+#         steps.append(final_step-1)
+#     n_cols = len(steps)
+#     n_rows = 5
+
+#     # prepare storage
+#     orig_signal = x0[0, :, 0].cpu().numpy()
+#     recon_signals: Dict[int, np.ndarray] = {}
+#     noisy_latents: Dict[int, np.ndarray] = {}
+#     denoised_latents: Dict[int, np.ndarray] = {}
+
+#     # generate per‐step data
+#     for t in steps:
+#         t_tensor = torch.full((1,), t, device=device, dtype=torch.long)  # [1]
+
+#         # 1) add noise
+#         z_noisy = model.q_sample(z_start=z0, t=t_tensor)  # [1, T, C]
+#         # ensure channel dim exists
+#         if z_noisy.ndim == 2:
+#             z_noisy = z_noisy.unsqueeze(-1)               # [1, T, 1]
+
+#         # 2) predict & denoise
+#         pred_noise = model.denoiser(z_noisy, t=t_tensor, features=f0)
+#         a = extract(model.sqrt_recip_alphas, t_tensor, z_noisy.shape)
+#         b = extract(model.sqrt_one_minus_alphas_cumprod, t_tensor, z_noisy.shape)
+#         bet = extract(model.betas, t_tensor, z_noisy.shape)
+
+#         z_denoised = a * (z_noisy - bet * pred_noise) / (b + 1e-8)
+
+#         # 3) decode the *denoised* latent
+#         x_recon_t = model.decoder(z_denoised, f0)[0, :, 0].cpu().numpy()   # [T]
+#         # record
+#         recon_signals[t]    = x_recon_t
+#         noisy_latents[t]    = z_noisy[0, :, 0].cpu().numpy()
+#         denoised_latents[t] = z_denoised[0, :, 0].cpu().numpy()
+
+#     # --- now plot all rows × cols ----------------------------------------------------------------
+#     fig, axes = plt.subplots(n_rows, n_cols, figsize=(3*n_cols, 3*n_rows), squeeze=False)
+
+#     for col, t in enumerate(steps):
+#         orig = orig_signal
+#         recon = recon_signals[t]
+#         noisy = noisy_latents[t]
+#         denoised = denoised_latents[t]
+
+#         # Row 0: orig vs recon
+#         ax = axes[0,col]
+#         ax.plot(orig,    label="Orig")
+#         ax.plot(recon,   linestyle="--", label="Recon")
+#         ax.axvline(model.context_length, color="gray", linestyle="--")
+#         mse = np.mean((orig - recon)**2)
+#         ax.text(0.02,0.9, f"MSE={mse:.3f}", transform=ax.transAxes, fontsize=7)
+#         if col==0: ax.set_ylabel("Signal")
+#         ax.set_title(f"t={t}")
+
+#         # Row 1: noisy vs denoised latent
+#         ax = axes[1,col]
+#         ax.plot(noisy,      label="Noisy")
+#         ax.plot(denoised,   linestyle="--", label="Denoised")
+#         l2 = np.linalg.norm(noisy-denoised)/(np.linalg.norm(noisy)+1e-8)
+#         ax.text(0.02,0.9, f"L2={l2:.3f}", transform=ax.transAxes, fontsize=7)
+#         if col==0: ax.set_ylabel("Latent")
+
+#         # Row 2: noise histogram
+#         ax = axes[2,col]
+#         noise = noisy - denoised
+#         noise = np.nan_to_num(noise)
+#         ax.hist(noise, bins=30, density=True, alpha=0.6)
+#         mu, sd = noise.mean(), noise.std()
+#         xs = np.linspace(noise.min(), noise.max(), 200)
+#         ax.plot(xs, norm.pdf(xs, mu, sd), 'r-')
+#         if col==0: ax.set_ylabel("Density")
+
+#         # Row 3: freq orig vs recon
+#         ax = axes[3,col]
+#         fa = np.abs(np.fft.rfft(orig))
+#         fb = np.abs(np.fft.rfft(recon))
+#         ax.plot(fa,      label="OrigFreq")
+#         ax.plot(fb, '--',label="ReconFreq")
+#         sc = np.linalg.norm(fa-fb)/(np.linalg.norm(fa)+1e-8)
+#         ax.text(0.02,0.9,f"SC={sc:.3f}",transform=ax.transAxes,fontsize=7)
+#         if col==0: ax.set_ylabel("Mag")
+
+#         # Row 4: freq noisy vs denoised
+#         ax = axes[4,col]
+#         fn = np.abs(np.fft.rfft(noisy))
+#         fd = np.abs(np.fft.rfft(denoised))
+#         ax.plot(fn,      label="NoisyFreq")
+#         ax.plot(fd,'--', label="DenFreq")
+#         sc2 = np.linalg.norm(fn-fd)/(np.linalg.norm(fn)+1e-8)
+#         ax.text(0.02,0.9,f"SC={sc2:.3f}",transform=ax.transAxes,fontsize=7)
+#         if col==0: ax.set_ylabel("Mag")
+
+#         # only show legend on first column
+#         if col==0:
+#             for r in range(n_rows):
+#                 axes[r,0].legend(fontsize=6)
+
+#     plt.tight_layout()
+#     fig.suptitle("Diffusion Snapshots", y=1.02)
+
+#     # --- Save & log -----------------------------------------------------------------------------------------
+#     save_dir = Path(model.save_dir) / "Figure_3"
+#     save_dir.mkdir(parents=True, exist_ok=True)
+#     out_path = save_dir / f"Figure_3_diffusion_epoch_{model.current_epoch}_sample_{sample_idx}.png"
+#     fig.savefig(out_path, dpi=150)
+#     # prepare save dir
+#     plt.close(fig)
+
+#     try:
+#         wandb.log({"diffusion_snapshots": wandb.Image(str(out_path))})
+#     except Exception as e:
+#         print(f"W&B logging failed: {e}")
+
+#     # barrier for multi‐GPU
+#     if dist.is_initialized():
+#         dist.barrier()
+
+#     return out_path
 
 
 

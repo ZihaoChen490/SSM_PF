@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据list参数
 context_length=96
-device_id=1  # 对应 CUDA 设备编号
+device_id=0  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -11,23 +11,23 @@ features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=32
+batch_size=4
 num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=200
-learning_rate=1e-3
+max_epochs=30
+learning_rate=1e-4
 gradient_clip_val=1.0
 # 循环 sweep 设置
-for run_mode in "test_diffusion"; do
+for run_mode in "diffusion" "test_diffusion"; do
 for pred_length in 96; do
   for seed in 12; do
     for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
-      OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
-      WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
+      OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}_s4
+      WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}_s4
       mkdir -p "$OUTDIR"
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       echo "OUTDIR=${OUTDIR},run_mode=${run_mode}"
@@ -36,7 +36,7 @@ for pred_length in 96; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=100 \
+        pretrain.load_pretrain_epochs=701 \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
         device_config.device=cuda:0 \
@@ -46,7 +46,7 @@ for pred_length in 96; do
         model.params.use_warmup_padding=false \
         model.params.enc_in=1 \
         model.params.c_out=1 \
-        train.precision_mode=mixed16 \
+        train.precision_mode=float64 \
         train.use_amp=false \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \

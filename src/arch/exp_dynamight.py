@@ -246,7 +246,17 @@ class ExpDynamight(god_dynamight):
                 # 2) Pick the top‐K worst samples in this batch
                 K = 3
                 worst_vals, worst_idxs = torch.topk(mse_per_sample, min(K, B))
-
+                print(
+                     "[DEBUG] x_recon_k stats:",
+                     {
+                         "mean": x_recon_k.mean().item(),
+                         "max": x_recon_k.max().item(),
+                         "min": x_recon_k.min().item(),
+                         "std": x_recon_k.std().item(),
+                         "mask_prob": self.mask_prob(),
+                         "epoch_improve": self._epochs_since_improve,
+                     },
+                 )
                 # 3) For each “worst” sample, log stats + run your existing helpers
                 for rank, idx in enumerate(worst_idxs):
                     sample_idx = idx.item()
@@ -277,22 +287,13 @@ class ExpDynamight(god_dynamight):
                         batch_idx,      # still know which batch it came from
                         t_s,
                         features=feats_s,
+                        num=rank + 1,  # pass the rank as num
                     )
-                    Figure_2_plot_pretrain(self, x_s, xr_s, feats_s)
+                    Figure_2_plot_pretrain(self, x_s, xr_s, feats_s,worst_idx=rank + 1)
 
             # if batch_idx == 2:
             #     t = torch.zeros(B, dtype=torch.long, device=x.device)
-            #     print(
-            #         "[DEBUG] x_recon_k stats:",
-            #         {
-            #             "mean": x_recon_k.mean().item(),
-            #             "max": x_recon_k.max().item(),
-            #             "min": x_recon_k.min().item(),
-            #             "std": x_recon_k.std().item(),
-            #             "mask_prob": self.mask_prob(),
-            #             "epoch_improve": self._epochs_since_improve,
-            #         },
-            #     )
+
             #     # Your existing logging utilities
             #     meta_pretrain(
             #         self,
@@ -320,18 +321,18 @@ class ExpDynamight(god_dynamight):
             y_seq = rearrange(y_seq, "B T C -> (B C) T 1")
         
         true = y_seq[:, -P:, :]
-        print(f"[DEBUG] preds shape: {preds.shape}, true shape: {true.shape}, feats shape: {feats.shape if feats is not None else None}")
+        # print(f"[DEBUG] preds shape: {preds.shape}, true shape: {true.shape}, feats shape: {feats.shape if feats is not None else None}")
         # compute and log metrics
         metrics = self._compute_metrics(preds, true, prefix="val")
         self.log_dict(metrics, on_epoch=True, prog_bar=True)
         # final_step for your diffusion is model.timesteps
         if batch_idx == 2:
-            x = torch.cat([bx, by], dim=1)
+            nx = torch.cat([bx, by], dim=1)
             if self.num_channels == 1:
-                x = rearrange(x, "B T C -> (B C) T 1")
+                nx = rearrange(x, "B T C -> (B C) T 1")
             Figure_3_plot_diffusion(
                     model=self,
-                    x = x,                     # your full input sequence
+                    x = nx,                     # your full input sequence
                     features=feats,
                     device=x.device,
                     final_step=self.timesteps,
@@ -729,69 +730,119 @@ class ExpDynamight(god_dynamight):
         else:
             raise ValueError(f"Unknown ar_mode={self.ar_mode!r}")
 
-    def _ar_step_fixed(
-        self,
-        x: TensorType["bs", "seq_len", "chan"],
-        feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        batch_idx: int,
-    ) -> torch.Tensor:
+    def _ar_step_fixed(self, x, feats, batch_idx):
         """
-        One forward+loss computation for AR diffusion over K chunks.
+        One forward+loss computation for AR diffusion over K chunks,
+        operating entirely in the SSM feature space.
         """
-        B = x.shape[0]
-        dev = x.device
-        CTX, P, K = self.context_length, self.prediction_length, self.timesteps
+        import math
+        import torch
+        import torch.nn.functional as F
 
+        B, Ltot, D = x.shape
+        CTX, P, K  = self.context_length, self.prediction_length, self.timesteps
+        dev        = x.device
+
+        # 0) mask out the future tokens
         x_mask = x.clone()
         x_mask[:, -P:, :] = 0
 
-        chunk_len = math.ceil(P / K)
+        chunk_len  = math.ceil(P / K)
         total_loss = 0.0
 
-        # 0) Initial buffer: context only (future all zero)
-        xt = x.clone()
-        xt[:, :-P] = 0
-
-        # 2) iterate over chunks
-        tk = torch.full((B,), 0, dtype=torch.long, device=dev)
-        z_0, *enc_k = self.encoder(x_mask, tk, features=feats)
-
+        # 1) extract "clean" and "masked" features once via the SSM backbone
+        t0       = torch.full((B,), K - 1, dtype=torch.long, device=dev)
+        f0       = self.encoder.main_backbone(x,      t0, features=feats)  # [B, Ltot, D_feat]
+        f_masked = self.encoder.main_backbone(x_mask, t0, features=feats)  # same shape
+        f_curr   = f_masked.clone()  # running buffer of features
+        full_shape   = f0.shape  
+        # 2) autoregressive diffusion in feature space
         for k in reversed(range(K)):
-            #t_k = torch.full((B,), K - k - 1, dtype=torch.long, device=dev)
-            t_k = torch.randint(0, self.timesteps, (B,), device=dev)
+            # sample a diffusion timestep
+            t_k = torch.randint(0, K, (B,), dtype=torch.long, device=dev)
 
+            # compute chunk boundaries
             pos = CTX + k * chunk_len
-            # compute end‐of‐this‐trunk by clipping at the end of the future window
             end = min(CTX + P, pos + chunk_len)
-            Lk = end - pos
+            Lk  = end - pos
+            if Lk <= 0:
+                continue
 
-            # 1) mask *beyond* current chunk
-            noise = torch.randn_like(z_0)
-            print(f"[DEBUG] z_0 shape: {z_0.shape}, noise shape: {noise.shape}, feats shape: {feats.shape if feats is not None else None}")
-            z_noisy_k = self.q_sample(z_0, t_k, noise)
-            z_noisy_k[:, pos + Lk :] = 0
+            # a) forward noising
+            noise    = torch.randn_like(f_curr) * 0.01
+            f_noisy  = self.q_sample(f_curr, t_k, noise) #sqrt_bar * f_curr + om_bar * noise
 
-            eps_pred_k = self.denoiser(z_noisy_k, t_k, features=feats)
-            eps_chunk = eps_pred_k[:, pos : pos + Lk, :]  # [B, Lk, D]
-            noise_chunk = noise[:, pos : pos + Lk, :]  # same shape
+            # b) mask out beyond this chunk
+            f_noisy[:, pos + Lk :, :] = 0
+
+            # c) denoise in feature space
+            eps_pred = self.denoiser(f_noisy, t_k, features=feats)
 
             sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t_k, noise.shape)
             sqrt_one_minus_alphas_cumprod_t = extract(
                 self.sqrt_one_minus_alphas_cumprod, t_k, noise.shape
             )
             betas_t = extract(self.betas, t_k, noise.shape)
-            z_denoised_k = sqrt_recip_alphas_t * (
-                z_noisy_k - betas_t * eps_pred_k / sqrt_one_minus_alphas_cumprod_t
+            f_denoised_k = sqrt_recip_alphas_t * (
+                f_noisy - betas_t * eps_pred / sqrt_one_minus_alphas_cumprod_t
             )
-            x_hat = self.decoder(z_denoised_k, feats)  # [B, Lk, D]
+            z_denoised = self.ssm_to_latent(f_denoised_k)[0]
+            # f) decode this chunk back to data space
+            x_hat = self.decoder(z_denoised, feats)  # [B, Lk, D]
 
-            # 5) DSM loss on just this chunk
-            total_loss += F.mse_loss(eps_chunk, noise_chunk)
-            total_loss += F.mse_loss( x_hat, x  )
+            # g) accumulate losses
+            total_loss += F.mse_loss(
+                eps_pred[:, pos : pos + Lk, :],
+                noise[:,    pos : pos + Lk, :],
+                reduction="mean",
+            )
+            total_loss += F.mse_loss(
+                x_hat,
+                x,
+                reduction="mean",
+            )
 
-        # average loss over all K chunks
+        # return the average loss per chunk
         return total_loss / K
 
+
+
+    def ssm_to_latent(
+        self,  ssm: torch.Tensor
+    ):
+
+        B, T, D = ssm.shape
+        K = self.encoder.K
+        # 1) Kumaraswamy stick-breaking -> pi
+        a = F.softplus(self.encoder.v_a(ssm))            # [B, T, K]
+        b = F.softplus(self.encoder.v_b(ssm))            # [B, T, K]
+        u = torch.rand_like(a)              # [B, T, K]
+        v = (1 - u.pow(1.0 / b)).pow(1.0 / a)  # Kumar(a,b) samples
+        one_minus_v = 1 - v
+        cumprod = torch.cumprod(one_minus_v, dim=-1)             # [B, T, K]
+        pad = torch.ones(B, T, 1, device=ssm.device, dtype=ssm.dtype)
+        denom = torch.cat([pad, cumprod[..., :-1]], dim=-1)      # [B, T, K]
+        pi = v * denom                                           # [B, T, K]
+        pi = pi / pi.sum(dim=-1, keepdim=True)                   # normalize
+
+        # 2) compute Gaussian params for each component
+        mu_flat     = self.encoder.mu_linear(ssm).view(B, T, K, D)            # [B, T, K, D]
+        logvar_flat = self.encoder.logvar_linear(ssm).view(B, T, K, D)        # [B, T, K, D]
+        std_flat    = (0.5 * logvar_flat).exp()                  # [B, T, K, D]
+
+        # 3) sample component index per position
+        comp_idx = torch.multinomial(pi.view(-1, K), 1).view(B, T)      # [B, T]
+        idx = comp_idx.unsqueeze(-1).unsqueeze(-1).expand(B, T, 1, D)   # [B, T, 1, D]
+
+        # 4) gather chosen mu & std
+        chosen_mu  = torch.gather(mu_flat,  2, idx).squeeze(2)   # [B, T, D]
+        chosen_std = torch.gather(std_flat, 2, idx).squeeze(2)   # [B, T, D]
+
+        # 5) reparameterize to get z
+        eps = torch.randn_like(chosen_std)
+        z   = chosen_mu + chosen_std * eps                       # [B, T, D]
+
+        return z, pi, mu_flat, logvar_flat, comp_idx
 
     def _ar_step_random_chunk(self, x, feats, batch_idx):
         B, Ltot, D = x.shape
@@ -1218,3 +1269,5 @@ class ExpDynamight(god_dynamight):
     #         # 5) log them all
     #         self.log_dict(metrics, on_epoch=True, prog_bar=True)
     #         return metrics
+
+
