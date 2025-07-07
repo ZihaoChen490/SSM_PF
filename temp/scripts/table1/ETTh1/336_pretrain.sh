@@ -17,9 +17,9 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=400
+max_epochs=600
 learning_rate=1e-3
-gradient_clip_val=1.0
+gradient_clip_val=0.01
 # 循环 sweep 设置
 for run_mode in "pretrain" "test_pretrain"; do
 for pred_length in 720; do
@@ -36,7 +36,7 @@ for pred_length in 720; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=null \
+        pretrain.load_pretrain_epochs=86 \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
         device_config.device=cuda:0 \
@@ -69,6 +69,7 @@ for pred_length in 720; do
         diffusion.load_epochs=${max_epochs} \
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
+        diffusion.joint_finetune_mode=true \
         model.params.diffusion_mode=${diffusion_mode} \
         train.max_epochs=${max_epochs} \
         pretrain.epochs=${max_epochs} \

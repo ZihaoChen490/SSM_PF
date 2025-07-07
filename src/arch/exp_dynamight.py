@@ -190,6 +190,7 @@ class ExpDynamight(god_dynamight):
 
         if self.joint_finetune_mode:
             self.unfreeze_encoder_decoder()
+            
             return self._finetune_step(x, feats, batch_idx)
 
         self.freeze_encoder_decoder()
@@ -326,7 +327,7 @@ class ExpDynamight(god_dynamight):
         metrics = self._compute_metrics(preds, true, prefix="val")
         self.log_dict(metrics, on_epoch=True, prog_bar=True)
         # final_step for your diffusion is model.timesteps
-        if batch_idx == 2:
+        if batch_idx == self._selected_val_batch:            
             nx = torch.cat([bx, by], dim=1)
             if self.num_channels == 1:
                 nx = rearrange(x, "B T C -> (B C) T 1")
@@ -362,8 +363,25 @@ class ExpDynamight(god_dynamight):
 
         if self.joint_finetune_mode:
             # use joint reconstruction
-            output = self._finetune_step(x, feats, batch_idx)
-            # no direct preds available, skip metrics
+            # output = self._finetune_step(x, feats, batch_idx)
+            # 1) Pretrain reconstruction on masked input
+            pre_loss = self._pretrain_step(x, feats, batch_idx, return_loss_only=True)
+
+            # 2) One diffusion step (e.g. conditional or AR)
+            diff_loss = self._diffusion_step(x, feats, batch_idx, return_loss_only=True)
+
+            # 3) Ramp up diffusion weight over epochs
+            λ = min(1.0, self.current_epoch / self.cfg.diff_start_epoch)
+            total = pre_loss + λ * diff_loss
+
+            self.log_dict({
+                "pre_loss": pre_loss,
+                "diff_loss": diff_loss,
+                "λ": λ,
+                "joint_loss": total
+            }, on_step=True, on_epoch=True)
+            return total
+
             return {"test_finetune_loss": output}
 
         # Generate predictions depending on mode
@@ -569,11 +587,11 @@ class ExpDynamight(god_dynamight):
         recon_loss = F.l1_loss(x_recon, x, reduction="mean")
 
         # adversarial loss
-        adv_loss = self._adv_loss(self, x, x_recon, t, feats)
+        adv_loss = self._adv_loss(x, x_recon, t, feats)
 
         # KL if you’re doing a mixture/gaussian encoder
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
-        kl_loss = self._kl_loss(self, enc_k, mu_k, log_var_k)
+        kl_loss = self._kl_loss(enc_k, mu_k, log_var_k)
 
         # final weighted sum
         total_loss = (
@@ -755,7 +773,6 @@ class ExpDynamight(god_dynamight):
         f0       = self.encoder.main_backbone(x,      t0, features=feats)  # [B, Ltot, D_feat]
         f_masked = self.encoder.main_backbone(x_mask, t0, features=feats)  # same shape
         f_curr   = f_masked.clone()  # running buffer of features
-        full_shape   = f0.shape  
         # 2) autoregressive diffusion in feature space
         for k in reversed(range(K)):
             # sample a diffusion timestep
@@ -769,7 +786,7 @@ class ExpDynamight(god_dynamight):
                 continue
 
             # a) forward noising
-            noise    = torch.randn_like(f_curr) * 0.01
+            noise    = torch.randn_like(f_curr)
             f_noisy  = self.q_sample(f_curr, t_k, noise) #sqrt_bar * f_curr + om_bar * noise
 
             # b) mask out beyond this chunk
@@ -794,6 +811,11 @@ class ExpDynamight(god_dynamight):
             total_loss += F.mse_loss(
                 eps_pred[:, pos : pos + Lk, :],
                 noise[:,    pos : pos + Lk, :],
+                reduction="mean",
+            )
+            total_loss += F.mse_loss(
+                f0[:, pos : pos + Lk, :],
+                f_denoised_k[:,    pos : pos + Lk, :],
                 reduction="mean",
             )
             total_loss += F.mse_loss(
