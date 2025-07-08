@@ -11,7 +11,7 @@ features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=4
+batch_size=8
 num_batches_per_epoch=null
 hidden_size=128
 num_layers=4

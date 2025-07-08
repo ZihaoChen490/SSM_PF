@@ -71,7 +71,7 @@ residual_block_s4_backbone_large = {
 
 diffusion_config = {
     "backbone_parameters": residual_block_s4_backbone,
-    "timesteps": 15,
+    "timesteps": 10,
     "diffusion_scheduler": linear_beta_schedule,
 }
 diffusion_small_config = {

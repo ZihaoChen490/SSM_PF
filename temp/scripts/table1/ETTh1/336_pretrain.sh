@@ -11,7 +11,7 @@ features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=8
+batch_size=1
 num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
@@ -21,7 +21,7 @@ max_epochs=600
 learning_rate=1e-3
 gradient_clip_val=0.01
 # 循环 sweep 设置
-for run_mode in "pretrain" "test_pretrain"; do
+for run_mode in "finetune" "test_finetune"; do
 for pred_length in 720; do
   for seed in 12; do
     for diffusion_mode in autoregressive; do

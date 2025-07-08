@@ -337,8 +337,10 @@ class ExpDynamight(god_dynamight):
                     features=feats,
                     device=x.device,
                     final_step=self.timesteps,
+                    sample_idx=self._selected_val_batch,  # or pull from cfg
                     step_interval=5,         # or pull from cfg
                   )
+            print('we run the selected val batch')
         return metrics
 
     def test_step(self, batch, batch_idx):
@@ -533,7 +535,7 @@ class ExpDynamight(god_dynamight):
             x[:, -P:, :] = 0
 
         # encode at t=0
-        t0 = torch.zeros(B, dtype=torch.long, device=x.device)
+        t0 = torch.zeros(x.size(0), dtype=torch.long, device=x.device)
         if self.encoder_type == "gaussian":
             z0, *enc_k = self.encoder(x, t=t0, features=feats)
         else:
