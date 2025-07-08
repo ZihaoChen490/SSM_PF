@@ -237,7 +237,7 @@ class ExpDynamight(god_dynamight):
 
             # e) Compute MSE *only* on the last P timesteps of the reconstruction
             #      compare x_recon_k[:, -P:, :] against x_unmasked[:, -P:, :]
-            loss = F.mse_loss(x_recon_k[:, -P:, :], x[:, -P:, :])
+            loss = F.mse_loss(x_recon_k, x)
             
             if batch_idx == self._selected_val_batch:            
                 #    mse_map: (B, P, C)
