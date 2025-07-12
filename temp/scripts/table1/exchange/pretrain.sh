@@ -1,7 +1,7 @@
 # 设置基础参数
 context_length=96
-device_id=4 # 使用GPU 5
-seed=42     # 设置随机种子
+device_id=0 # 使用GPU 5
+seed=21     # 设置随机种子
 
 # 设置数据集参数
 root_path="./temp/datasets/exchange_rate"
@@ -24,7 +24,7 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.encoder_type=dpvae \
     wandb.enable=false \
     num_features=5 \
-    pretrain.load_pretrain_epochs=122 \
+    pretrain.load_pretrain_epochs=null \
     model.params.diffusion_mode=conditional \
     device_config.use_multi_gpu=false \
     device_config.devices=\'4\' \
@@ -47,8 +47,8 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=7 \
-    train.max_epochs=700 \
-    pretrain.epochs=700 \
+    train.max_epochs=300 \
+    pretrain.epochs=300 \
     diffusion.epochs=10 \
     finetune.epochs=10 \
     train.learning_rate=1e-3 \

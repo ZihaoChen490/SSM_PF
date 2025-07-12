@@ -223,7 +223,6 @@ class ExpDynamight(god_dynamight):
             # b) Create a fully masked version by zeroing out the last P timesteps
             x_masked = x.clone()
             x_masked[:, -P:, :] = 0.0
-
             # d) Run encoder→decoder on the masked input
             tk = torch.zeros((x.size(0),), dtype=torch.long, device=x_masked.device)
             # print('tk:', tk.shape)
@@ -237,7 +236,7 @@ class ExpDynamight(god_dynamight):
 
             # e) Compute MSE *only* on the last P timesteps of the reconstruction
             #      compare x_recon_k[:, -P:, :] against x_unmasked[:, -P:, :]
-            loss = F.mse_loss(x_recon_k, x)
+            loss = F.mse_loss(x_recon_k, x) + F.l1_loss(x_recon_k, x)
             
             if batch_idx == self._selected_val_batch:            
                 #    mse_map: (B, P, C)
@@ -291,22 +290,6 @@ class ExpDynamight(god_dynamight):
                         num=rank + 1,  # pass the rank as num
                     )
                     Figure_2_plot_pretrain(self, x_s, xr_s, feats_s,worst_idx=rank + 1)
-
-            # if batch_idx == 2:
-            #     t = torch.zeros(B, dtype=torch.long, device=x.device)
-
-            #     # Your existing logging utilities
-            #     meta_pretrain(
-            #         self,
-            #         x,
-            #         x_recon_k,
-            #         loss,
-            #         batch,
-            #         batch_idx,
-            #         t,
-            #         features=feats,
-            #     )
-            #     Figure_2_plot_pretrain(self, x, x_recon_k, feats)
 
             self.log("val_pretrain_loss", loss)
             return {"val_pretrain_loss": loss}
@@ -471,8 +454,7 @@ class ExpDynamight(god_dynamight):
         x_masked = x.clone()
         if torch.rand(1).item() < self.mask_prob():
             x_masked[:, -P:, :] = 0.0
-            feats = feats.clone()
-            feats[:, -P:, -1] = 0.0  # pad (future) steps → mask=0
+            feats[:, -P:, -1] = 0  # pad (future) steps → mask=0
 
         if do_padding:
             pad = torch.zeros(B, P, 1, device=x.device, dtype=x.dtype)
@@ -509,7 +491,7 @@ class ExpDynamight(god_dynamight):
         kl = self._kl_loss(enc_k, mu_k, log_var_k)
 
 
-        loss = recon +  adv + kl
+        loss = recon + 0.1* adv + 0.2* kl
 
         self.log("ae_recon_loss", recon)
         self.log("ae_adv_loss", adv)
@@ -1066,19 +1048,21 @@ class ExpDynamight(god_dynamight):
         fake: TensorType["bs", "seq_len", "chan"],
         t:    TensorType["bs"],
         feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        eps=1e-32,
+        eps=1e-8,
     ):
 
         # 2) run the discriminator on masked inputs
-        _, D_real = self.discriminator(real, t, feats)
-        _, D_fake = self.discriminator(fake.detach(), t, feats)
-
+        logits_real, D_real = self.discriminator(real, t, feats)
+        logits_fake, D_fake = self.discriminator(fake.detach(), t, feats)
+        bce = torch.nn.BCEWithLogitsLoss()
+        loss = bce(logits_real, torch.ones_like(logits_real)) \
+            + bce(logits_fake, torch.zeros_like(logits_fake))
         # # 3) clamp to avoid log(0)/log(1)
         # D_real = D_real.clamp(min=eps, max=1.0 - eps)
         # D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
 
         # 4) compute per‐position BCE loss
-        loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
+        # loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
         #loss_D = torch.mean(F.relu(1.0 - D_real)) + torch.mean(F.relu(1.0 + D_fake))
 
 
