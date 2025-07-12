@@ -11,20 +11,20 @@ features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=32
+batch_size=16
 num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=2000
-learning_rate=1e-4
-gradient_clip_val=1.0
+max_epochs=200
+learning_rate=3e-4
+gradient_clip_val=0.01
 # 循环 sweep 设置
-for run_mode in "pretrain" "test_pretrain"; do
+for run_mode in "diffusion" "test_diffusion"; do
 for pred_length in 96; do
   for seed in 12; do
-    for diffusion_mode in conditional; do
+   for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -36,7 +36,7 @@ for pred_length in 96; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=null \
+        pretrain.load_pretrain_epochs=34 \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
         device_config.device=cuda:0 \

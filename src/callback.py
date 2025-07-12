@@ -225,13 +225,19 @@ class EvalDiffusionCallback(Callback):
         self.prediction_length = prediction_length
         self.mode              = mode
         self.test_data         = test_data
-        self.max_eval_batches  = 20
+        self.max_eval_batches  = 20000
         self.save_dir.mkdir(parents=True, exist_ok=True)
         self.use_latent_guidance = use_latent_guidance
 
 
 
     def on_train_epoch_end(self, trainer, pl_module):
+        # match model dtype/device
+        device = pl_module.device
+        model_dtype = next(pl_module.encoder.parameters()).dtype
+        pl_module.eval()
+        torch.set_default_dtype(model_dtype)
+
         if self.use_latent_guidance:
             self.guide = LatentGuidance(
                 model=pl_module,
@@ -263,7 +269,7 @@ class EvalDiffusionCallback(Callback):
             if i >= self.max_eval_batches:
                 break
 
-            bx, by, x_mark, y_mark = [t.float().to(device) for t in batch]
+            bx, by, x_mark, y_mark = [t.float().to(dtype=model_dtype, device=device) for t in batch]
             zero_pad = torch.zeros_like(by[:, -self.prediction_length:, :])
             x_diff   = torch.cat([bx, zero_pad], dim=1)
             x_pre    = x_diff.clone()
@@ -286,7 +292,6 @@ class EvalDiffusionCallback(Callback):
                 feats = feats.reshape(B*C, feats.shape[2], feats.shape[3])
             else:
                 feats = None
-
             t0 = torch.zeros(x_d.size(0), dtype=torch.long, device=device)
 
             # --- diffusion or AR prediction ---
@@ -294,7 +299,13 @@ class EvalDiffusionCallback(Callback):
                 pred_d = cond_vali(pl_module, x_d, feats,self.guide)
             elif dm == "autoregressive":
                 with torch.no_grad():
+                    # print('target_dtype.dtype', pl_module.dtype)
+                    # print('x_d.dtype', x_d.dtype)
+                    # print('feats.dtype', feats.dtype)
+                    feats = feats.to(dtype=pl_module.dtype, device=device) if feats is not None else None
+                    x_d = x_d.to(dtype=pl_module.dtype, device=device)
                     pred_d = ar_vali(pl_module, x_d, feats)
+
             else:
                 raise ValueError(f"Unknown diffusion mode: {dm}")
             with torch.no_grad():
@@ -342,147 +353,6 @@ class EvalDiffusionCallback(Callback):
         log("FullInput_AE", Yf)
 
         pl_module.train()
-# class EvaluateCallback(Callback):
-#     def __init__(
-#         self,
-#         context_length,
-#         prediction_length,
-#         sampler,
-#         sampler_kwargs,
-#         num_samples,
-#         model,
-#         transformation,
-#         test_dataset,
-#         val_dataset,
-#         eval_every=50,
-#     ):
-#         super().__init__()
-#         self.context_length = context_length
-#         self.prediction_length = prediction_length
-#         self.sampler = sampler
-#         self.num_samples = num_samples
-#         self.sampler_kwargs = sampler_kwargs
-#         self.model = model
-#         self.transformation = transformation
-#         self.test_dataset = test_dataset
-#         self.val_data = val_dataset
-#         self.original_state_dict = {}
-#         self.eval_every = eval_every
-#         self.log_metrics = {
-#             "CRPS",
-#             "ND",
-#             "NRMSE",
-#         }
-
-
-#         if sampler == "ddpm":
-#             self.Guidance = latentDDPMGuidance
-#         elif sampler == "ddim":
-#             self.Guidance = latentDDIMGuidance
-#         elif sampler == "csm":
-#             self.Guidance = ConsistencyGuidance
-#         else:
-#             raise ValueError(f"Unknown sampler type: {sampler}")
-
-#     def on_train_epoch_end(self, trainer, pl_module):
-#         from gluonts.dataset.field_names import FieldName
-#         from gluonts.evaluation import make_evaluation_predictions, Evaluator
-#         from src.utils.train_utils import ConcatDataset, metric
-#         from gluonts.transform import TestSplitSampler, InstanceSplitter
-#         if (pl_module.current_epoch + 1) % self.eval_every == 0:
-
-#             device = next(pl_module.denoiser.parameters()).device
-#             self.original_state_dict = deepcopy(
-#                 pl_module.denoiser.state_dict()
-#             )
-#             pl_module.eval()
-#             assert pl_module.training is False
-#             for label, state_dict in zip(
-#                 [""] + [str(rate) for rate in pl_module.ema_rate],
-#                 [pl_module.denoiser.state_dict()] + pl_module.ema_state_dicts,
-#             ):
-#                 pl_module.denoiser.load_state_dict(state_dict, strict=True)
-#                 pl_module.to(device)
-#                 prediction_splitter = InstanceSplitter(
-#                     target_field=FieldName.TARGET,
-#                     is_pad_field=FieldName.IS_PAD,
-#                     start_field=FieldName.START,
-#                     forecast_start_field=FieldName.FORECAST_START,
-#                     instance_sampler=TestSplitSampler(),
-#                     past_length=self.context_length + max(self.model.lags_seq),
-#                     future_length=self.prediction_length,
-#                     time_series_fields=[
-#                         FieldName.FEAT_TIME,
-#                         FieldName.OBSERVED_VALUES,
-#                     ],
-#                 )
-#                 og = self.Guidance(
-#                     self.model,
-#                     self.prediction_length,
-#                     num_samples=self.num_samples,
-#                     **self.sampler_kwargs,
-#                 )
-#                 predictor_pytorch = og.get_predictor(
-#                     prediction_splitter,
-#                     batch_size=20 // self.num_samples,
-#                     device=device,
-#                 )
-#                 evaluator = light_Evaluator()
-#                 subset_fraction = 0.5
-#                 sampled_val_data = random.sample(list(self.val_data), int(len(self.val_data) * subset_fraction))
-#                 transformed_valdata = self.transformation.apply(ConcatDataset(sampled_val_data), is_train=False)
-#                 # transformed_valdata = self.transformation.apply(
-#                 #     ConcatDataset(self.val_data), is_train=False 
-#                 # )
-
-#                 forecast_it, ts_it = make_evaluation_predictions(
-#                     dataset=transformed_valdata,
-#                     predictor=predictor_pytorch,
-#                     num_samples=self.num_samples,
-#                 )
-
-#                 # forecasts_pytorch = list(forecast_it)
-#                 # tss_pytorch = list(ts_it)
-#                 # Wrap the iterators with tqdm:
-#                 forecasts_pytorch = []
-#                 tss_pytorch = []
-#                 total = len(transformed_valdata)  # assuming your generator has a known length
-#                 for forecast, ts in tqdm(zip(forecast_it, ts_it), total=total, desc="Evaluating"):
-#                     forecasts_pytorch.append(forecast)
-#                     tss_pytorch.append(ts)
-#                 metrics_pytorch, per_ts = evaluator(
-#                     tss_pytorch, forecasts_pytorch
-#                 )
-#                 metrics_pytorch["CRPS"] = metrics_pytorch["mean_wQuantileLoss"]
-#                 ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_{pl_module.diffusion_mode}_epoch_{pl_module.current_epoch}.ckpt"
-#                 torch.save(
-#                     pl_module.state_dict(),
-#                     ckpt_path_2,
-#                 )
-#                 if metrics_pytorch["CRPS"] < pl_module.best_crps:
-#                     pl_module.best_crps = metrics_pytorch["CRPS"]
-#                     ckpt_path = (
-#                         Path(trainer.default_root_dir) / "best_checkpoint.ckpt"
-#                     )
-
-#                     torch.save(
-#                         pl_module.state_dict(),
-#                         ckpt_path,
-#                     )
-
-#                 pl_module.log_dict(
-#                     {
-#                         f"val_{metric}{label}": metrics_pytorch[metric]
-#                         for metric in self.log_metrics
-#                     }
-#                 )
-#                 if isinstance(trainer.logger, WandbLogger):
-#                     for metric_name, metric_value in metrics_pytorch.items():
-#                         trainer.logger.experiment.log({f"val_{metric_name}": metric_value})
-#             pl_module.denoiser.load_state_dict(
-#                 self.original_state_dict, strict=True
-#             )
-#             pl_module.train()
 
 def to_device(batch, device):
     if torch.is_tensor(batch):
@@ -783,158 +653,6 @@ class EvalExpPretrainCallback(Callback):
 
         pl_module.train()
 
-# class EvalDiffusionCallback(Callback):
-#     def __init__(
-#         self,
-#         context_length,
-#         prediction_length,
-#         sampler,
-#         sampler_kwargs,
-#         num_samples,
-#         model,
-#         transformation,
-#         test_loader,
-#         val_dataset,
-#         eval_every=100,
-#         save_dir=None,
-#     ):
-#         super().__init__()
-#         self.context_length = context_length
-#         self.prediction_length = prediction_length
-#         self.sampler = sampler
-#         self.num_samples = num_samples
-#         self.sampler_kwargs = sampler_kwargs
-#         self.model = model
-#         self.transformation = transformation
-#         #self.test_dataset = test_dataset
-#         self.test_loader = test_loader
-#         self.val_data = val_dataset
-#         self.original_state_dict = {}
-#         self.eval_every = eval_every
-#         self.log_metrics = {
-#             "CRPS",
-#             "ND",
-#             "NRMSE",
-#         }
-#         self.save_dir = save_dir
-#         from src.sampler import DDPMGuidance, DDIMGuidance, latentDDPMGuidance, latentDDIMGuidance, ConsistencyGuidance, latentDDPMAutoReGuidance
-
-#         if sampler == "ddpm":
-#             self.Guidance = latentDDPMGuidance
-#         elif sampler == "ddim":
-#             self.Guidance = latentDDIMGuidance
-#         elif sampler == "csm":
-#             self.Guidance = ConsistencyGuidance
-#         elif sampler == "auto_ddpm":
-#             self.Guidance = latentDDPMAutoReGuidance
-#         else:
-#             raise ValueError(f"Unknown sampler type: {sampler}")
-
-#     def on_train_epoch_end(self, trainer, pl_module):
-#         if (pl_module.current_epoch + 1) % self.eval_every == 0:
-#             device = next(pl_module.denoiser.parameters()).device
-#             self.original_state_dict = deepcopy(pl_module.denoiser.state_dict())
-#             # pl_module.eval()
-#             assert pl_module.training is False
-#             for label, state_dict in zip(
-#                 [""] + [str(rate) for rate in pl_module.ema_rate],
-#                 [pl_module.denoiser.state_dict()] + pl_module.ema_state_dicts,
-#             ):
-#                 pl_module.denoiser.load_state_dict(state_dict, strict=True)
-#                 pl_module.to(device)
-#                 ckpt_path_2 = Path(trainer.default_root_dir) / f"diff_{pl_module.diffusion_mode}_epoch_{pl_module.current_epoch}.ckpt"
-#                 torch.save(
-#                     pl_module.state_dict(),
-#                     ckpt_path_2,
-#                 )
-#             preds = []
-#             trues = []
-#             og = self.Guidance(
-#                     self.model,
-#                     self.prediction_length,
-#                     num_samples=self.num_samples,
-#                     **self.sampler_kwargs,
-#                 )
-#             ############### test ##################
-#             total_batches = len(self.test_loader)
-#             T= pl_module.timesteps
-#             with torch.no_grad():
-#                 for i, batch in enumerate(tqdm(self.test_loader, total=total_batches, desc="Processing batches", leave=False)):
-#                     past_target = batch["past_target"]
-#                     batch["future_target"] = torch.zeros(past_target.shape[0], self.prediction_length, device=device)
-#                     #torch.tensor(np.random.randn(model.prediction_length).astype(np.float32))
-#                     batch = to_device(batch, device)
-#                     # for key, value in batch.items():
-#                     #     print(f"Key: {key}, value: {value.shape}")
-#                     # raise ValueError
-#                     # print('batch["future_time_feat"]', batch["future_time_feat"].shape)
-#                     # print('batch["past_observed_values"]', batch["past_observed_values"].shape)
-#                     # print('batch["past_time_feat"]', batch["past_time_feat"].shape)
-#                     # print('batch["past_target"]', batch["past_target"].shape)
-#                     # print('batch["future_target"]', batch["future_target"].shape)
-#                     #batch["future_time_feat"] = None
-#                     batch_y, _, features = pl_module._extract_features(batch)
-#                     #print(features["past_observed_values"].shape)
-#                     outputs = og(past_target = batch["past_target"], past_observed_values = batch["past_observed_values"], feat_static_cat = batch["feat_static_cat"], 
-#                                  feat_static_real= batch["feat_static_real"], 
-#                                  past_time_feat = batch["past_time_feat"],
-#                                  future_time_feat = batch["future_time_feat"])
-
-#                     # batch_y = batch_y.to(device)
-#                     # t = torch.randint(0, pl_module.timesteps, (batch_y.shape[0],), device=device).long()
-#                     # z_start, pi, mu, log_var, comp_idx = pl_module.encoder(batch_y, t=t, features=features)            
-#                     # noise = torch.zero_like(z_start, device=device)
-#                     # z_noisy = pl_module.q_sample(z_start=z_start, t=t, noise=noise)
-#                     # predicted_noise = pl_module.denoiser(z_noisy, t, features)
-#                     # sqrt_recip_alphas_t = extract(pl_module.sqrt_recip_alphas, t, z_start.shape)
-#                     # betas_t =  extract(pl_module.betas, t, z_start.shape)
-#                     # sqrt_one_minus_alphas_cumprod_t = extract(pl_module.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
-#                     # #raise NotImplementedError()
-#                     # z_denoised = sqrt_recip_alphas_t * (z_noisy - betas_t * predicted_noise) / sqrt_one_minus_alphas_cumprod_t
-#                     # x_recon = pl_module.decoder(z_denoised, features)
-#                     #outputs = x_recon[:, -pl_module.prediction_length:, 0:]
-#                     batch_y_slice = batch_y[:, -self.prediction_length:, 0:].to(pl_module.device)
-#                     outputs = outputs.detach().cpu().numpy()
-#                     #x_recon = x_recon.detach().cpu().numpy()
-#                     batch_y_slice = batch_y_slice.detach().cpu().numpy()
-#                     # print('outputs.shape',outputs.shape)
-#                     # print('batch_y_slice.shape',batch_y_slice.shape)
-#                     preds.append(outputs)
-#                     trues.append(batch_y_slice)
-#             preds = np.concatenate(preds, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
-#             trues = np.concatenate(trues, axis=0)  # Shape will be (num_samples, prediction_length, feature_dim)
-#             # print('preds.shape',preds.shape)
-#             # print('trues.shape',trues.shape)
-#             # Ensure correct shape
-#             assert preds.shape == trues.shape, f"Shape mismatch! preds: {preds.shape}, trues: {trues.shape}"
-#             true_values = trues[0, :, -1]
-#             predicted_values = preds[0, :, -1]
-#             plot_diffusion_outputs(preds, trues, epoch=pl_module.current_epoch, save_dir=self.save_dir, sample_idx=0)
-#             plot_diffusion_outputs(final_latent, z_start, epoch=pl_module.current_epoch, save_dir=self.save_dir, sample_idx=1)
-
-#             preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
-#             trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
-#             mae, mse, rmse, mape, mspe = metric(preds, trues)
-#             print(f"Test MSE: {mse}, Test MAE: {mae}")
-#             folder_result = os.path.join(self.save_dir, './results/')
-#             if not os.path.exists(folder_result):
-#                 os.makedirs(folder_result)
-#             with open(f"{self.save_dir}/results/diffusion_results.txt", "a") as f:
-#                 f.write(f"mse: {mse}, mae: {mae}\n\n")
-#             np.save(os.path.join(folder_result, 'metrics.npy'), np.array([mae, mse, rmse, mape, mspe]))
-#             np.save(os.path.join(folder_result, 'pred.npy'), preds)
-#             np.save(os.path.join(folder_result, 'true.npy'), trues)
-#             if isinstance(trainer.logger, WandbLogger):
-#                 trainer.logger.experiment.log({f"val_mse": mse})
-#                 trainer.logger.experiment.log({f"val_mae": mae})
-                
-#             # pl_module.denoiser.load_state_dict(
-#             #     self.original_state_dict, strict=True
-#             # )
-#             pl_module.train()
-
-#             return mse, mae
-        
 
 
 
@@ -1076,3 +794,4 @@ class EvalAutoregressiveDiffusionCallback(Callback):
             # )
             pl_module.train()
             return mse, mae
+        

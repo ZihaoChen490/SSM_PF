@@ -49,6 +49,14 @@ def cond_vali(
 
 
 def ar_vali(model, x_context, features=None, min_horizon=1):
+    param = next(model.parameters())
+    target_dtype  = param.dtype
+    target_device = param.device
+
+    x_context = x_context.to(device=target_device, dtype=target_dtype)
+    if features is not None:
+        features = features.to(device=target_device, dtype=target_dtype)
+
     mode = getattr(model, "ar_mode", "fixed")
     if   mode == "fixed":
         return _ar_vali_fixed(model, x_context, features)
@@ -70,121 +78,120 @@ def ar_vali(model, x_context, features=None, min_horizon=1):
     else:
         raise ValueError(f"Unknown ar_mode={mode!r}")
 
-def _ar_vali_fixed(model, x_context, features):
-    import math, torch, torch.nn.functional as F
 
-    B, Ltot, D = x_context.shape
-    T, P, K    = model.context_length, model.prediction_length, model.timesteps
-    chunk_len  = math.ceil(P / K)
+# def _ar_vali_fixed(self, x_context, feats):
+#     """
+#     AR “inference” mirroring _ar_step_fixed but without gradients:
+#     – operates in SSM feature space up to reparam into z
+#     – fills in x_in chunk by chunk
+#     """
+#     import math
+#     import torch
+#     import math, torch, torch.nn.functional as F
+#     B, Ltot, D = x_context.shape
+#     CTX, P, K  = self.context_length, self.prediction_length, self.timesteps
+#     dev        = x_context.device
+#     chunk_len  = math.ceil(P / K)
+#     param = next(self.encoder.parameters())
+#     model_device = param.device
+#     model_dtype  = param.dtype  # torch.float32 or torch.float64
+#     self.to(device=model_device, dtype=model_dtype)
+#     # 0) initial mask
+#     x_mask = x_context.clone()
+#     x_mask[:, -P:, :] = 0
+#     # 1) compute masked features once
+#     t0       = torch.full((B,), 0, dtype=torch.long, device=dev)
+#     # 5) Attempt backbone features, catch dtype mismatch
+#     f_masked = self.encoder.main_backbone(x_mask, t0, features=feats)
 
-    # mask out the future just like at train time
-    x_mask = x_context.clone()
-    x_mask[:, T:, :] = 0
+#     f_curr   = f_masked.clone()
+#     # prepare output buffer
+#     x_in = x_mask.clone()
+#     full_shape   = f_masked.shape  
 
-    with torch.no_grad():
-        # initial encoding to get latent
-        t0 = torch.full((B,), K-1, dtype=torch.long, device=x_mask.device)
-        z_curr = model.encoder(x_mask, t0, features)[0]  # [B, Ltot, D]
-        x_in = x_mask.clone()
-
-        for k in reversed(range(K)):
-            t_k = torch.randint(0, K, (B,), dtype=torch.long, device=x_in.device)
-            pos = T + k * chunk_len
-            end = min(T + P, pos + chunk_len)
-            Lk  = end - pos
-            if Lk <= 0:
-                continue
-
-            # 1) Sample noise & q-sample
-            noise   = torch.randn_like(z_curr)
-            z_noisy = model.q_sample(z_curr, t_k, noise)
-
-            # 2) Mask out beyond this chunk
-            z_noisy[:, pos+Lk:, :] = 0
-
-            # 3) Denoise
-            eps_pred = model.denoiser(z_noisy, t_k, features)
-
-            # 4) Reconstruct
-            sqrt_r  = extract(model.sqrt_recip_alphas,           t_k, noise.shape)
-            sqrt_om = extract(model.sqrt_one_minus_alphas_cumprod, t_k, noise.shape)
-            beta    = extract(model.betas,                       t_k, noise.shape)
-            z_clean = sqrt_r * (z_noisy - beta * eps_pred / sqrt_om)
-
-            # 5) Write back
-            z_curr[:, pos:pos+Lk, :] = z_clean[:, pos:pos+Lk, :]
-
-            # 6) Decode chunk
-            x_hat = model.decoder(z_clean, features)
-
-            # === DEBUG PRINTS ===
-            def stats(tensor, name):
-                print(f"[Chunk {k:2d}] {name}: "
-                      f"shape={tuple(tensor.shape)}, "
-                      f"mean={tensor.mean().item():.4f}, "
-                      f"std={tensor.std().item():.4f}, "
-                      f"min={tensor.min().item():.4f}, "
-                      f"max={tensor.max().item():.4f}")
+#     with torch.no_grad():
+#         # 2) autoregressive loop over chunks
+#         for k in range(K):
+#             # a) sample diffusion step
+#             t_k = torch.full((B,), k, dtype=torch.long, device=dev)
+#             # b) determine chunk boundaries
+#             pos = CTX + k * chunk_len
+#             end = min(CTX + P, pos + chunk_len)
+#             Lk  = end - pos
+#             f_curr[:,  pos+Lk:, :] = 0
+#             # c) forward-noise in feature space
+#             noise    = torch.randn_like(f_curr)
+#             f_noisy  = self.q_sample(f_curr, t_k, noise)
             
-            stats(z_curr,      "z_curr")
-            stats(z_noisy,     "z_noisy")
-            stats(eps_pred,    "eps_pred")
-            stats(z_clean,     "z_clean")
-            stats(x_hat[:, pos:pos+Lk, :], "x_hat_chunk")
-            stats(x_in[:,  pos:pos+Lk, :], "x_true_chunk")
-            print("-" * 80)
+#             # d) denoise
+#             eps_pred = self.denoiser(f_noisy, t_k, features=feats)
 
-            # 7) Fill in x_in
-            x_in[:, pos:pos+Lk, :] = x_hat[:, pos:pos+Lk, :]
+#             # e) invert to clean features (direct-to-f0 formula)
+#             sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t_k, noise.shape)
+#             sqrt_one_minus_alphas_cumprod_t = extract(
+#                 self.sqrt_one_minus_alphas_cumprod, t_k, noise.shape
+#             )
+#             betas_t = extract(self.betas, t_k, noise.shape)
+#             f_clean = sqrt_recip_alphas_t * (
+#                 f_noisy - betas_t * eps_pred / sqrt_one_minus_alphas_cumprod_t   )
+#             z_curr, _, _, _, _ = self.ssm_to_latent(f_clean)
+#             x_hat = self.decoder(z_curr, feats)  # [B, Lk, D]
+#            # === DEBUG PRINTS ===
+#             # def stats(tensor, name):
+#             #     print(f"[Chunk {k:2d}] {name}: "
+#             #           f"shape={tuple(tensor.shape)}, "
+#             #           f"mean={tensor.mean().item():.4f}, "
+#             #           f"std={tensor.std().item():.4f}, "
+#             #           f"min={tensor.min().item():.4f}, "
+#             #           f"max={tensor.max().item():.4f}")
+            
+#             # stats(f_noisy,      "f_noisy")
+#             # stats(z_curr,     "z_curr")
+#             # stats(eps_pred,    "eps_pred")
+#             # stats(f_clean,     "f_clean")
+#             # stats(x_hat[:, pos:pos+Lk, :], "x_hat_chunk")
+#             # stats(x_in[:,  pos:pos+Lk, :], "x_true_chunk")
+#             # print("-" * 80)
+#             #h) fill in prediction
+#             x_in[:,  pos: pos + Lk, :] = x_hat[:,  pos: pos + Lk, :]
+#             f_curr = self.encoder.main_backbone(x_in, t0, features=feats)
 
-        return x_in
+#     return x_hat
+
 
 def _ar_vali_fixed(self, x_context, feats):
-    """
-    AR “inference” mirroring _ar_step_fixed but without gradients:
-    – operates in SSM feature space up to reparam into z
-    – fills in x_in chunk by chunk
-    """
-    import math
     import torch
-
+    import math, torch
     B, Ltot, D = x_context.shape
     CTX, P, K  = self.context_length, self.prediction_length, self.timesteps
     dev        = x_context.device
     chunk_len  = math.ceil(P / K)
-
+    param = next(self.encoder.parameters())
+    model_device = param.device
+    model_dtype  = param.dtype  # torch.float32 or torch.float64
+    self.to(device=model_device, dtype=model_dtype)
     # 0) initial mask
     x_mask = x_context.clone()
     x_mask[:, -P:, :] = 0
-
     # 1) compute masked features once
-    t0       = torch.full((B,), K - 1, dtype=torch.long, device=dev)
-    f_masked = self.encoder.main_backbone(x_mask, t0, features=feats)  # [B, Ltot, D_feat]
+    t0       = torch.full((B,), 0, dtype=torch.long, device=dev)
+    # 5) Attempt backbone features, catch dtype mismatch
+    f_masked = self.encoder.main_backbone(x_mask, t0, features=feats)
     f_curr   = f_masked.clone()
-
-    # prepare output buffer
     x_in = x_mask.clone()
-    full_shape   = f_masked.shape  
-
     with torch.no_grad():
         # 2) autoregressive loop over chunks
-        for k in reversed(range(K)):
+        for k in range(K):
             # a) sample diffusion step
-            t_k = torch.randint(0, K, (B,), dtype=torch.long, device=dev)
-
+            t_k = torch.full((B,), K-k-1, dtype=torch.long, device=dev)
             # b) determine chunk boundaries
             pos = CTX + k * chunk_len
             end = min(CTX + P, pos + chunk_len)
             Lk  = end - pos
-            if Lk <= 0:
-                continue
-
+            f_curr[:,  pos+Lk:, :] = 0
             # c) forward-noise in feature space
             noise    = torch.randn_like(f_curr)
             f_noisy  = self.q_sample(f_curr, t_k, noise)
-            f_noisy[:, pos + Lk :, :] = 0
-
-            # d) denoise
             eps_pred = self.denoiser(f_noisy, t_k, features=feats)
 
             # e) invert to clean features (direct-to-f0 formula)
@@ -194,67 +201,13 @@ def _ar_vali_fixed(self, x_context, feats):
             )
             betas_t = extract(self.betas, t_k, noise.shape)
             f_clean = sqrt_recip_alphas_t * (
-                f_noisy - betas_t * eps_pred / sqrt_one_minus_alphas_cumprod_t
-            )
-
-            # f) write back this chunk
-            f_curr[:, pos : pos + Lk, :] = f_clean[:, pos : pos + Lk, :]
-
-            z_curr, _, _, _, _ = self.ssm_to_latent(f_curr)
+                f_noisy - betas_t * eps_pred / sqrt_one_minus_alphas_cumprod_t   )
+            z_curr, _, _, _, _ = self.ssm_to_latent(f_clean)
             x_hat = self.decoder(z_curr, feats)  # [B, Lk, D]
-            # === DEBUG PRINTS ===
-            # def stats(tensor, name):
-            #     print(f"[Chunk {k:2d}] {name}: "
-            #           f"shape={tuple(tensor.shape)}, "
-            #           f"mean={tensor.mean().item():.4f}, "
-            #           f"std={tensor.std().item():.4f}, "
-            #           f"min={tensor.min().item():.4f}, "
-            #           f"max={tensor.max().item():.4f}")
-            
-            # stats(f_noisy,      "f_noisy")
-            # stats(z_curr,     "z_curr")
-            # stats(eps_pred,    "eps_pred")
-            # stats(f_clean,     "f_clean")
-            # stats(x_hat[:, pos:pos+Lk, :], "x_hat_chunk")
-            # stats(x_in[:,  pos:pos+Lk, :], "x_true_chunk")
-            # print("-" * 80)
-            # h) fill in prediction
-            x_in[:, pos : pos + Lk, :] = x_hat[:, pos : pos + Lk, :]
+            x_in[:,  CTX: pos + Lk, :] = x_hat[:,  CTX: pos + Lk, :]
+            f_curr = self.encoder.main_backbone(x_in, t0, features=feats)
 
     return x_in
-
-
-# def _ar_vali_fixed(model, x_context, features):
-#     B, Ltot, D = x_context.shape
-#     T, P, K    = model.context_length, model.prediction_length, model.timesteps
-#     x_in = x_context.clone()
-#     chunk_len = math.ceil(P / K)
-
-#     with torch.no_grad():
-#         for k in range(K):
-#             t_k = torch.full((B,), K - k - 1, dtype=torch.long, device=x_in.device)
-#             z_0 = model.encoder(x_in, t_k, features=features)[0]
-
-#             pos   = T + k * chunk_len
-#             end   = min(T + S, pos + chunk_len)
-#             Lk    = end - pos
-#             if Lk <= 0:
-#                 break
-
-#             noise    = torch.randn_like(z_0)
-#             z_noisy  = model.q_sample(z_0, t_k, noise)
-#             eps_pred = model.denoiser(z_noisy, t_k, features)
-
-#             sqrt_r = extract(model.sqrt_recip_alphas, t_k, noise.shape)
-#             alpha  = extract(model.alphas,              t_k, noise[:,pos:pos+Lk].shape)
-#             betas  = extract(model.betas,               t_k, noise.shape)
-
-#             z_den = sqrt_r * (z_noisy - betas * eps_pred / alpha)
-#             x_hat = model.decoder(z_den, features)
-
-#             x_in[:, pos:pos+Lk, :] = x_hat[:, pos:pos+Lk, :]
-
-#     return x_in
 
 
 def _ar_vali_random_chunk(model, x_context, features):
