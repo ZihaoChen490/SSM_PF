@@ -17,7 +17,7 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=400
+max_epochs=200
 learning_rate=1e-3
 gradient_clip_val=1.0
 # 循环 sweep 设置

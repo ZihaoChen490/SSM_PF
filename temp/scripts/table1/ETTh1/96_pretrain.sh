@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据list参数
 context_length=96
-device_id=0  # 对应 CUDA 设备编号
+device_id=0,1  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -17,8 +17,8 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=200
-learning_rate=3e-4
+max_epochs=100
+learning_rate=1e-3
 gradient_clip_val=0.01
 # 循环 sweep 设置
 for run_mode in "diffusion" "test_diffusion"; do
@@ -42,7 +42,7 @@ for pred_length in 96; do
         device_config.device=cuda:0 \
         num_features=5 \
         num_channels=1 \
-        device_config.use_multi_gpu=false \
+        device_config.use_multi_gpu=true \
         model.params.use_warmup_padding=false \
         model.params.enc_in=1 \
         model.params.c_out=1 \
@@ -50,7 +50,7 @@ for pred_length in 96; do
         train.use_amp=false \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
-        device_config.devices=\'0\' \
+        device_config.devices=\'0,1\' \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \

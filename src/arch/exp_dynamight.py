@@ -202,7 +202,7 @@ class ExpDynamight(god_dynamight):
         if (self.current_epoch + 1) % self.pretrain_interval == 0:
             # unfreeze encoder+decoder so they receive gradients
             self.unfreeze_encoder_decoder()
-            self.current_mask_prob = 0.8
+            # self.current_mask_prob = 0.8
             ae_loss = self._pretrain_step(x, feats, batch_idx)
             self.log("train/ae_loss", ae_loss, on_step=True, on_epoch=True)
             total_loss = ae_loss
@@ -256,7 +256,7 @@ class ExpDynamight(god_dynamight):
 
             # e) Compute MSE *only* on the last P timesteps of the reconstruction
             #      compare x_recon_k[:, -P:, :] against x_unmasked[:, -P:, :]
-            loss = F.mse_loss(x_recon_k, x) #+F.l1_loss(x_recon_k, x)
+            loss = F.mse_loss(x_recon_k, x) #F.l1_loss(x_recon_k, x)
             
             if batch_idx == self._selected_val_batch:            
                 #    mse_map: (B, P, C)
