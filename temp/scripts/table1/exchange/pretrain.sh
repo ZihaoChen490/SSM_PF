@@ -9,7 +9,7 @@ data_path="exchange_rate.csv"
 target="OT"  # 目标变量
 features="M"  # 多变量模式
 dataset="exchange_rate"  # 数据集名称
-for run_mode in "pretrain" "test_pretrain"; do
+for run_mode in "diffusion" "test_diffusion"; do
 for pred_length in 96; do
 # 运行预训练d
 OUTDIR=./temp/logs/exp_dynamight/exchange_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -23,9 +23,9 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     train.use_amp=false \
     model.encoder_type=dpvae \
     wandb.enable=false \
-    num_features=5 \
-    pretrain.load_pretrain_epochs=null \
-    model.params.diffusion_mode=conditional \
+    num_features=4 \
+    pretrain.load_pretrain_epochs=0 \
+    model.params.diffusion_mode=autoregressive \
     device_config.use_multi_gpu=false \
     device_config.devices=\'4\' \
     seed=${seed} \
@@ -47,12 +47,12 @@ CUDA_VISIBLE_DEVICES=${device_id} python run.py \
     model.params.dropout=0.1 \
     model.params.use_features=true \
     model.params.num_components=7 \
-    train.max_epochs=300 \
-    pretrain.epochs=300 \
+    train.max_epochs=400 \
+    pretrain.epochs=400 \
     diffusion.epochs=10 \
     finetune.epochs=10 \
     train.learning_rate=1e-3 \
-    train.gradient_clip_val=0.1 \
+    train.gradient_clip_val=1.0 \
     train.inverse=false \
     train.use_validation_set=true \
     data.root_path=${root_path} \

@@ -197,7 +197,7 @@ class ExpDynamight(god_dynamight):
         # 1) diffusion update (always)
         # freeze encoder+decoder during diffusion so only denoiser gets gradients
 
-        self.pretrain_interval = 3
+        self.pretrain_interval = 4
         # 2) every pretrain_interval epochs, do an AE update too
         if (self.current_epoch + 1) % self.pretrain_interval == 0:
             # unfreeze encoder+decoder so they receive gradients
@@ -256,7 +256,7 @@ class ExpDynamight(god_dynamight):
 
             # e) Compute MSE *only* on the last P timesteps of the reconstruction
             #      compare x_recon_k[:, -P:, :] against x_unmasked[:, -P:, :]
-            loss = F.mse_loss(x_recon_k, x) +F.l1_loss(x_recon_k, x)
+            loss = F.mse_loss(x_recon_k, x) #+F.l1_loss(x_recon_k, x)
             
             if batch_idx == self._selected_val_batch:            
                 #    mse_map: (B, P, C)
