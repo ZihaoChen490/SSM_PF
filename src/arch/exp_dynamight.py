@@ -197,12 +197,12 @@ class ExpDynamight(god_dynamight):
         # 1) diffusion update (always)
         # freeze encoder+decoder during diffusion so only denoiser gets gradients
 
-        self.pretrain_interval = 3
+        self.pretrain_interval = 20
         # 2) every pretrain_interval epochs, do an AE update too
         if (self.current_epoch + 1) % self.pretrain_interval == 0:
             # unfreeze encoder+decoder so they receive gradients
             self.unfreeze_encoder_decoder()
-            self.current_mask_prob = 0.8
+            # self.current_mask_prob = 0.8
             ae_loss = self._pretrain_step(x, feats, batch_idx)
             self.log("train/ae_loss", ae_loss, on_step=True, on_epoch=True)
             total_loss = ae_loss
@@ -257,7 +257,7 @@ class ExpDynamight(god_dynamight):
 
             # e) Compute MSE *only* on the last P timesteps of the reconstruction
             #      compare x_recon_k[:, -P:, :] against x_unmasked[:, -P:, :]
-            loss = F.mse_loss(x_recon_k, x) +F.l1_loss(x_recon_k, x)
+            loss = F.mse_loss(x_recon_k, x) #F.l1_loss(x_recon_k, x)
             
             if batch_idx == self._selected_val_batch:            
                 #    mse_map: (B, P, C)
@@ -523,7 +523,7 @@ class ExpDynamight(god_dynamight):
         kl = self._kl_loss(enc_k, mu_k, log_var_k)
 
 
-        loss = recon +  adv + kl
+        loss = recon +  0.01*adv + 0.2* kl
 
         self.log("ae_recon_loss", recon)
         self.log("ae_adv_loss", adv)
@@ -1056,19 +1056,21 @@ class ExpDynamight(god_dynamight):
         fake: TensorType["bs", "seq_len", "chan"],
         t:    TensorType["bs"],
         feats: Optional[TensorType["bs", "seq_len", "f_dim"]],
-        eps=1e-32,
+        eps=1e-8,
     ):
 
         # 2) run the discriminator on masked inputs
-        _, D_real = self.discriminator(real, t, feats)
-        _, D_fake = self.discriminator(fake.detach(), t, feats)
-
+        logits_real, D_real = self.discriminator(real, t, feats)
+        logits_fake, D_fake = self.discriminator(fake.detach(), t, feats)
+        bce = torch.nn.BCEWithLogitsLoss()
+        loss = bce(logits_real, torch.ones_like(logits_real)) \
+            + bce(logits_fake, torch.zeros_like(logits_fake))
         # # 3) clamp to avoid log(0)/log(1)
         # D_real = D_real.clamp(min=eps, max=1.0 - eps)
         # D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
 
         # 4) compute per‐position BCE loss
-        loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
+        # loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
         #loss_D = torch.mean(F.relu(1.0 - D_real)) + torch.mean(F.relu(1.0 + D_fake))
 
 

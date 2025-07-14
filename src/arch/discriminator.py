@@ -57,9 +57,9 @@ class DynamightDisciminator(BackboneModel):
             out = out + input
                 # Classification layers
         class_logits = self.class_linear(out)
-        class_probs = self.class_activation(class_logits)  # Optional
+        #class_probs = self.class_activation(class_logits)  # Optional
 
-        return class_logits, class_probs
+        return class_logits, None#class_probs
     
     # def forward(self, input, t, features=None):
     #     """
