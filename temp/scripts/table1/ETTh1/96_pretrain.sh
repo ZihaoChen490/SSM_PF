@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据list参数
 context_length=96
-device_id=0,1  # 对应 CUDA 设备编号
+device_id=4,5  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -11,18 +11,18 @@ features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=16
+batch_size=32
 num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=100
+max_epochs=400
 learning_rate=1e-3
 gradient_clip_val=0.01
 # 循环 sweep 设置
-for run_mode in "diffusion" "test_diffusion"; do
-for pred_length in 96; do
+for pred_length in 96 720; do
+for run_mode in "pretrain" "test_pretrain"; do
   for seed in 12; do
    for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
@@ -36,11 +36,11 @@ for pred_length in 96; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=34 \
+        pretrain.load_pretrain_epochs=null \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
         device_config.device=cuda:0 \
-        num_features=5 \
+        num_features=4 \
         num_channels=1 \
         device_config.use_multi_gpu=true \
         model.params.use_warmup_padding=false \
@@ -50,7 +50,7 @@ for pred_length in 96; do
         train.use_amp=false \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
-        device_config.devices=\'0,1\' \
+        device_config.devices=\'4,5\' \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \
