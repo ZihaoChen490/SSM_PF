@@ -18,11 +18,11 @@ num_layers=4
 dropout=0.1
 num_components=7
 max_epochs=400
-learning_rate=1e-3
+learning_rate=1e-4
 gradient_clip_val=0.01
 # 循环 sweep 设置
-for pred_length in 96 720; do
-for run_mode in "pretrain" "test_pretrain"; do
+for pred_length in 96; do
+for run_mode in "diffusion" "test_diffusion"; do
   for seed in 12; do
    for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
@@ -36,11 +36,11 @@ for run_mode in "pretrain" "test_pretrain"; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=null \
+        pretrain.load_pretrain_epochs=1 \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
         device_config.device=cuda:0 \
-        num_features=4 \
+        num_features=5 \
         num_channels=1 \
         device_config.use_multi_gpu=true \
         model.params.use_warmup_padding=false \

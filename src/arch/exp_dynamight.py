@@ -1033,10 +1033,12 @@ class ExpDynamight(god_dynamight):
     ):
 
         # # 2) run the discriminator on masked inputs
-        # logits_real, D_real = self.discriminator(real, t, feats)
-        # logits_fake, D_fake = self.discriminator(fake.detach(), t, feats)
-        logits_real, D_real = self.discriminator(real)
-        logits_fake, D_fake = self.discriminator(fake.detach())
+        try:
+            logits_real, D_real = self.discriminator(real, t, feats)
+            logits_fake, D_fake = self.discriminator(fake.detach(), t, feats)
+        except:
+            logits_real, D_real = self.discriminator(real)
+            logits_fake, D_fake = self.discriminator(fake.detach())
         bce = torch.nn.BCEWithLogitsLoss()
         loss = bce(logits_real, torch.ones_like(logits_real)) \
             + bce(logits_fake, torch.zeros_like(logits_fake))
@@ -1072,12 +1074,14 @@ class ExpDynamight(god_dynamight):
         rmse = torch.sqrt(mse)
         mape = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
         mspe = torch.mean(((true - preds) / (true + 1e-6)) ** 2)
+        diff = mae + mse
         return {
             f"{prefix}_mse": mse,
             f"{prefix}_mae": mae,
             f"{prefix}_rmse": rmse,
             f"{prefix}_mape": mape,
             f"{prefix}_mspe": mspe,
+            f"{prefix}_diffusion_loss": diff,
         }
 
     def test_epoch_end(self, outputs):
