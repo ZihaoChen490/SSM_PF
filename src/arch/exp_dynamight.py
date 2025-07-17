@@ -197,12 +197,16 @@ class ExpDynamight(god_dynamight):
         # 1) diffusion update (always)
         # freeze encoder+decoder during diffusion so only denoiser gets gradients
 
+<<<<<<< HEAD
         self.pretrain_interval = 2
+=======
+        self.pretrain_interval = 4
+>>>>>>> 7f00e647e0e6c63fec2603e35eea6967f0039e43
         # 2) every pretrain_interval epochs, do an AE update too
         if (self.current_epoch + 1) % self.pretrain_interval == 0:
             # unfreeze encoder+decoder so they receive gradients
             self.unfreeze_encoder_decoder()
-            # self.current_mask_prob = 0.8
+            self.current_mask_prob = 0.8
             ae_loss = self._pretrain_step(x, feats, batch_idx)
             self.log("train/ae_loss", ae_loss, on_step=True, on_epoch=True)
             total_loss = ae_loss
@@ -245,17 +249,8 @@ class ExpDynamight(god_dynamight):
             x_masked[:, -P:, :] = 0.0
             # d) Run encoder→decoder on the masked input
             tk = torch.zeros((x.size(0),), dtype=torch.long, device=x_masked.device)
-            # print('tk:', tk.shape)
-            # print(f"[DEBUG] x_masked shape: {x_masked.shape}, feats_masked shape: {feats_masked.shape if feats_masked is not None else None}")
-            #print(f"x_masked: {x_masked.dtype}, feats_masked: {feats_masked.dtype}, t: {tk.dtype}")
-            #p0 = next(self.encoder.parameters())
-            #print(f"encoder weight dtype = {p0.dtype}")
             z_k = self.encoder(x_masked, t=tk, features=feats)[0]
             x_recon_k = self.decoder(z_k, feats)
-            #x_recon_k = torch.nan_to_num(x_recon_k, nan=0.0, posinf=1e2, neginf=-1e2)
-
-            # e) Compute MSE *only* on the last P timesteps of the reconstruction
-            #      compare x_recon_k[:, -P:, :] against x_unmasked[:, -P:, :]
             loss = F.mse_loss(x_recon_k, x) #F.l1_loss(x_recon_k, x)
             
             if batch_idx == self._selected_val_batch:            
@@ -771,7 +766,13 @@ class ExpDynamight(god_dynamight):
             Lk  = end - pos
             if Lk <= 0:
                 continue
+<<<<<<< HEAD
             f_curr[:, pos:, :] = 0
+=======
+            f_curr   = f_masked.clone()  # running buffer of features
+            f_curr[:, pos:, :] = 0
+
+>>>>>>> 7f00e647e0e6c63fec2603e35eea6967f0039e43
             # a) forward noising
             noise    = torch.randn_like(f_curr)
             f_noisy  = self.q_sample(f_curr, t_k, noise) #sqrt_bar * f_curr + om_bar * noise
@@ -789,7 +790,11 @@ class ExpDynamight(god_dynamight):
             # f) decode this chunk back to data space
             x_hat = self.decoder(z_denoised, feats)  # [B, Lk, D]
             # g) accumulate losses
+<<<<<<< HEAD
             total_loss += F.mse_loss(eps_pred[:,pos:pos+Lk,:],noise[:,pos:pos+Lk,:], reduction="mean",)+F.mse_loss( f0[:,:pos+Lk,:], f_denoised_k[:,:pos+Lk,:],reduction="mean",)+ F.mse_loss(
+=======
+            total_loss += F.mse_loss(eps_pred[:,pos:pos+Lk,:],noise[:,pos:pos+Lk,:], reduction="mean",)+F.mse_loss( f0[:,pos:pos+Lk,:], f_denoised_k[:,pos:pos+Lk,:],reduction="mean",)+ F.mse_loss(
+>>>>>>> 7f00e647e0e6c63fec2603e35eea6967f0039e43
                 x_hat[:,:pos+Lk,:],x[:,:pos+Lk,:], reduction="mean",)
         # return the average loss per chunk
         return total_loss / K
@@ -1036,9 +1041,13 @@ class ExpDynamight(god_dynamight):
         eps=1e-8,
     ):
 
-        # 2) run the discriminator on masked inputs
-        logits_real, D_real = self.discriminator(real, t, feats)
-        logits_fake, D_fake = self.discriminator(fake.detach(), t, feats)
+        # # 2) run the discriminator on masked inputs
+        try:
+            logits_real, D_real = self.discriminator(real, t, feats)
+            logits_fake, D_fake = self.discriminator(fake.detach(), t, feats)
+        except:
+            logits_real, D_real = self.discriminator(real)
+            logits_fake, D_fake = self.discriminator(fake.detach())
         bce = torch.nn.BCEWithLogitsLoss()
         loss = bce(logits_real, torch.ones_like(logits_real)) \
             + bce(logits_fake, torch.zeros_like(logits_fake))
@@ -1074,12 +1083,14 @@ class ExpDynamight(god_dynamight):
         rmse = torch.sqrt(mse)
         mape = torch.mean(torch.abs((true - preds) / (true + 1e-6)))
         mspe = torch.mean(((true - preds) / (true + 1e-6)) ** 2)
+        diff = mae + mse
         return {
             f"{prefix}_mse": mse,
             f"{prefix}_mae": mae,
             f"{prefix}_rmse": rmse,
             f"{prefix}_mape": mape,
             f"{prefix}_mspe": mspe,
+            f"{prefix}_diffusion_loss": diff,
         }
 
     def test_epoch_end(self, outputs):
