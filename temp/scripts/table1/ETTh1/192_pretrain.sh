@@ -17,13 +17,13 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=200
+max_epochs=400
 learning_rate=1e-3
 gradient_clip_val=1.0
 # 循环 sweep 设置
 for run_mode in "diffusion" "test_diffusion"; do
 for pred_length in 192; do
-  for seed in 13; do
+  for seed in 11; do
     for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -36,7 +36,8 @@ for pred_length in 192; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=132 \
+        pretrain.load_pretrain_epochs=null \
+        diffusion.load_epochs=2 \
         train.check_val_every_n_epoch=2 \
         train.eval_every=2 \
         device_config.device=cuda:0 \
@@ -66,7 +67,6 @@ for pred_length in 192; do
         model.params.use_features=true \
         model.params.num_components=${num_components} \
         diffusion.epochs=${max_epochs} \
-        diffusion.load_epochs=${max_epochs} \
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
         model.params.diffusion_mode=${diffusion_mode} \
