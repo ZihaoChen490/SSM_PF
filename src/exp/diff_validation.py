@@ -48,24 +48,6 @@ def cond_vali(
     return outputs
 
 
-def ar_vali(model, x_context, features=None, min_horizon=1):
-    param = next(model.parameters())
-    target_dtype  = param.dtype
-    target_device = param.device
-
-    x_context = x_context.to(device=target_device, dtype=target_dtype)
-    if features is not None:
-        features = features.to(device=target_device, dtype=target_dtype)
-
-    mode = getattr(model, "ar_mode", "fixed")
-    if   mode == "fixed":
-        return _ar_vali_fixed(model, x_context, features)
-    elif mode == "random_chunk":
-        return _ar_vali_random_chunk(model, x_context, features)
-    elif mode == "varied_horizon":
-        return _ar_vali_varied_horizon(model, x_context, features, min_horizon)
-    else:
-        raise ValueError(f"Unknown ar_mode={mode!r}")
 
 def ar_vali(model, x_context, features=None, min_horizon=1):
     mode = getattr(model, "ar_mode", "fixed")
@@ -160,8 +142,6 @@ def ar_vali(model, x_context, features=None, min_horizon=1):
 
 
 def _ar_vali_fixed(self, x_context, feats):
-    import torch
-    import math, torch
     B, Ltot, D = x_context.shape
     CTX, P, K  = self.context_length, self.prediction_length, self.timesteps
     dev        = x_context.device
@@ -188,7 +168,9 @@ def _ar_vali_fixed(self, x_context, feats):
             pos = CTX + k * chunk_len
             end = min(CTX + P, pos + chunk_len)
             Lk  = end - pos
-            f_curr[:,  pos+Lk:, :] = 0
+            if Lk <= 0:
+                continue
+            f_curr[:,  pos:, :] = 0
             # c) forward-noise in feature space
             noise    = torch.randn_like(f_curr)
             f_noisy  = self.q_sample(f_curr, t_k, noise)
@@ -204,9 +186,8 @@ def _ar_vali_fixed(self, x_context, feats):
                 f_noisy - betas_t * eps_pred / sqrt_one_minus_alphas_cumprod_t   )
             z_curr, _, _, _, _ = self.ssm_to_latent(f_clean)
             x_hat = self.decoder(z_curr, feats)  # [B, Lk, D]
-            x_in[:,  CTX: pos + Lk, :] = x_hat[:,  CTX: pos + Lk, :]
+            x_in[:,  pos: pos + Lk, :] = x_hat[:,  pos: pos + Lk, :]
             f_curr = self.encoder.main_backbone(x_in, t0, features=feats)
-
     return x_in
 
 

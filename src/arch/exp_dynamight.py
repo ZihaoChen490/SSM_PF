@@ -197,7 +197,7 @@ class ExpDynamight(god_dynamight):
         # 1) diffusion update (always)
         # freeze encoder+decoder during diffusion so only denoiser gets gradients
 
-        self.pretrain_interval = 20
+        self.pretrain_interval = 2
         # 2) every pretrain_interval epochs, do an AE update too
         if (self.current_epoch + 1) % self.pretrain_interval == 0:
             # unfreeze encoder+decoder so they receive gradients
@@ -360,7 +360,6 @@ class ExpDynamight(god_dynamight):
         if self.num_channels == 1:
             x = rearrange(x, "B L chan -> (B chan) L 1")
             by = rearrange(by, "B P chan -> (B chan) P 1")
-
         if self.joint_finetune_mode:
             # use joint reconstruction
             # output = self._finetune_step(x, feats, batch_idx)
@@ -653,9 +652,6 @@ class ExpDynamight(god_dynamight):
                 t_i = torch.full((B,), i, device=self.device, dtype=torch.long)
                 seq = self.p_sample(seq, t_i, i, feats)
 
-            pred = seq[:, -P:]
-
-            true = x[:, -P:, :]
             x_0 = x.clone()
             x_0[:, -P:, :] = 0
 
@@ -764,6 +760,7 @@ class ExpDynamight(god_dynamight):
         t0       = torch.full((B,), 0, dtype=torch.long, device=dev)
         f0       = self.encoder.main_backbone(x,      t0, features=feats)  # [B, Ltot, D_feat]
         f_masked = self.encoder.main_backbone(x_mask, t0, features=feats)  # same shape
+        f_curr   = f_masked.clone()  # running buffer of features
         # 2) autoregressive diffusion in feature space
         for k in reversed(range(K)):
             # sample a diffusion timestep
@@ -774,9 +771,7 @@ class ExpDynamight(god_dynamight):
             Lk  = end - pos
             if Lk <= 0:
                 continue
-            f_curr   = f_masked.clone()  # running buffer of features
-            f_curr[:, pos+Lk:, :] = 0
-
+            f_curr[:, pos:, :] = 0
             # a) forward noising
             noise    = torch.randn_like(f_curr)
             f_noisy  = self.q_sample(f_curr, t_k, noise) #sqrt_bar * f_curr + om_bar * noise
@@ -794,8 +789,8 @@ class ExpDynamight(god_dynamight):
             # f) decode this chunk back to data space
             x_hat = self.decoder(z_denoised, feats)  # [B, Lk, D]
             # g) accumulate losses
-            total_loss += F.mse_loss(eps_pred[:,pos:pos+Lk,:],noise[:,pos:pos+Lk,:], reduction="mean",)+F.mse_loss( f0[:,pos:pos+Lk,:], f_denoised_k[:,pos:pos+Lk,:],reduction="mean",)+ F.mse_loss(
-                x_hat[:,pos:pos+Lk,:],x[:,pos:pos+Lk,:], reduction="mean",)
+            total_loss += F.mse_loss(eps_pred[:,pos:pos+Lk,:],noise[:,pos:pos+Lk,:], reduction="mean",)+F.mse_loss( f0[:,:pos+Lk,:], f_denoised_k[:,:pos+Lk,:],reduction="mean",)+ F.mse_loss(
+                x_hat[:,:pos+Lk,:],x[:,:pos+Lk,:], reduction="mean",)
         # return the average loss per chunk
         return total_loss / K
 

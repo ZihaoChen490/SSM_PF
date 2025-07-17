@@ -2,29 +2,29 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=5  # 对应 CUDA 设备编号
+device_id=2  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
 target="OT"
-features="S"
+features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=128
+batch_size=8
 num_batches_per_epoch=10
 hidden_size=128
 num_layers=4
 dropout=0.1
-num_components=4
-max_epochs=1000
+num_components=7
+max_epochs=400
 learning_rate=1e-3
 gradient_clip_val=1.0
-
+seed=12
 # 循环 sweep 设置
-for pred_length in 720; do
-  for seed in 71; do
-    for diffusion_mode in traditional; do
+for run_mode in "pretrain" "test_pretrain"; do
+ for pred_length in 720; do
+    for diffusion_mode in autoregressive; do
       echo "Running: pred_len=${pred_length}, seed=${seed}, diffusion=${diffusion_mode}"
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -32,15 +32,15 @@ for pred_length in 720; do
       mkdir -p "$OUTDIR"
       # 执行训练命令
       CUDA_VISIBLE_DEVICES=${device_id} python run.py \
-        --config-path configs/god_dynamight/exp/pretrain/ \
+        --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
-        run_mode=test_pretrain \
-        pretrain.load_pretrain_epochs=null \
+        run_mode=${run_mode} \
+        pretrain.load_pretrain_epochs=2 \
         num_features=5 \
         device_config.device=cuda:0 \
         device_config.use_multi_gpu=false \
         model.params.use_warmup_padding=false \
-        train.precision_mode=mixed16 \
+        train.precision_mode=float64 \
         train.use_amp=true \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
@@ -73,7 +73,8 @@ for pred_length in 720; do
         data.root_path=${root_path} \
         data.data_path=${data_path} \
         data.target=${target} \
-        data.features=${features}
+        data.features=${features} \
+        > "$OUTDIR/${run_mode}_${diffusion_mode}_${pred_length}.log" 2>&1
     done
   done
 done
