@@ -762,9 +762,7 @@ class ExpDynamight(god_dynamight):
             Lk  = end - pos
             if Lk <= 0:
                 continue
-            f_curr   = f_masked.clone()  # running buffer of features
             f_curr[:, pos:, :] = 0
-
             # a) forward noising
             noise    = torch.randn_like(f_curr)
             f_noisy  = self.q_sample(f_curr, t_k, noise) #sqrt_bar * f_curr + om_bar * noise
