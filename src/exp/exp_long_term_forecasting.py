@@ -266,18 +266,37 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             load_diff_epoch = self.args.diffusion.get("load_pretrain", False)
         else:
             raise ValueError(f"Unknown mode: {mode}")
-        # optional resume-from-pretrain for pretrain-mode
-        print('load_epoch', load_epoch,'mode', mode)
-        # ─── 2) Model ──────────────────────────────────────────────────────────────
+        # optional resume-from-pretrain or diffusion checkpoints
+        print(f"load_epoch={load_epoch}, load_diff_epochs={load_diff_epoch}, mode={mode}")
+
         resume_ckpt = None
-        if (mode == "pretrain" or mode=="diffusion") and load_epoch:
+        if mode == "pretrain" and load_epoch:
+            # strictly pretrain
             resume_ckpt = str(ckpt_pattern).format(load_epoch - 1)
             print(f"[Train] will resume pretrain from: {resume_ckpt}")
-        elif (mode == "diffusion" or mode=="finetune") and load_diff_epoch:
+
+        elif mode == "diffusion":
+            # try diffusion checkpoint first
+            if load_diff_epoch:
+                ckpt_path = str(ckpt_pattern_dif).format(load_diff_epoch - 1)
+                if os.path.exists(ckpt_path):
+                    resume_ckpt = ckpt_path
+                    print(f"[Train] will resume diffusion from: {resume_ckpt}")
+            # fallback to pretrain if diffusion ckpt not found
+            if resume_ckpt is None and load_epoch:
+                resume_ckpt = str(ckpt_pattern).format(load_epoch - 1)
+                print(f"[Train] diffusion ckpt not found, falling back to pretrain: {resume_ckpt}")
+
+        elif mode == "finetune" and load_diff_epoch:
+            # finetune always loads a diffusion ckpt
             resume_ckpt = str(ckpt_pattern_dif).format(load_diff_epoch - 1)
-            print(f"[Train] will resume diffusion from: {resume_ckpt}")
-        cbs =[]
-        cbs = [NanRollbackCallback(warmup_epochs=3, monitor="val_pretrain_loss")]
+            print(f"[Train] will resume diffusion (for finetune) from: {resume_ckpt}")
+
+        # callbacks
+        cbs = [ NanRollbackCallback(
+            warmup_epochs=3,
+            monitor = "val_pretrain_loss" if mode=="pretrain" else "val_diffusion_loss"
+        ) ]
         if self.args.train.use_validation_set:
             EvalCB = EvalDiffusionCallback if mode == "diffusion" else EvalExpPretrainCallback
             cbs.append(EvalCB(
