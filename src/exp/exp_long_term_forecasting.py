@@ -250,6 +250,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             max_epochs = self.args.pretrain.get("epochs", 1000)
             ckpt_pattern = self.save_dir / "pretrain" / "pretrain-epoch={:02d}.ckpt"
             load_epoch = self.args.pretrain.get("load_pretrain_epochs")
+            load_diff_epoch=None
         elif mode == "diffusion":
             monitor = "val_diffusion_loss"
             max_epochs = self.args.diffusion.get("epochs", 1000)
