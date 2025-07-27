@@ -184,19 +184,19 @@ class god_dynamight(pl.LightningModule):
         else:  # transformer
             Enc = TransformerEncoder
             self.encoder = Enc(**enc_kwargs)
-        self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=init_skip,    )
-        # self.discriminator = TransformerDiscriminator(
-        #     input_size=self.num_channels,                   # Dimension of the input
-        #     context_length=self.context_length,    # Length of the past context
-        #     prediction_length=self.prediction_length,  # Length of the prediction horizon
-        #     latent_dim=32,                   # Embedding dimension
-        #     mlp_dim=64,                     # MLP hidden dimension
-        #     depth=3,                         # Transformer depth
-        #     heads=4,                         # Number of attention heads
-        #     dropout=0.2,                     # Dropout rate
-        #     emb_dropout=0.2,                 # Embedding dropout
-        #     num_time_features=num_features,
-        #     )
+        #self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=init_skip,    )
+        self.discriminator = TransformerDiscriminator(
+            input_size=self.num_channels,                   # Dimension of the input
+            context_length=self.context_length,    # Length of the past context
+            prediction_length=self.prediction_length,  # Length of the prediction horizon
+            latent_dim=32,                   # Embedding dimension
+            mlp_dim=64,                     # MLP hidden dimension
+            depth=3,                         # Transformer depth
+            heads=4,                         # Number of attention heads
+            dropout=0.2,                     # Dropout rate
+            emb_dropout=0.2,                 # Embedding dropout
+            num_time_features=num_features,
+            )
         # data_input_dim = self.encoder.input_dim
         # backbone_parameters["input_dim"] = self.encoder.output_dim
         print('self.encoder is',encoder_type)
@@ -339,16 +339,17 @@ class god_dynamight(pl.LightningModule):
             stage1_params = (list(self.encoder.parameters()) + list(self.decoder.parameters())+ list(self.discriminator.parameters())  )
             #    estimated_stepping_batches is num_train_batches * max_epochs
             optimizer = torch.optim.Adam(stage1_params, lr=self.lr)
-            total_steps = int(128) * int(self.trainer.max_epochs) //2
+            total_steps = int(32) * int(self.trainer.max_epochs) //2
             #total_steps = self.trainer.estimated_stepping_batches
-            scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps)
-            return [optimizer], [
-                {
-                    "scheduler": scheduler,
-                    "interval": "epoch",       # step every batch
-                    "monitor": "val_pretrain_loss",
-                }
-            ]
+            scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps,   final_div_factor=2000 )
+            return optimizer
+            # return [optimizer], [
+            #     {
+            #         "scheduler": scheduler,
+            #         "interval": "epoch",       # step every batch
+            #         "monitor": "val_pretrain_loss",
+            #     }
+            # ]
 
         # ===== Finetune or Diffusion mode =====
         monitor = "val_finetune_loss" if self.joint_finetune_mode else "diffusion_loss"
@@ -1149,6 +1150,7 @@ class god_dynamight(pl.LightningModule):
             if "val_diffusion_elbo" in outputs[0]:
                 elbo_vals = torch.stack([o["val_diffusion_elbo"] for o in outputs])
                 self.log("val_diffusion_elbo_epoch", elbo_vals.mean())
+            self.log("val_diffusion_loss", mse_vals.mean(), prog_bar=True)
             self.log("val_diffusion_mse_epoch", mse_vals.mean(), prog_bar=True)
             self.log("val_diffusion_mae_epoch", mae_vals.mean(), prog_bar=True)
 

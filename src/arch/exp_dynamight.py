@@ -133,7 +133,7 @@ class ExpDynamight(god_dynamight):
         self.mask_patience = 7
         self._best_val = float('inf')
         self._epochs_since_improve = 0
-        self.current_mask_prob = 0.2
+        self.current_mask_prob = 0.8
         self.ar_mode = "fixed"  # default AR mode
         self._selected_val_batch = 1  
         self._worst_logged = False
@@ -247,7 +247,7 @@ class ExpDynamight(god_dynamight):
             tk = torch.zeros((x.size(0),), dtype=torch.long, device=x_masked.device)
             z_k = self.encoder(x_masked, t=tk, features=feats)[0]
             x_recon_k = self.decoder(z_k, feats)
-            loss = F.mse_loss(x_recon_k, x) #F.l1_loss(x_recon_k, x)
+            loss = F.mse_loss(x_recon_k[:, -P:, :], x[:, -P:, :]) + F.l1_loss(x_recon_k[:, -P:, :], x[:, -P:, :])
             
             if batch_idx == self._selected_val_batch:            
                 #    mse_map: (B, P, C)
@@ -485,9 +485,9 @@ class ExpDynamight(god_dynamight):
         x_recon_k = self.decoder(z_k, feats)
 
         if do_padding:
-            recon = F.mse_loss(x_recon_k[:, -P:], x[:, P:])
+            recon = F.mse_loss(x_recon_k[:, -P:,:], x[:, -P:,:])
         else:
-            recon = F.mse_loss(x_recon_k, x)
+            recon = F.mse_loss(x_recon_k, x) #+ F.l1_loss(x_recon_k, x)
 
         adv = self._adv_loss(x, x_recon_k, tk, feats)
 
@@ -982,7 +982,7 @@ class ExpDynamight(god_dynamight):
         elif self.diffusion_mode == "no_latent":
             seq = no_latent_vali(self, x, feats)
         else:
-            seq = self.no_latent_ar(self, x, feats)
+            seq = no_latent_ar(self, x, feats)
         return seq
 
     def _mask(self, x: torch.Tensor) -> torch.Tensor:
