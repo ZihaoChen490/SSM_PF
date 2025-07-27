@@ -17,7 +17,7 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=400
+max_epochs=200
 learning_rate=1e-4
 gradient_clip_val=0.01
 # 循环 sweep 设置
@@ -37,8 +37,8 @@ for run_mode in "pretrain" "test_pretrain"; do
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
         pretrain.load_pretrain_epochs=1 \
-        train.check_val_every_n_epoch=2 \
-        train.eval_every=2 \
+        train.check_val_every_n_epoch=1 \
+        train.eval_every=1 \
         device_config.device=cuda:0 \
         num_features=5 \
         num_channels=1 \
@@ -46,11 +46,11 @@ for run_mode in "pretrain" "test_pretrain"; do
         model.params.use_warmup_padding=false \
         model.params.enc_in=1 \
         model.params.c_out=1 \
-        train.precision_mode=float64 \
+        train.precision_mode=mixed16 \
         train.use_amp=false \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
-        device_config.devices=\'4,5\' \
+        device_config.devices=\'3,4\' \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \

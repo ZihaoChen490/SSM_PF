@@ -202,19 +202,19 @@ class god_dynamight(pl.LightningModule):
         else:  # transformer
             Enc = TransformerEncoder
             self.encoder = Enc(**enc_kwargs)
-        self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=init_skip,    )
-        # self.discriminator = TransformerDiscriminator(
-        #     input_size=self.num_channels,                   # Dimension of the input
-        #     context_length=self.context_length,    # Length of the past context
-        #     prediction_length=self.prediction_length,  # Length of the prediction horizon
-        #     latent_dim=32,                   # Embedding dimension
-        #     mlp_dim=64,                     # MLP hidden dimension
-        #     depth=3,                         # Transformer depth
-        #     heads=4,                         # Number of attention heads
-        #     dropout=0.2,                     # Dropout rate
-        #     emb_dropout=0.2,                 # Embedding dropout
-        #     num_time_features=num_features,
-        #     )
+        #self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=init_skip,    )
+        self.discriminator = TransformerDiscriminator(
+            input_size=self.num_channels,                   # Dimension of the input
+            context_length=self.context_length,    # Length of the past context
+            prediction_length=self.prediction_length,  # Length of the prediction horizon
+            latent_dim=32,                   # Embedding dimension
+            mlp_dim=64,                     # MLP hidden dimension
+            depth=3,                         # Transformer depth
+            heads=4,                         # Number of attention heads
+            dropout=0.2,                     # Dropout rate
+            emb_dropout=0.2,                 # Embedding dropout
+            num_time_features=num_features,
+            )
         # data_input_dim = self.encoder.input_dim
         # backbone_parameters["input_dim"] = self.encoder.output_dim
         print('self.encoder is',encoder_type)
@@ -1210,6 +1210,7 @@ class god_dynamight(pl.LightningModule):
             if "val_diffusion_elbo" in outputs[0]:
                 elbo_vals = torch.stack([o["val_diffusion_elbo"] for o in outputs])
                 self.log("val_diffusion_elbo_epoch", elbo_vals.mean())
+            self.log("val_diffusion_loss", mse_vals.mean(), prog_bar=True)
             self.log("val_diffusion_mse_epoch", mse_vals.mean(), prog_bar=True)
             self.log("val_diffusion_mae_epoch", mae_vals.mean(), prog_bar=True)
 
