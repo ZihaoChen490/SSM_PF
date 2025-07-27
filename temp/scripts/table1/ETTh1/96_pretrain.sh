@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # 固定上下文长度和数据list参数
-context_length=336
+context_length=96
 device_id=4,5  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
@@ -11,7 +11,7 @@ features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=32
+batch_size=8
 num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
@@ -21,8 +21,8 @@ max_epochs=200
 learning_rate=1e-4
 gradient_clip_val=0.01
 # 循环 sweep 设置
-for pred_length in 96 192; do
-for run_mode in "pretrain" "test_pretrain"; do
+for pred_length in 96; do
+for run_mode in "diffusion" "test_diffusion"; do
   for seed in 12; do
    for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
@@ -50,7 +50,7 @@ for run_mode in "pretrain" "test_pretrain"; do
         train.use_amp=false \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
-        device_config.devices=\'3,4\' \
+        device_config.devices=\'4,5\' \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \

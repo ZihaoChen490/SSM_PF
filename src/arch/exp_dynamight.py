@@ -217,7 +217,7 @@ class ExpDynamight(god_dynamight):
             B = x.size(0)
             t0 = torch.zeros(B, dtype=torch.long, device=self.device)
             # 1) pick random diffusion times for this batch
-            t_rand = torch.randint(0, self.timesteps, (x.size(0),), device=self.device)
+            t_rand = torch.randint(0, self.timesteps, (x.size(0),),dtype=torch.long, device=self.device)
 
             # 2) get “real” clean latents from encoder on full data
             with torch.no_grad():
