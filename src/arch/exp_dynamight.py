@@ -178,7 +178,7 @@ class ExpDynamight(god_dynamight):
             feats = torch.cat([base_feats, mask_feat], dim=2)
         return bx, by, feats
 
-    def training_step(self, batch, batch_idx, optimizer_idx):
+    def training_step(self, batch, batch_idx, optimizer_idx=None):
         bx, by, feats = self._extract_features(batch)
         x = torch.cat([bx, by], dim=1)
         #print(f"[DEBUG] x shape: {x.shape}, feats shape: {feats.shape if feats is not None else None}")
@@ -217,8 +217,10 @@ class ExpDynamight(god_dynamight):
             B = x.size(0)
             t0 = torch.zeros(B, dtype=torch.long, device=self.device)
             # 1) pick random diffusion times for this batch
-            t_rand = torch.randint(0, self.timesteps, (x.size(0),),dtype=torch.long, device=self.device)
-
+            t_rand = torch.randint(
+                            low=0,
+                            high=self.timesteps,
+                            size=(B,), device=self.device).long()
             # 2) get “real” clean latents from encoder on full data
             with torch.no_grad():
                 x_masked = x.clone()
@@ -231,17 +233,10 @@ class ExpDynamight(god_dynamight):
             xt_feal = self.decoder(zt_real,feats)
             xt_fake = self.decoder(zt_fake,feats)
             # 6) discriminator forward
-            logits_real, _ = self.discriminator(xt_feal, t_rand, feats)
-            logits_fake, _ = self.discriminator(xt_fake, t_rand, feats)
-
-            # 7) BCE loss: real→1, fake→0
-            bce = torch.nn.BCEWithLogitsLoss()
-            loss_real = bce(logits_real, torch.ones_like(logits_real))
-            loss_fake = bce(logits_fake, torch.zeros_like(logits_fake))
-            d_loss = (loss_real + loss_fake) * 0.5
-
-            self.log("train/d_loss", d_loss, on_step=True, on_epoch=True)
-            return d_loss
+            t_rand = t_rand.to(next(self.encoder.parameters()).dtype)
+            loss = self._adv_loss(xt_feal,xt_fake, t_rand, feats)
+            self.log("train/d_loss", loss, on_step=True, on_epoch=True)
+            return loss
         # self.freeze_encoder_decoder()
         # return self._diffusion_step(x, feats, batch_idx)
 
