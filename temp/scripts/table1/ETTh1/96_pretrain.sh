@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # 固定上下文长度和数据list参数
-context_length=96
+context_length=336
 device_id=4,5  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
@@ -21,8 +21,8 @@ max_epochs=400
 learning_rate=1e-4
 gradient_clip_val=0.01
 # 循环 sweep 设置
-for pred_length in 96; do
-for run_mode in "diffusion" "test_diffusion"; do
+for pred_length in 96 192; do
+for run_mode in "pretrain" "test_pretrain"; do
   for seed in 12; do
    for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name

@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据list参数
 context_length=96
-device_id=1  # 对应 CUDA 设备编号
+device_id=4,5  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -11,20 +11,20 @@ features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=4
+batch_size=32
 num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
-dropout=0.1
+dropout=0.4
 num_components=7
-max_epochs=400
-learning_rate=1e-3
+max_epochs=200
+learning_rate=1e-4
 gradient_clip_val=1.0
 # 循环 sweep 设置
+for pred_length in 336; do
 for run_mode in "diffusion" "test_diffusion"; do
-for pred_length in 192; do
-  for seed in 11; do
-    for diffusion_mode in autoregressive; do
+  for seed in 12; do
+   for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
       WANDB_NAME=${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -36,22 +36,21 @@ for pred_length in 192; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=null \
-        diffusion.load_epochs=2 \
-        train.check_val_every_n_epoch=2 \
-        train.eval_every=2 \
+        pretrain.load_pretrain_epochs=1 \
+        train.check_val_every_n_epoch=1 \
+        train.eval_every=1 \
         device_config.device=cuda:0 \
         num_features=5 \
         num_channels=1 \
-        device_config.use_multi_gpu=false \
+        device_config.use_multi_gpu=true \
         model.params.use_warmup_padding=false \
         model.params.enc_in=1 \
         model.params.c_out=1 \
-        train.precision_mode=float64 \
+        train.precision_mode=mixed16 \
         train.use_amp=false \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
-        device_config.devices=\'0\' \
+        device_config.devices=\'4,5\' \
         model.encoder_type=${encoder_type} \
         seed=${seed} \
         data.dataset=${dataset} \
@@ -67,6 +66,7 @@ for pred_length in 192; do
         model.params.use_features=true \
         model.params.num_components=${num_components} \
         diffusion.epochs=${max_epochs} \
+        diffusion.load_epochs=${max_epochs} \
         diffusion.sampler=DDPM \
         diffusion.sampler_params.num_samples=100 \
         model.params.diffusion_mode=${diffusion_mode} \

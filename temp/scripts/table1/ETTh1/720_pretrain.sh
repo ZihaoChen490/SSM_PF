@@ -11,16 +11,16 @@ features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=8
-num_batches_per_epoch=10
+batch_size=16
+num_batches_per_epoch=null #200
 hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=400
+max_epochs=200
 learning_rate=1e-3
 gradient_clip_val=1.0
-seed=12
+seed=11
 # 循环 sweep 设置
 for run_mode in "pretrain" "test_pretrain"; do
  for pred_length in 720; do
@@ -35,12 +35,14 @@ for run_mode in "pretrain" "test_pretrain"; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=2 \
+        pretrain.load_pretrain_epochs=1 \
+        train.check_val_every_n_epoch=1 \
+        train.eval_every=1 \
         num_features=5 \
         device_config.device=cuda:0 \
         device_config.use_multi_gpu=false \
         model.params.use_warmup_padding=false \
-        train.precision_mode=float64 \
+        train.precision_mode=mixed16 \
         train.use_amp=true \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \

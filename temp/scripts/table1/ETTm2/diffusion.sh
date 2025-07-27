@@ -11,7 +11,7 @@ features="M"
 encoder_type="dpvae"
 
 # 超参数
-batch_size=32
+batch_size=8
 hidden_size=128
 num_layers=4
 dropout=0.1
@@ -19,9 +19,9 @@ num_components=7
 max_epochs=20
 learning_rate=1e-3
 gradient_clip_val=1.0
-pred_length=96
-seed=69
-num_batches_per_epoch=100
+pred_length=192
+seed=12
+num_batches_per_epoch=null
 # 循环 sweep 设置
   for run_mode in "diffusion" "test_diffusion"; do
     for diffusion_mode in autoregressive; do
@@ -36,10 +36,10 @@ num_batches_per_epoch=100
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTm2 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=596 \
+        pretrain.load_pretrain_epochs=136 \
         wandb.enable=false \
-        train.check_val_every_n_epoch=2 \
-        train.eval_every=2 \
+        train.check_val_every_n_epoch=1 \
+        train.eval_every=1 \
         device_config.device=cuda:0 \
         num_features=5 \
         num_channels=1 \

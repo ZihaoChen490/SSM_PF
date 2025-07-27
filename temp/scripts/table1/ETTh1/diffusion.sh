@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据list参数
 context_length=96
-device_id=2  # 对应 CUDA 设备编号
+device_id=0  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -12,18 +12,18 @@ encoder_type="dpvae"
 
 # 超参数
 batch_size=4
-num_batches_per_epoch=200
+num_batches_per_epoch=null
 hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=400
-learning_rate=1e-3
+max_epochs=100
+learning_rate=1e-4
 gradient_clip_val=1.0
 # 循环 sweep 设置
-for run_mode in "diffusion" "test_diffusion"; do
-for pred_length in 192; do
-  for seed in 11; do
+for run_mode in "diffusion"  "test_diffusion"; do
+for pred_length in 96; do
+  for seed in 12; do
     for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -36,9 +36,9 @@ for pred_length in 192; do
         --config-path configs/exp/pretrain/ \
         --config-name train_ETTh1 \
         run_mode=${run_mode} \
-        pretrain.load_pretrain_epochs=128 \
-        train.check_val_every_n_epoch=2 \
-        train.eval_every=2 \
+        pretrain.load_pretrain_epochs=1 \
+        train.check_val_every_n_epoch=1 \
+        train.eval_every=1 \
         device_config.device=cuda:0 \
         num_features=5 \
         num_channels=1 \

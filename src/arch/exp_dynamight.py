@@ -178,12 +178,13 @@ class ExpDynamight(god_dynamight):
             feats = torch.cat([base_feats, mask_feat], dim=2)
         return bx, by, feats
 
-    def training_step(self, batch, batch_idx):
+    def training_step(self, batch, batch_idx, optimizer_idx):
         bx, by, feats = self._extract_features(batch)
         x = torch.cat([bx, by], dim=1)
         #print(f"[DEBUG] x shape: {x.shape}, feats shape: {feats.shape if feats is not None else None}")
         if self.use_features and self.num_channels == 1:
             feats = repeat(feats, "B L F -> (B C) L F", C=x.size(2))
+
 
         if self.pretrain_mode:
             return self._pretrain_step(x, feats, batch_idx)
@@ -193,26 +194,54 @@ class ExpDynamight(god_dynamight):
             
             return self._finetune_step(x, feats, batch_idx)
 
+        # ─── Diffusion mode with G + D optimizers ─────────────
+        # optimizer_idx == 0 → generator (encoder/decoder/denoiser)
+        if self.num_channels == 1:
+            x = rearrange(x, "B L chan -> (B chan) L 1")
+        self.pretrain_interval=5
+        if optimizer_idx == 0:
+            # occasionally do an AE step, otherwise diffusion
+            if (self.current_epoch + 1) % self.pretrain_interval == 0:
+                self.unfreeze_encoder_decoder()
+                self.current_mask_prob = 0.8
+                ae_loss = self._pretrain_step(x, feats, batch_idx)
+                self.log("train/ae_loss", ae_loss, on_step=True, on_epoch=True)
+                return ae_loss
+            else:
+                self.freeze_encoder_decoder()
+                diff_loss = self._diffusion_step(x, feats, batch_idx)
+                self.log("train/diff_loss", diff_loss, on_step=True, on_epoch=True)
+                return diff_loss
+            # optimizer_idx == 1 → discriminator
+        if optimizer_idx == 1:
+            B = x.size(0)
+            t0 = torch.zeros(B, dtype=torch.long, device=self.device)
+            # 1) pick random diffusion times for this batch
+            t_rand = torch.randint(0, self.timesteps, (x.size(0),), device=self.device)
 
-        # 1) diffusion update (always)
-        # freeze encoder+decoder during diffusion so only denoiser gets gradients
+            # 2) get “real” clean latents from encoder on full data
+            with torch.no_grad():
+                x_masked = x.clone()
+                x_masked[:, -self.prediction_length :, :] = 0
+                z0_gen, *_ = self.encoder(x_masked, t=t0, features=feats)
+                z0_real, *_ = self.encoder(x, t=t0, features=feats)
+            zt_real, mask_real = self.q_sample_autoregressive(z0_real, t_rand)
+            # 5) noise these fake latents to the _same_ t_rand
+            zt_fake, mask_fake = self.q_sample_autoregressive(z0_gen, t_rand)
+            xt_feal = self.decoder(zt_real,feats)
+            xt_fake = self.decoder(zt_fake,feats)
+            # 6) discriminator forward
+            logits_real, _ = self.discriminator(xt_feal, t_rand, feats)
+            logits_fake, _ = self.discriminator(xt_fake, t_rand, feats)
 
-        self.pretrain_interval = 4
-        # 2) every pretrain_interval epochs, do an AE update too
-        if (self.current_epoch + 1) % self.pretrain_interval == 0:
-            # unfreeze encoder+decoder so they receive gradients
-            self.unfreeze_encoder_decoder()
-            self.current_mask_prob = 0.8
-            ae_loss = self._pretrain_step(x, feats, batch_idx)
-            self.log("train/ae_loss", ae_loss, on_step=True, on_epoch=True)
-            total_loss = ae_loss
-        else:
-            self.freeze_encoder_decoder()
-            diff_loss = self._diffusion_step(x, feats, batch_idx)
-            self.log("train/diff_loss", diff_loss, on_step=True, on_epoch=True)
-            total_loss = diff_loss
-            # immediately re‐freeze so future diffusion steps don’t touch encoder
-        return total_loss
+            # 7) BCE loss: real→1, fake→0
+            bce = torch.nn.BCEWithLogitsLoss()
+            loss_real = bce(logits_real, torch.ones_like(logits_real))
+            loss_fake = bce(logits_fake, torch.zeros_like(logits_fake))
+            d_loss = (loss_real + loss_fake) * 0.5
+
+            self.log("train/d_loss", d_loss, on_step=True, on_epoch=True)
+            return d_loss
         # self.freeze_encoder_decoder()
         # return self._diffusion_step(x, feats, batch_idx)
 
@@ -247,8 +276,9 @@ class ExpDynamight(god_dynamight):
             tk = torch.zeros((x.size(0),), dtype=torch.long, device=x_masked.device)
             z_k = self.encoder(x_masked, t=tk, features=feats)[0]
             x_recon_k = self.decoder(z_k, feats)
-            loss = F.mse_loss(x_recon_k, x) #F.l1_loss(x_recon_k, x)
-            
+            #loss = F.mse_loss(x_recon_k[:, -P:,:], x[:, -P:,:]) + F.l1_loss(x_recon_k[:, -P:,:], x[:, -P:,:])
+            loss = F.mse_loss(x_recon_k, x) + F.l1_loss(x_recon_k, x)
+
             if batch_idx == self._selected_val_batch:            
                 #    mse_map: (B, P, C)
                 mse_map        = (x_recon_k - x)**2
@@ -485,9 +515,9 @@ class ExpDynamight(god_dynamight):
         x_recon_k = self.decoder(z_k, feats)
 
         if do_padding:
-            recon = F.mse_loss(x_recon_k[:, -P:], x[:, P:])
+            recon = F.mse_loss(x_recon_k[:, -P:,:], x[:, -P:,:])
         else:
-            recon = F.mse_loss(x_recon_k, x)
+            recon = F.mse_loss(x_recon_k[:, -P:,:], x[:, -P:,:])
 
         adv = self._adv_loss(x, x_recon_k, tk, feats)
 
@@ -1028,12 +1058,12 @@ class ExpDynamight(god_dynamight):
     ):
 
         # # 2) run the discriminator on masked inputs
-        try:
-            logits_real, D_real = self.discriminator(real, t, feats)
-            logits_fake, D_fake = self.discriminator(fake.detach(), t, feats)
-        except:
-            logits_real, D_real = self.discriminator(real)
-            logits_fake, D_fake = self.discriminator(fake.detach())
+        #try:
+        logits_real, D_real = self.discriminator(real, t, feats)
+        logits_fake, D_fake = self.discriminator(fake.detach(), t, feats)
+        # except:
+        #     logits_real, D_real = self.discriminator(real)
+        #     logits_fake, D_fake = self.discriminator(fake.detach())
         bce = torch.nn.BCEWithLogitsLoss()
         loss = bce(logits_real, torch.ones_like(logits_real)) \
             + bce(logits_fake, torch.zeros_like(logits_fake))
@@ -1117,14 +1147,14 @@ class ExpDynamight(god_dynamight):
         T = float(self.trainer.max_epochs)
 
         # 1) compute a base floor from your schedule
-        no_mask_end = 0.05 * T
+        no_mask_end = 0.02 * T
         ramp_end    = 0.90 * T
         plateau_end = 0.90 * T
         end_mask    = 0.80
         warmdown_min= 0.30
 
         if E < no_mask_end:
-            base_p = 0.0
+            base_p = 0.8
         elif E < ramp_end:
             raw = (E - no_mask_end) / (ramp_end - no_mask_end) * end_mask
             base_p = max(0.3, raw)
@@ -1145,3 +1175,30 @@ class ExpDynamight(god_dynamight):
             self._epochs_since_improve = 0
 
         return self.current_mask_prob
+
+
+    def q_sample_autoregressive(self, z_start, t, noise=None):
+        B, T, D = z_start.shape
+        device  = z_start.device
+        CTX     = self.context_length
+        P       = self.prediction_length
+        K       = self.timesteps
+        chunk   = math.ceil(P / K)
+
+        # 1) standard DDPM noising
+        if noise is None:
+            noise = torch.randn_like(z_start)
+        αc = extract(self.sqrt_alphas_cumprod, t, z_start.shape)
+        βc = extract(self.sqrt_one_minus_alphas_cumprod, t, z_start.shape)
+        noised = αc * z_start + βc * noise
+
+        # 2) build masks
+        idx = torch.arange(T, device=device)
+        keep = (idx < CTX).float().unsqueeze(0).expand(B, T)            # context
+        future_len = (t + 1).unsqueeze(1) * chunk                     # how many future positions
+        pos = idx.unsqueeze(0).expand(B, T) - CTX
+        mask_future = ((pos >= 0) & (pos < future_len)).float()      # which future tokens get noise
+
+        # 3) combine
+        out = noised * mask_future.unsqueeze(-1) + z_start * (1-mask_future).unsqueeze(-1)
+        return out, mask_future
