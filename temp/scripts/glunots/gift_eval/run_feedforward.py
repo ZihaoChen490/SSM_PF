@@ -128,6 +128,8 @@ for ds_name in all_datasets:
             context_length=dataset.prediction_length,
             trainer_kwargs=dict(
                 max_epochs=1,
+            logger=False,                 # disable all loggers (no TensorBoard/W&B)
+            default_root_dir=OUT_DIR,     # point any leftover logs into your OUT_DIR
             ),
         )
         predictor = estimator.train(dataset.validation_dataset)
