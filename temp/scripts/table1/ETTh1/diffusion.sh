@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据list参数
 context_length=96
-evice_id=5  # 对应 CUDA 设备编号
+device_id=1  # 对应 CUDA 设备编号
 dataset="ETTh1"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTh1.csv"
@@ -17,13 +17,13 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=100
+max_epochs=200
 learning_rate=1e-4
 gradient_clip_val=1.0
 # 循环 sweep 设置
-for run_mode in  "test_diffusion"; do
+for run_mode in "pretrain" "test_pretrain"  "diffusion" "test_diffusion"; do
 for pred_length in 96; do
-  for seed in 12; do
+  for seed in 13; do
     for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
@@ -46,8 +46,8 @@ for pred_length in 96; do
         model.params.use_warmup_padding=false \
         model.params.enc_in=1 \
         model.params.c_out=1 \
-        train.precision_mode=float64 \
-        train.use_amp=false \
+        train.precision_mode=mixed16 \
+        train.use_amp=true \
         device_config.gpu_type=cuda \
         device_config.use_gpu=true \
         device_config.devices=\'0\' \

@@ -33,12 +33,12 @@ class Exp_Basic(object):
     def _acquire_device(self):
         if self.args.device_config.use_gpu and self.args.device_config.gpu_type == 'cuda':
             devices = self.args.device_config.devices
-            os.environ["CUDA_VISIBLE_DEVICES"] = devices
+            # os.environ["CUDA_VISIBLE_DEVICES"] = devices
             if self.args.device_config.use_multi_gpu:              
                 local_rank = int(os.environ.get("LOCAL_RANK", 0))
                 device = torch.device(f'cuda:{local_rank}')
             else:
-                os.environ["CUDA_VISIBLE_DEVICES"] = str(self.args.device_config.gpu)
+                # os.environ["CUDA_VISIBLE_DEVICES"] = str(self.args.device_config.gpu)
                 device = torch.device('cuda:{}'.format(self.args.device_config.gpu))
             print('Use GPU: {}'.format(device))
         elif self.args.device_config.use_gpu and self.args.device_config.gpu_type == 'mps':

@@ -137,6 +137,8 @@ class ExpDynamight(god_dynamight):
         self.ar_mode = "fixed"  # default AR mode
         self._selected_val_batch = 1  
         self._worst_logged = False
+        self.automatic_optimization = False
+
 
     def _extract_features(self, batch, mask: bool = False) -> Tuple[
         TensorType["bs", "ctx_len", "chan"],
@@ -178,102 +180,197 @@ class ExpDynamight(god_dynamight):
             feats = torch.cat([base_feats, mask_feat], dim=2)
         return bx, by, feats
 
-    def training_step(self, batch, batch_idx, optimizer_idx=None):
+    def training_step(self, batch, batch_idx):
         bx, by, feats = self._extract_features(batch)
         x = torch.cat([bx, by], dim=1)
-        #print(f"[DEBUG] x shape: {x.shape}, feats shape: {feats.shape if feats is not None else None}")
+        
         if self.use_features and self.num_channels == 1:
             feats = repeat(feats, "B L F -> (B C) L F", C=x.size(2))
-
-
+        opts = self.optimizers()
+        # ————————————— pretrain —————————————
         if self.pretrain_mode:
-            return self._pretrain_step(x, feats, batch_idx)
+            self.toggle_optimizer(opts)
+            loss = self._pretrain_step(x, feats, batch_idx)
+            self.manual_backward(loss)
+            opts.step()
+            opts.zero_grad()
+            self.untoggle_optimizer(opts)
+            # assume out is a scalar loss or a dict with "pretrain_loss"
+            # L = out["pretrain_loss"] if isinstance(out, dict) else out
+            # self._pretrain_losses.append(L.detach())
+            return loss
 
+        # # ————————— joint finetune —————————
+        # if self.joint_finetune_mode:
+        #     out = self._finetune_step(x, feats, batch_idx)
+        #     # out is a dict with keys "finetune_loss","joint_recon",…
+        #     self._finetune_losses.append(out["finetune_loss"].detach())
+        #     self._finetune_recon.append   (out["joint_recon"].detach())
+        #     self._finetune_adv.append     (out["joint_adv"].detach())
+        #     self._finetune_kl.append      (out["joint_kl"].detach())
+        #     self._finetune_diff.append    (out["joint_diff"].detach())
+        #     return out
         if self.joint_finetune_mode:
-            self.unfreeze_encoder_decoder()
-            
-            return self._finetune_step(x, feats, batch_idx)
+            opt = opts[0]
+            self.toggle_optimizer(opt)
+            out = self._finetune_step(x, feats, batch_idx)
+            loss = out["finetune_loss"]
+            self.manual_backward(loss)
+            opt.step()
+            opt.zero_grad()
+            self.untoggle_optimizer(opt)
+            return loss
+        opt_g, opt_d = opts
+        # ————————— diffusion + discriminator —————————
+        self.toggle_optimizer(opt_g)
+        self.pretrain_interval = 5
+        # optimizer_idx == 0 → generator
+        # if optimizer_idx == 0:
+        #     # AE vs diffusion logic
+        # if (self.current_epoch+1) % self.pretrain_interval == 0:
+        #     L = self._pretrain_step(x, feats, batch_idx)
+        #     self._diff_losses.append(L.detach())
+        #     self.log("train/ae_loss", L, on_step=True, on_epoch=False)
+        #     return L
+        # else:
+        #     L = self._diffusion_step(x, feats, batch_idx)
+        #     self._diff_losses.append(L.detach())
+        #     self.log("train/diff_loss", L, on_step=True, on_epoch=False)
+        #     return L
+        if (self.current_epoch + 1) % self.pretrain_interval == 0:
+            loss_g = self._pretrain_step(x, feats, batch_idx)
+            self.log("train/ae_loss", loss_g, on_step=True, on_epoch=False)
+        else:
+            loss_g = self._diffusion_step(x, feats, batch_idx)
+            self.log("train/diff_loss", loss_g, on_step=True, on_epoch=False)
+        # optimizer_idx == 1 → discriminator
+        # if optimizer_idx == 1:
+        self.manual_backward(loss_g)
+        opt_g.step()
+        opt_g.zero_grad()
+        self.untoggle_optimizer(opt_g)
+        self._diff_losses.append(loss_g.detach())
 
-        # ─── Diffusion mode with G + D optimizers ─────────────
-        # optimizer_idx == 0 → generator (encoder/decoder/denoiser)
+        # Discriminator step
+        self.toggle_optimizer(opt_d)
+        B = x.size(0)
+        t0 = torch.zeros(B, dtype=torch.long, device=self.device)
         if self.num_channels == 1:
             x = rearrange(x, "B L chan -> (B chan) L 1")
-        self.pretrain_interval=5
-        if optimizer_idx == 0:
-            # occasionally do an AE step, otherwise diffusion
-            if (self.current_epoch + 1) % self.pretrain_interval == 0:
-                self.unfreeze_encoder_decoder()
-                self.current_mask_prob = 0.8
-                ae_loss = self._pretrain_step(x, feats, batch_idx)
-                self.log("train/ae_loss", ae_loss, on_step=True, on_epoch=True)
-                return ae_loss
-            else:
-                self.freeze_encoder_decoder()
-                diff_loss = self._diffusion_step(x, feats, batch_idx)
-                self.log("train/diff_loss", diff_loss, on_step=True, on_epoch=True)
-                return diff_loss
-            # optimizer_idx == 1 → discriminator
-        if optimizer_idx == 1:
-            B = x.size(0)
-            t0 = torch.zeros(B, dtype=torch.long, device=self.device)
-            # 1) pick random diffusion times for this batch
-            t_rand = torch.randint(
-                            low=0,
-                            high=self.timesteps,
-                            size=(B,), device=self.device).long()
-            # 2) get “real” clean latents from encoder on full data
-            with torch.no_grad():
-                x_masked = x.clone()
-                x_masked[:, -self.prediction_length :, :] = 0
-                z0_gen, *_ = self.encoder(x_masked, t=t0, features=feats)
-                z0_real, *_ = self.encoder(x, t=t0, features=feats)
-            zt_real, mask_real = self.q_sample_autoregressive(z0_real, t_rand)
-            # 5) noise these fake latents to the _same_ t_rand
-            zt_fake, mask_fake = self.q_sample_autoregressive(z0_gen, t_rand)
-            xt_feal = self.decoder(zt_real,feats)
-            xt_fake = self.decoder(zt_fake,feats)
-            # 6) discriminator forward
-            t_rand = t_rand.to(next(self.encoder.parameters()).dtype)
-            loss = self._adv_loss(xt_feal,xt_fake, t_rand, feats)
-            self.log("train/d_loss", loss, on_step=True, on_epoch=True)
-            return loss
+        # 1) pick random diffusion times for this batch
+        t_rand = torch.randint(
+                        low=0,
+                        high=self.timesteps,
+                        size=(B,), device=self.device).long()
+        # 2) get “real” clean latents from encoder on full data
+        with torch.no_grad():
+            x_masked = x.clone()
+            x_masked[:, -self.prediction_length :, :] = 0
+            z0_gen, *_ = self.encoder(x_masked, t=t0, features=feats)
+            z0_real, *_ = self.encoder(x, t=t0, features=feats)
+        zt_real, mask_real = self.q_sample_autoregressive(z0_real, t_rand)
+        # 5) noise these fake latents to the _same_ t_rand
+        zt_fake, mask_fake = self.q_sample_autoregressive(z0_gen, t_rand)
+        xt_feal = self.decoder(zt_real,feats)
+        xt_fake = self.decoder(zt_fake,feats)
+        # 6) discriminator forward
+        t_rand = t_rand.to(next(self.encoder.parameters()).dtype)
+        loss_d = self._adv_loss(xt_feal,xt_fake, t_rand, feats)
+        self.log("train/d_loss", loss_d, on_step=True, on_epoch=True)
+        self._disc_losses.append(loss_d.detach())
+        self.log("train/d_loss", loss_d, on_step=True, on_epoch=False)
+        self.manual_backward(loss_d)
+        opt_d.step()
+        opt_d.zero_grad()
+        self.untoggle_optimizer(opt_d)
+        self._disc_losses.append(loss_d.detach())
+            # return loss
+
+    # def training_step(self, batch, batch_idx, optimizer_idx=None):
+    #     bx, by, feats = self._extract_features(batch)
+    #     x = torch.cat([bx, by], dim=1)
+    #     #print(f"[DEBUG] x shape: {x.shape}, feats shape: {feats.shape if feats is not None else None}")
+    #     if self.use_features and self.num_channels == 1:
+    #         feats = repeat(feats, "B L F -> (B C) L F", C=x.size(2))
+
+
+    #     if self.pretrain_mode:
+    #         return self._pretrain_step(x, feats, batch_idx)
+
+    #     if self.joint_finetune_mode:
+    #         self.unfreeze_encoder_decoder()
+    #         return self._finetune_step(x, feats, batch_idx)
+
+    #     # ─── Diffusion mode with G + D optimizers ─────────────
+    #     # optimizer_idx == 0 → generator (encoder/decoder/denoiser)
+    #     if self.num_channels == 1:
+    #         x = rearrange(x, "B L chan -> (B chan) L 1")
+    #     self.pretrain_interval=5
+    #     if optimizer_idx == 0:
+    #         # occasionally do an AE step, otherwise diffusion
+    #         if (self.current_epoch + 1) % self.pretrain_interval == 0:
+    #             self.unfreeze_encoder_decoder()
+    #             self.current_mask_prob = 0.8
+    #             ae_loss = self._pretrain_step(x, feats, batch_idx)
+    #             self.log("train/ae_loss", ae_loss, on_step=True, on_epoch=True)
+    #             return ae_loss
+    #         else:
+    #             self.freeze_encoder_decoder()
+    #             diff_loss = self._diffusion_step(x, feats, batch_idx)
+    #             self.log("train/diff_loss", diff_loss, on_step=True, on_epoch=True)
+    #             return diff_loss
+    #         # optimizer_idx == 1 → discriminator
+    #     if optimizer_idx == 1:
+    #         B = x.size(0)
+    #         t0 = torch.zeros(B, dtype=torch.long, device=self.device)
+    #         # 1) pick random diffusion times for this batch
+    #         t_rand = torch.randint(
+    #                         low=0,
+    #                         high=self.timesteps,
+    #                         size=(B,), device=self.device).long()
+    #         # 2) get “real” clean latents from encoder on full data
+    #         with torch.no_grad():
+    #             x_masked = x.clone()
+    #             x_masked[:, -self.prediction_length :, :] = 0
+    #             z0_gen, *_ = self.encoder(x_masked, t=t0, features=feats)
+    #             z0_real, *_ = self.encoder(x, t=t0, features=feats)
+    #         zt_real, mask_real = self.q_sample_autoregressive(z0_real, t_rand)
+    #         # 5) noise these fake latents to the _same_ t_rand
+    #         zt_fake, mask_fake = self.q_sample_autoregressive(z0_gen, t_rand)
+    #         xt_feal = self.decoder(zt_real,feats)
+    #         xt_fake = self.decoder(zt_fake,feats)
+    #         # 6) discriminator forward
+    #         t_rand = t_rand.to(next(self.encoder.parameters()).dtype)
+    #         loss = self._adv_loss(xt_feal,xt_fake, t_rand, feats)
+    #         self.log("train/d_loss", loss, on_step=True, on_epoch=True)
+    #         return loss
         # self.freeze_encoder_decoder()
         # return self._diffusion_step(x, feats, batch_idx)
 
     def validation_step(self, batch, batch_idx):
         bx, by, feats = self._extract_features(batch, mask=True)
-
-        # build full input x
-        x = torch.cat([bx, torch.zeros_like(by)], dim=1)
-        B, T, C = x.shape
-        P = self.prediction_length
-
-        if self.num_channels == 1:
-            x = rearrange(x, "B T C -> (B C) T 1")
-
-        if self.use_features and feats is not None and self.num_channels == 1:
-            feats = repeat(feats, "B L F -> (B C) L F", C=C)
-
         if self.joint_finetune_mode:
             loss = self._finetune_step(x, feats, batch_idx)
             self.log("val_finetune_loss", loss, prog_bar=True)
-            return {"val_finetune_loss": loss}
-
+            return #{"val_finetune_loss": loss}
         if self.pretrain_mode:
             x = torch.cat([bx, by], dim=1)
+            P = self.prediction_length
+            B, T, C = x.shape
             if self.num_channels == 1:
                 x = rearrange(x, "B T C -> (B C) T 1")
-
+                if self.use_features and feats is not None:
+                    feats = repeat(feats, "B L F -> (B C) L F", C=C)
             # b) Create a fully masked version by zeroing out the last P timesteps
             x_masked = x.clone()
             x_masked[:, -P:, :] = 0.0
             # d) Run encoder→decoder on the masked input
             tk = torch.zeros((x.size(0),), dtype=torch.long, device=x_masked.device)
+            # print('x_masked shape:', x_masked.shape,"tk",tk.shape)
             z_k = self.encoder(x_masked, t=tk, features=feats)[0]
             x_recon_k = self.decoder(z_k, feats)
             #loss = F.mse_loss(x_recon_k[:, -P:,:], x[:, -P:,:]) + F.l1_loss(x_recon_k[:, -P:,:], x[:, -P:,:])
-            loss = F.mse_loss(x_recon_k, x) + F.l1_loss(x_recon_k, x)
-
+            loss = F.mse_loss(x_recon_k, x) #+ F.l1_loss(x_recon_k, x)
             if batch_idx == self._selected_val_batch:            
                 #    mse_map: (B, P, C)
                 mse_map        = (x_recon_k - x)**2
@@ -328,18 +425,21 @@ class ExpDynamight(god_dynamight):
                     Figure_2_plot_pretrain(self, x_s, xr_s, feats_s,worst_idx=rank + 1)
 
             self.log("val_pretrain_loss", loss)
-            return {"val_pretrain_loss": loss}
-
+            return #{"val_pretrain_loss": loss}
+        # build full input x
+        x = torch.cat([bx, torch.zeros_like(by)], dim=1)
+        y_seq = torch.cat([bx, by], dim=1)
+        B, T, C = x.shape
+        P = self.prediction_length
+        if self.num_channels == 1:
+            x = rearrange(x, "B T C -> (B C) T 1")
+            y_seq = rearrange(y_seq, "B T C -> (B C) T 1")
+            if self.use_features and feats is not None:
+                feats = repeat(feats, "B L F -> (B C) L F", C=C)
         # diffusion modes
         pred_full = self._predict(x, feats)
         # only keep last prediction_length steps
         preds = pred_full[:, -P:, :]
-        
-        # ground truth
-        y_seq = torch.cat([bx, by], dim=1)
-        if self.num_channels == 1:
-            y_seq = rearrange(y_seq, "B T C -> (B C) T 1")
-        
         true = y_seq[:, -P:, :]
         # print(f"[DEBUG] preds shape: {preds.shape}, true shape: {true.shape}, feats shape: {feats.shape if feats is not None else None}")
         # compute and log metrics
@@ -355,7 +455,7 @@ class ExpDynamight(god_dynamight):
                     sample_idx=self._selected_val_batch,  # or pull from cfg
                     t_steps=None,         # or pull from cfg
                   )
-        return metrics
+        #return metrics
 
     def test_step(self, batch, batch_idx):
         """
@@ -442,7 +542,12 @@ class ExpDynamight(god_dynamight):
         self.log("test/mae", mae, prog_bar=True)
         self.log("test/rmse", rmse)
         self.log("test/mape", mape)
-
+        self._test_outputs.append({
+            "mse":  mse.detach(),
+            "mae":  mae.detach(),
+            "rmse": rmse.detach(),
+            "mape": mape.detach(),
+        })
         return {"test_mse": mse, "test_mae": mae, "test_rmse": rmse, "test_mape": mape}
 
     # def optimizer_step(
@@ -1113,16 +1218,21 @@ class ExpDynamight(god_dynamight):
         }
         self.log_dict({f"test/{k}_avg": v for k, v in avg.items()}, prog_bar=True)
 
-    def validation_epoch_end(self, outputs):
-        """
-        Log the average of each validation metric separately.
-        """
-        if not outputs:
-            return
-        metrics = outputs[0].keys()
-        for key in metrics:
-            values = torch.stack([out[key] for out in outputs])
-            self.log(f"{key}_avg", values.mean(), prog_bar=True)
+    # def validation_epoch_end(self, outputs):
+    #     """
+    #     Log the average of each validation metric separately.
+    #     """
+    #     if not outputs:
+    #         return
+    #     metrics = outputs[0].keys()
+    #     for key in metrics:
+    #         values = torch.stack([out[key] for out in outputs])
+    #         self.log(f"{key}_avg", values.mean(), prog_bar=True)
+
+    def on_validation_epoch_start(self) -> None:
+        # reset any lists you used to aggregate in validation_epoch_end
+        self._val_gen_losses = []
+        self._val_disc_losses = []
 
     def on_validation_end(self) -> None:
         """Lightning hook: after each validation, update our patience counters."""
@@ -1142,14 +1252,14 @@ class ExpDynamight(god_dynamight):
         T = float(self.trainer.max_epochs)
 
         # 1) compute a base floor from your schedule
-        no_mask_end = 0.02 * T
+        no_mask_end = 0.10 * T
         ramp_end    = 0.90 * T
         plateau_end = 0.90 * T
         end_mask    = 0.80
         warmdown_min= 0.30
 
         if E < no_mask_end:
-            base_p = 0.8
+            base_p = 0.0
         elif E < ramp_end:
             raw = (E - no_mask_end) / (ramp_end - no_mask_end) * end_mask
             base_p = max(0.3, raw)
@@ -1197,3 +1307,37 @@ class ExpDynamight(god_dynamight):
         # 3) combine
         out = noised * mask_future.unsqueeze(-1) + z_start * (1-mask_future).unsqueeze(-1)
         return out, mask_future
+
+    def on_validation_epoch_start(self) -> None:
+        # This is guaranteed to run before any validation_step or on_validation_epoch_end
+        self._val_pretrain_losses = []
+        self._val_diff_losses     = []
+        self._val_disc_losses     = []
+
+    def on_validation_epoch_end(self) -> None:
+        # Pretrain
+        if self.pretrain_mode and self._val_pretrain_losses:
+            avg = torch.stack(self._val_pretrain_losses).mean()
+            self.log("val_pretrain_loss_epoch", avg, prog_bar=True)
+
+        # Diffusion
+        if not self.pretrain_mode and not self.joint_finetune_mode:
+            if self._val_diff_losses:
+                avg = torch.stack(self._val_diff_losses).mean()
+                self.log("val_diffusion_mse_epoch", avg, prog_bar=True)
+            # if you also want disc losses:
+            if self._val_disc_losses:
+                avg = torch.stack(self._val_disc_losses).mean()
+                self.log("val_d_loss_epoch", avg, prog_bar=True)
+    def on_test_epoch_start(self) -> None:
+        self._test_outputs: list[dict[str, torch.Tensor]] = []
+    def on_test_epoch_end(self) -> None:
+        if not self._test_outputs:
+            return
+        # compute mean per metric
+        avg = {
+            k: torch.stack([o[k] for o in self._test_outputs]).mean()
+            for k in self._test_outputs[0]
+        }
+        # log under "test/…_avg"
+        self.log_dict({f"test/{k}_avg": v for k, v in avg.items()}, prog_bar=True)

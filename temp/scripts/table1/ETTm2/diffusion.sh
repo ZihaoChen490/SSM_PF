@@ -2,7 +2,7 @@
 
 # 固定上下文长度和数据参数
 context_length=96
-device_id=2  # 对应 CUDA 设备编号
+device_id=6  # 对应 CUDA 设备编号
 dataset="ETTm2"
 root_path="./temp/datasets/ETT-small"
 data_path="ETTm2.csv"
@@ -16,14 +16,14 @@ hidden_size=128
 num_layers=4
 dropout=0.1
 num_components=7
-max_epochs=50
+max_epochs=200
 learning_rate=1e-3
 gradient_clip_val=1.0
 pred_length=192
 seed=12
 num_batches_per_epoch=null
 # 循环 sweep 设置
-  for run_mode in "diffusion" "test_diffusion"; do
+  for run_mode in "pretrain" "test_pretrain" "diffusion" "test_diffusion"; do
     for diffusion_mode in autoregressive; do
       # 输出目录和 wandb name
       OUTDIR=./temp/logs/exp_dynamight/${dataset}_pred${pred_length}_cont${context_length}_s${seed}_${features}
