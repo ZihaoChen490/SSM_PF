@@ -13,6 +13,9 @@ import pandas as pd
 from torch.utils.data import DataLoader
 from src.exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
 from src.arch.exp_dynamight import ExpDynamight
+from src.data.gift_eval_loader import load_gift_eval_datasets
+from gluonts.dataset.common import TrainDatasets
+
 
 def prepare_train_dataloader(cfg, mode: str = "pretrain"):
     """
@@ -32,6 +35,16 @@ def prepare_train_dataloader(cfg, mode: str = "pretrain"):
         from gluonts.dataset.common import Cached
         from gluonts.torch.batchify import batchify
         from src.utils.train_utils import create_splitter
+        # ----- new Gift‑Eval branch -----
+        if cfg.data.dataset == "gift_eval":
+            # 1) load the two ListDatasets
+            td = load_gift_eval_datasets(cfg.data.root_path)
+            # 2) hand off to your existing GluonTS loader factory
+            from src.data.loaders import make_gluon_loaders_from_train_test  # see note below
+            train_dl, val_dl = make_gluon_loaders_from_train_test(
+                td.train, td.test, cfg
+            )
+            return train_dl, val_dl
 
         training_data, transformed_data, dataset, model_obj, transformation = prepare_dataset_and_transforms(cfg)
         # use same splitter for all three train-modes (pretrain, diffusion, finetune)
@@ -271,6 +284,13 @@ def prepare_test_dataloader(config, is_train=False):
     and exp_dynamight (our custom) workflows.
     """
     # decide device up front
+    if cfg.data.dataset == "gift_eval":
+        td = load_gift_eval_datasets(cfg.data.root_path)
+        from src.data.loaders import make_gluon_loaders_from_train_test
+        _, test_dl = make_gluon_loaders_from_train_test(
+            td.train, td.test, cfg
+        )
+        return test_dl
     device = torch.device(config.device_config.device if torch.cuda.is_available() else "cpu")
 
     # build out the save directory

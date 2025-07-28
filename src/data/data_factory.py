@@ -3,6 +3,7 @@ from .data_loader import Dataset_ETT_hour, Dataset_ETT_minute, Dataset_Custom, D
 from .uea import collate_fn
 from torch.utils.data import DataLoader
 
+
 data_dict = {
     'ETTh1': Dataset_ETT_hour,
     'ETTh2': Dataset_ETT_hour,

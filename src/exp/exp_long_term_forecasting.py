@@ -24,12 +24,12 @@ from src.utils.dtw_metric import accelerated_dtw
 from src.exp.diff_validation import no_latent_vali, cond_vali, ar_vali
 from typing import Union
 from src.sampler.latent_guidance import LatentGuidance
-from pytorch_lightning.plugins.precision import NativeMixedPrecisionPlugin
+from pytorch_lightning.plugins.precision import MixedPrecision
 from torch.cuda.amp import GradScaler
 import wandb
 from src.utils.plot_utils import create_gif_from_folder
 
-class CustomNativeMixedPrecisionPlugin(NativeMixedPrecisionPlugin):
+class CustomNativeMixedPrecisionPlugin(MixedPrecision):
     def __init__(self, precision: int, device: torch.device):
         # call the base constructor
         super().__init__(precision=precision, device=device)
