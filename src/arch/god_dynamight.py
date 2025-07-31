@@ -23,7 +23,7 @@ from src.arch.decoder import TimeSeriesTransformer
 from src.utils.model_utils import update_ema, compute_sample_weights, select_interesting_sample, safe_check
 from typing import Any, Dict
 from src.diff_configs import backbone_map, encoder_default_kwargs
-
+import math
 registry = {
     "mixture":    DynamightEncoder,
     "dpvae":      DPVAEEncoder,
@@ -59,24 +59,25 @@ PREDICTION_INPUT_NAMES = [
 #     # 4) mean over batch & time
 #     return torch.mean(kl_gauss + kl_pi)
 
-def kl_divergence_mixture(chosen_mu: torch.Tensor,   chosen_log_var: torch.Tensor,  pi: torch.Tensor,     eps: float = 1e-32) -> torch.Tensor:
+def kl_divergence_mixture(pi, mu_all, logvar_all, eps=1e-8):
     """
-    Compute, per time-step and per batch:
-      KL[ N(mu, σ²) ‖ N(0,I) ] + KL[ Cat(pi) ‖ Uniform ]
-    Then average over batch & time.
-
-    chosen_mu:      [B, T, D]    — component-selected mean
-    chosen_log_var: [B, T, D]    — component-selected log-variance
-    pi:             [B, T, K]    — mixture weights (sum to 1)
+    pi:         [B, T, K]
+    mu_all:     [B, T, K, D]
+    logvar_all: [B, T, K, D]
     """
-    # 2) Gaussian KL: ½ ∑ (μ² + exp(logσ²) − 1 − logσ²)
-    kl_gauss = 0.5 * torch.sum(chosen_log_var.exp() + chosen_mu.pow(2) - 1.0 - chosen_log_var,  dim=-1 ).squeeze(-1)
-    # 3) Mixture-weight KL to uniform: ∑ πᵢ log(πᵢ · K)
-    # K = pi.size(-1)
-    # kl_pi = torch.sum(pi * torch.log(pi * K + eps), dim=-1)  # [B, T]
-    # 4) mean over batch & time
-    return torch.mean(kl_gauss)
+    B, T, K, D = mu_all.shape
 
+    # 1) Gaussian‐to‐N(0,I) KL per component → [B,T,K]
+    sigma2   = logvar_all.exp()
+    kl_gauss = 0.5 * (
+        sigma2 + mu_all.pow(2) - 1 - logvar_all
+    ).sum(dim=-1)
+
+    # 2) Cat(pi) -> Uniform(K) KL → [B,T]
+    kl_pi = (pi * (torch.log(pi + eps) + math.log(K))).sum(dim=-1)
+
+    # 3) mean over everything
+    return kl_gauss.mean() + kl_pi.mean()
 
 
 
@@ -282,11 +283,11 @@ class god_dynamight(pl.LightningModule):
             future_mask[i,:mask_end+L,:] = 1.0
             mask[i,:mask_end,:] = 1.0
         return mask, future_mask
-    def test_epoch_end(self, outputs):
-        avg_mse = torch.stack([x["test_mse"] for x in outputs]).mean()
-        avg_mae = torch.stack([x["test_mae"] for x in outputs]).mean()
-        self.log("test_mse", avg_mse)
-        self.log("test_mae", avg_mae)
+    # def test_epoch_end(self, outputs):
+    #     avg_mse = torch.stack([x["test_mse"] for x in outputs]).mean()
+    #     avg_mae = torch.stack([x["test_mae"] for x in outputs]).mean()
+    #     self.log("test_mse", avg_mse)
+    #     self.log("test_mae", avg_mae)
     
     def test_step(self, batch, batch_idx):
         # 1) pre‑train mode → reconstruct and report MSE, MAE on auto‑encoder
@@ -357,17 +358,17 @@ class god_dynamight(pl.LightningModule):
             stage1_params = (list(self.encoder.parameters()) + list(self.decoder.parameters())+ list(self.discriminator.parameters())  )
             #    estimated_stepping_batches is num_train_batches * max_epochs
             optimizer = torch.optim.Adam(stage1_params, lr=self.lr)
-            return optimizer
-            # total_steps = int(128) * int(self.trainer.max_epochs) //2
-            # #total_steps = self.trainer.estimated_stepping_batches
-            # scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps)
-            # return [optimizer], [
-            #     {
-            #         "scheduler": scheduler,
-            #         "interval": "epoch",       # step every batch
-            #         "monitor": "val_pretrain_loss",
-            #     }
-            # ]
+            # return [optimizer]
+            total_steps = int(32) * int(self.trainer.max_epochs) //2
+            #total_steps = self.trainer.estimated_stepping_batches
+            scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps)
+            return [optimizer], [
+                {
+                    "scheduler": scheduler,
+                    "interval": "epoch",       # step every batch
+                    "monitor": "val_pretrain_loss",
+                }
+            ]
 
         # ===== Finetune or Diffusion mode =====
         monitor = "val_finetune_loss" if self.joint_finetune_mode else "diffusion_loss"
@@ -878,66 +879,105 @@ class god_dynamight(pl.LightningModule):
 
         return {"loss": total_loss, "finetune_loss": total_loss}
 
-    def training_epoch_end(self, outputs):
-        """
-        outputs is a list with one entry per optimizer:
-        outputs[0] = list of outputs from optimizer_idx==0 (pretrain/diffusion/gen steps)
-        outputs[1] = list of outputs from optimizer_idx==1 (discriminator steps)
-        """
+    def on_train_epoch_start(self) -> None:
+        # Reset all the buffers at the start of each epoch
+        self._pre_losses    = []
+        self._diff_losses   = []
+        self._disc_losses   = []
+        self._finetune_stats = {
+            "finetune_loss": [],
+            "joint_recon":   [],
+            "joint_adv":     [],
+            "joint_kl":      [],
+            "joint_diff":    [],
+        }
 
-
-
+    def on_train_epoch_end(self) -> None:
+        # Now compute epoch‐level metrics and log them.
         if self.pretrain_mode:
-            gen_outs = outputs
-            disc_outs = []
-            # pretrain mode: expect each gen_out to be a dict with "pretrain_loss"
-            if gen_outs and isinstance(gen_outs[0], dict) and "pretrain_loss" in gen_outs[0]:
-                epoch_pre = torch.stack([o["pretrain_loss"] for o in gen_outs]).mean()
-                self.log("pretrain_loss_epoch", epoch_pre, prog_bar=True)
+            if self._pre_losses:
+                avg = torch.stack(self._pre_losses).mean()
+                self.log("pretrain_loss_epoch", avg, prog_bar=True)
 
         elif not self.pretrain_mode and not self.joint_finetune_mode:
-            gen_outs = outputs[0]
+            # diffusion epoch loss
+            if self._diff_losses:
+                avg = torch.stack(self._diff_losses).mean()
+                self.log("diffusion_loss_epoch", avg, prog_bar=True)
+            # discriminator epoch loss
+            if self._disc_losses:
+                avg = torch.stack(self._disc_losses).mean()
+                self.log("d_loss_epoch", avg, prog_bar=True)
 
-            # pure diffusion mode: look for "diffusion_loss" or fallback to "loss"
-            diffs = []
-            for o in gen_outs:
-                if isinstance(o, dict):
-                    diffs.append(o.get("diffusion_loss", o.get("loss")))
-                else:
-                    diffs.append(o)
-            if diffs:
-                epoch_diff = torch.stack(diffs).mean()
-                self.log("diffusion_loss_epoch", epoch_diff, prog_bar=True)
-
-            # ── 2) Discriminator side ────────────────────────────────────────
-            if len(outputs) > 1:
-                disc_outs = outputs[1]
-                d_losses = []
-                for o in disc_outs:
-                    # either you returned a scalar, or a dict with "d_loss" / "loss"
-                    if isinstance(o, dict):
-                        d_losses.append(o.get("d_loss", o.get("loss")))
-                    else:
-                        d_losses.append(o)
-                if d_losses:
-                    epoch_d = torch.stack(d_losses).mean()
-                    self.log("d_loss_epoch", epoch_d, prog_bar=True)
-        else:  # joint finetune mode
-            # each gen_out should be a dict with keys "loss","joint_recon","joint_adv","joint_kl","joint_diff"
-            if gen_outs and isinstance(gen_outs[0], dict) and "finetune_loss" in gen_outs[0]:
-                losses    = torch.stack([o["finetune_loss"] for o in gen_outs]).mean()
-                recon     = torch.stack([o["joint_recon"]    for o in gen_outs]).mean()
-                adv       = torch.stack([o["joint_adv"]      for o in gen_outs]).mean()
-                kl        = torch.stack([o["joint_kl"]       for o in gen_outs]).mean()
-                diff      = torch.stack([o["joint_diff"]     for o in gen_outs]).mean()
-
+        else:  # joint finetune
+            stats = {k: torch.stack(v).mean() for k, v in self._finetune_stats.items() if v}
+            if stats:
                 self.log_dict({
-                    "finetune_loss_epoch": losses,
-                    "joint_recon_epoch":   recon,
-                    "joint_adv_epoch":     adv,
-                    "joint_kl_epoch":      kl,
-                    "joint_diff_epoch":    diff,
+                    "finetune_loss_epoch": stats["finetune_loss"],
+                    "joint_recon_epoch":   stats["joint_recon"],
+                    "joint_adv_epoch":     stats["joint_adv"],
+                    "joint_kl_epoch":      stats["joint_kl"],
+                    "joint_diff_epoch":    stats["joint_diff"],
                 }, prog_bar=True)
+
+    # def training_epoch_end(self, outputs):
+    #     """
+    #     outputs is a list with one entry per optimizer:
+    #     outputs[0] = list of outputs from optimizer_idx==0 (pretrain/diffusion/gen steps)
+    #     outputs[1] = list of outputs from optimizer_idx==1 (discriminator steps)
+    #     """
+
+    #     if self.pretrain_mode:
+    #         gen_outs = outputs
+    #         disc_outs = []
+    #         # pretrain mode: expect each gen_out to be a dict with "pretrain_loss"
+    #         if gen_outs and isinstance(gen_outs[0], dict) and "pretrain_loss" in gen_outs[0]:
+    #             epoch_pre = torch.stack([o["pretrain_loss"] for o in gen_outs]).mean()
+    #             self.log("pretrain_loss_epoch", epoch_pre, prog_bar=True)
+
+    #     elif not self.pretrain_mode and not self.joint_finetune_mode:
+    #         gen_outs = outputs[0]
+
+    #         # pure diffusion mode: look for "diffusion_loss" or fallback to "loss"
+    #         diffs = []
+    #         for o in gen_outs:
+    #             if isinstance(o, dict):
+    #                 diffs.append(o.get("diffusion_loss", o.get("loss")))
+    #             else:
+    #                 diffs.append(o)
+    #         if diffs:
+    #             epoch_diff = torch.stack(diffs).mean()
+    #             self.log("diffusion_loss_epoch", epoch_diff, prog_bar=True)
+
+    #         # ── 2) Discriminator side ────────────────────────────────────────
+    #         if len(outputs) > 1:
+    #             disc_outs = outputs[1]
+    #             d_losses = []
+    #             for o in disc_outs:
+    #                 # either you returned a scalar, or a dict with "d_loss" / "loss"
+    #                 if isinstance(o, dict):
+    #                     d_losses.append(o.get("d_loss", o.get("loss")))
+    #                 else:
+    #                     d_losses.append(o)
+    #             if d_losses:
+    #                 epoch_d = torch.stack(d_losses).mean()
+    #                 self.log("d_loss_epoch", epoch_d, prog_bar=True)
+    #     else:  # joint finetune mode
+    #         # each gen_out should be a dict with keys "loss","joint_recon","joint_adv","joint_kl","joint_diff"
+    #         if gen_outs and isinstance(gen_outs[0], dict) and "finetune_loss" in gen_outs[0]:
+    #             losses    = torch.stack([o["finetune_loss"] for o in gen_outs]).mean()
+    #             recon     = torch.stack([o["joint_recon"]    for o in gen_outs]).mean()
+    #             adv       = torch.stack([o["joint_adv"]      for o in gen_outs]).mean()
+    #             kl        = torch.stack([o["joint_kl"]       for o in gen_outs]).mean()
+    #             diff      = torch.stack([o["joint_diff"]     for o in gen_outs]).mean()
+
+    #             self.log_dict({
+    #                 "finetune_loss_epoch": losses,
+    #                 "joint_recon_epoch":   recon,
+    #                 "joint_adv_epoch":     adv,
+    #                 "joint_kl_epoch":      kl,
+    #                 "joint_diff_epoch":    diff,
+    #             }, prog_bar=True)
 
 
 
@@ -999,11 +1039,11 @@ class god_dynamight(pl.LightningModule):
             z, mu, log_var = self.encoder(x, t=t, features=features)
         else:
             z, pi, mu, log_var, comp_idx = self.encoder(x, t=t, features=features)
-        safe_check(z, "z after encoder")
-        safe_check(mu, "mu")
-        safe_check(log_var, "log_var")
+        # safe_check(z, "z after encoder")
+        # safe_check(mu, "mu")
+        # safe_check(log_var, "log_var")
         x_recon = self.decoder(z, features)
-        safe_check(x_recon, "x_recon")
+        # safe_check(x_recon, "x_recon")
         recon_loss = torch.nn.functional.mse_loss(x_recon, x_unmasked, reduction='mean')
         #recon_loss = mse_loss_sample.mean()
         # weight_mask = compute_sample_weights(x, window=x.shape[1] // 2, power=1.5)
@@ -1191,42 +1231,42 @@ class god_dynamight(pl.LightningModule):
             "val_finetune_mae_fut":  mae_fut,
         }
 
-    def validation_epoch_end(self, outputs):
-        """
-        outputs is a list of dicts returned by validation_step.
-        We average the relevant metrics depending on mode.
-        """
-        if self.pretrain_mode:
-            # each output has “val_pretrain_mse” & “val_pretrain_mae”
-            mse_vals = torch.stack([o["val_pretrain_mse"] for o in outputs])
-            mae_vals = torch.stack([o["val_pretrain_mae"] for o in outputs])
-            avg_mse = mse_vals.mean()
-            avg_mae = mae_vals.mean()
-            self.log("val_pretrain_mse_epoch", avg_mse, prog_bar=True)
-            self.log("val_pretrain_mae_epoch", avg_mae, prog_bar=True)
+    # def validation_epoch_end(self, outputs):
+    #     """
+    #     outputs is a list of dicts returned by validation_step.
+    #     We average the relevant metrics depending on mode.
+    #     """
+    #     if self.pretrain_mode:
+    #         # each output has “val_pretrain_mse” & “val_pretrain_mae”
+    #         mse_vals = torch.stack([o["val_pretrain_mse"] for o in outputs])
+    #         mae_vals = torch.stack([o["val_pretrain_mae"] for o in outputs])
+    #         avg_mse = mse_vals.mean()
+    #         avg_mae = mae_vals.mean()
+    #         self.log("val_pretrain_mse_epoch", avg_mse, prog_bar=True)
+    #         self.log("val_pretrain_mae_epoch", avg_mae, prog_bar=True)
 
-        elif not self.joint_finetune_mode:
-            # pure-diffusion: each output has “val_diffusion_mse” & “val_diffusion_mae”
-            mse_vals = torch.stack([o["val_diffusion_mse"] for o in outputs])
-            mae_vals = torch.stack([o["val_diffusion_mae"] for o in outputs])
-            # optionally also average ELBO
-            if "val_diffusion_elbo" in outputs[0]:
-                elbo_vals = torch.stack([o["val_diffusion_elbo"] for o in outputs])
-                self.log("val_diffusion_elbo_epoch", elbo_vals.mean())
-            self.log("val_diffusion_loss", mse_vals.mean(), prog_bar=True)
-            self.log("val_diffusion_mse_epoch", mse_vals.mean(), prog_bar=True)
-            self.log("val_diffusion_mae_epoch", mae_vals.mean(), prog_bar=True)
+    #     elif not self.joint_finetune_mode:
+    #         # pure-diffusion: each output has “val_diffusion_mse” & “val_diffusion_mae”
+    #         mse_vals = torch.stack([o["val_diffusion_mse"] for o in outputs])
+    #         mae_vals = torch.stack([o["val_diffusion_mae"] for o in outputs])
+    #         # optionally also average ELBO
+    #         if "val_diffusion_elbo" in outputs[0]:
+    #             elbo_vals = torch.stack([o["val_diffusion_elbo"] for o in outputs])
+    #             self.log("val_diffusion_elbo_epoch", elbo_vals.mean())
+    #         self.log("val_diffusion_loss", mse_vals.mean(), prog_bar=True)
+    #         self.log("val_diffusion_mse_epoch", mse_vals.mean(), prog_bar=True)
+    #         self.log("val_diffusion_mae_epoch", mae_vals.mean(), prog_bar=True)
 
-        else:
-            # joint-finetune: each output has four keys
-            mse_full = torch.stack([o["val_finetune_mse_full"] for o in outputs]).mean()
-            mae_full = torch.stack([o["val_finetune_mae_full"] for o in outputs]).mean()
-            mse_fut  = torch.stack([o["val_finetune_mse_fut"]  for o in outputs]).mean()
-            mae_fut  = torch.stack([o["val_finetune_mae_fut"]  for o in outputs]).mean()
-            self.log("val_finetune_mse_full_epoch", mse_full)
-            self.log("val_finetune_mae_full_epoch", mae_full)
-            self.log("val_finetune_mse_fut_epoch",  mse_fut, prog_bar=True)
-            self.log("val_finetune_mae_fut_epoch",  mae_fut, prog_bar=True)
+    #     else:
+    #         # joint-finetune: each output has four keys
+    #         mse_full = torch.stack([o["val_finetune_mse_full"] for o in outputs]).mean()
+    #         mae_full = torch.stack([o["val_finetune_mae_full"] for o in outputs]).mean()
+    #         mse_fut  = torch.stack([o["val_finetune_mse_fut"]  for o in outputs]).mean()
+    #         mae_fut  = torch.stack([o["val_finetune_mae_fut"]  for o in outputs]).mean()
+    #         self.log("val_finetune_mse_full_epoch", mse_full)
+    #         self.log("val_finetune_mae_full_epoch", mae_full)
+    #         self.log("val_finetune_mse_fut_epoch",  mse_fut, prog_bar=True)
+    #         self.log("val_finetune_mae_fut_epoch",  mae_fut, prog_bar=True)
 
 
     def _extract_features(self, data):

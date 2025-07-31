@@ -123,11 +123,11 @@ class DynamightDisciminator(BackboneModel):
         self.class_activation = nn.Softmax(dim=-1)  # Optional: Use if you need probabilities
         
     def forward(self, input, t, features=None):
-        if self.training:
-            # Create a mask of the same shape as input, with probability p for keeping elements.
-            p_keep = 0.9  # for example, keep 90% of the values
-            mask = (torch.zeros_like(input) < p_keep).float()
-            input = input * mask
+        # if self.training:
+        #     # Create a mask of the same shape as input, with probability p for keeping elements.
+        #     p_keep = 0.9  # for example, keep 90% of the values
+        #     mask = (torch.zeros_like(input) < p_keep).float()
+        #     input = input * mask
         x = self.input_init(input)  # B, L ,C
         t = self.time_init(self.step_embedding(t))
         x = x.transpose(-1, -2)

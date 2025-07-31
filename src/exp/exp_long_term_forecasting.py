@@ -24,12 +24,18 @@ from src.utils.dtw_metric import accelerated_dtw
 from src.exp.diff_validation import no_latent_vali, cond_vali, ar_vali
 from typing import Union
 from src.sampler.latent_guidance import LatentGuidance
-from pytorch_lightning.plugins.precision import NativeMixedPrecisionPlugin
+from pytorch_lightning.plugins.precision import MixedPrecisionPlugin
 from torch.cuda.amp import GradScaler
 import wandb
 from src.utils.plot_utils import create_gif_from_folder
+import torch
+import pathlib
 
-class CustomNativeMixedPrecisionPlugin(NativeMixedPrecisionPlugin):
+# Tell torch.load that pathlib.PosixPath is ok to unpickle
+torch.serialization.add_safe_globals([pathlib.PosixPath])
+
+
+class CustomNativeMixedPrecisionPlugin(MixedPrecisionPlugin):
     def __init__(self, precision: int, device: torch.device):
         # call the base constructor
         super().__init__(precision=precision, device=device)
@@ -187,14 +193,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
                     else:
                         raise ValueError(f"Unknown mode: {mode}")
-
                 # keep only the last prediction_length steps
                 out = out[:, -self.args.data.prediction_length :, :]
-
                 # gather the ground truth
-                y_seq = torch.cat([bx, by], dim=1)\
-                        .permute(0, 2, 1)\
-                        .reshape(B * C, T, 1)
+                y_seq = torch.cat([bx, by], dim=1).permute(0, 2, 1).reshape(B * C, T, 1)
                 y_true = y_seq[:, -self.args.data.prediction_length :, :]
 
                 preds.append(out.detach().cpu().numpy())
@@ -316,13 +318,13 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             verbose=True, )
         #cbs += [ckpt_cb, RichProgressBar()]
         cbs += [ckpt_cb]
-        # if self.args.train.use_amp:
-        #     early_cb = PLEarlyStopping(
-        #         monitor=monitor,
-        #         patience=self.args.train.get('patience', 2),
-        #         mode='min', verbose=True
-        #     )
-        #     cbs.append(early_cb)
+        if self.args.train.use_amp:
+            early_cb = PLEarlyStopping(
+                monitor=monitor,
+                patience=self.args.train.get('patience', 15),
+                mode='min', verbose=True
+            )
+            cbs.append(early_cb)
 
         wandb_logger = None
         if self.args.wandb.enable:
@@ -338,7 +340,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             strategy = "ddp"
         else:
             devices = [int(self.args.device_config.device.split(":")[-1])]
-            strategy = None
+            # strategy = None
+            strategy = "auto"  # use auto to allow single GPU or CPU fallback
+
         # trainer
         limit_train = self.args.data.get("num_batches_per_epoch", None)
         limit_val   = self.args.train.get("limit_val_batches",   None)
@@ -346,7 +350,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         use_native = (precision_value == 16)
         plugins = []
         if precision_value == 16:
-            plugins = [CustomNativeMixedPrecisionPlugin(precision=16, device="cuda")]
+            # plugins = [ CustomNativeMixedPrecisionPlugin(precision="16-mixed", device="cuda") ]
+            plugins = []
+            precision = "16-mixed"
         trainer = pl.Trainer(
             logger=wandb_logger,
             default_root_dir=self.save_dir,
@@ -355,15 +361,15 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             accelerator="gpu" if torch.cuda.is_available() else None,
             devices=devices,
             strategy=strategy,
-            precision=self.precision_map[self.precision_mode],
-            gradient_clip_val=self.args.train.get("gradient_clip_val"),
+            precision=precision, #self.precision_map[self.precision_mode],
+            # gradient_clip_val=self.args.train.get("gradient_clip_val"),
             check_val_every_n_epoch=self.args.train.get("check_val_every_n_epoch", 10) if self.args.train.use_validation_set else 0,
             detect_anomaly=False,
-            amp_level=None,
+            # amp_level=None,
             plugins=plugins,
             limit_val_batches=limit_val,
             limit_train_batches=limit_train,
-            amp_backend = "native" if use_native else None,
+            # amp_backend = "native" if use_native else None,
             gradient_clip_algorithm="norm",
             enable_progress_bar=False,
         )
@@ -423,7 +429,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         feats = feats.unsqueeze(1).expand(-1, C, -1, -1).reshape(Bf*C, Tf, Ff+1)
             else:
                 feats = None
-
             # — WRAP ONLY THE FORWARD PASS IN autocast() WHEN use_amp=True —
             if self.args.train.use_amp:
                 with torch.cuda.amp.autocast():
@@ -441,7 +446,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         else:
                             raise ValueError(f"Unsupported mode {self.model.diffusion_mode}")
             else:
-                # exactly the same forward‐logic without autocast()
                 if self.model.pretrain_mode:
                     x = x.to(self.model.dtype)
                     feats = feats.to(self.model.dtype) if feats is not None else None
@@ -455,10 +459,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                         out = ar_vali(self.model, x, feats)
                     else:
                         raise ValueError(f"Unsupported mode {self.model.diffusion_mode}")
-
             out = out[:, -self.args.data.prediction_length:, :]
-
-            # gather ground truth exactly as before…
             if self.model.num_channels == 1:
                 y_seq = torch.cat([bx, by], dim=1) \
                           .permute(0,2,1).reshape(B*C, T, 1)
@@ -468,24 +469,17 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
             preds.append(out.detach().cpu().numpy())
             trues.append(y_true.detach().cpu().numpy())
-
         preds = np.concatenate(preds, axis=0)
         trues = np.concatenate(trues, axis=0)
         mae, mse, _, _, _ = metric(preds, trues)
         return {"mse": mse, "mae": mae}
 
 
-    def test(
-        self, 
-        mode: str = 'pretrain'
-    ) -> Dict[str, float]:
-        """
-        Run inference & metrics on test set, using PyTorch Lightning's test method for large datasets.
-        """
+    def test(self, mode: str = 'pretrain') -> Dict[str, float]:
         # load data
         test_data, test_loader = self._get_data('test')        
         ds = self.args.data.dataset.lower()
-        large = ds in {'traffic','electricity','weather','exchange'}
+        large = ds in {'traffic', 'electricity', 'weather', 'exchange'}
         # 2) find all checkpoints
         ckpts = self._find_checkpoints(mode)
         all_metrics = []
@@ -518,14 +512,37 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             print(f"⚠️ Skipped GIF creation: {e}")
         return all_metrics
 
+    # def _load_checkpoint(self, path: Union[str, Path]):
+    #     if Path(path).exists():
+    #         ckpt_data = torch.load(path, map_location=self.device)
+    #         state_dict = ckpt_data.get("state_dict", ckpt_data)
+    #         self.model.load_state_dict(state_dict, strict=False)
+    #         print(f"[Train] Loaded weights from {path}")
+    #         return True
+    #     return False
+
     def _load_checkpoint(self, path: Union[str, Path]):
-        if Path(path).exists():
-            ckpt_data = torch.load(path, map_location=self.device)
-            state_dict = ckpt_data.get("state_dict", ckpt_data)
-            self.model.load_state_dict(state_dict, strict=False)
-            print(f"[Train] Loaded weights from {path}")
-            return True
-        return False
+        """
+        Robustly load a Lightning checkpoint’s state_dict into self.model,
+        working around the PyTorch 2.6+ safe‐unpickle default and remaining
+        compatible with older 2.5.x installs.
+        """
+        p = Path(path)
+        if not p.exists():
+            return False
+        # Prepare load kwargs
+        load_kwargs = {"map_location": self.device}
+        try:
+            load_kwargs["weights_only"] = False
+            ckpt_data = torch.load(str(p), **load_kwargs)
+        except TypeError:
+            ckpt_data = torch.load(str(p), map_location=self.device)
+        # Grab either the Lightning wrapper or raw state dict
+        state_dict = ckpt_data.get("state_dict", ckpt_data)
+        # Load into model
+        self.model.load_state_dict(state_dict, strict=False)
+        print(f"[Train] Loaded weights from {p}")
+        return True
 
     def _find_checkpoints(self, mode: str) -> list[Path]:
         base = Path(self.save_dir) / mode
@@ -547,13 +564,17 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             context_length=self.args.data.context_length,
             encoder_type=self.args.model.encoder_type,
             num_components=self.args.model.params.num_components,
-            strict=False,
+            strict=True,
+            weights_only=True,
         )
-        self.model = type(self.model).load_from_checkpoint(str(ckpt_path), **ckpt_args)
-        self.model.to(self.device)
-        self.model.eval()
-
-
+        # self.model = type(self.model).load_from_checkpoint(str(ckpt_path), **ckpt_args)
+        # self.model = type(self.model).load_from_checkpoint(str(ckpt_path),**ckpt_args)
+        # self.model.to(self.device).eval()
+        ckpt = torch.load(str(ckpt_path), map_location=self.device, weights_only=False)
+        state_dict = ckpt.get("state_dict", ckpt)
+        self.model.load_state_dict(state_dict, strict=False)
+        self.model.to(self.device).eval()
+        
     def _lightning_test(self, test_loader):
         """Use Trainer.test for large datasets."""
         # build a short‐lived trainer

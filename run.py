@@ -103,7 +103,7 @@ def train_pipeline(cfg: DictConfig, mode: str):
         limit_val   = cfg.train.get("limit_val_batches",   20)
         # trainer
         trainer = pl.Trainer(
-            logger=wandb_logger,
+            logger=False,
             default_root_dir=model.save_dir,
             max_epochs=cfg.train.max_epochs,
             callbacks=cbs,
@@ -154,7 +154,7 @@ def test_pipeline(cfg: DictConfig, mode: str):
             joint_finetune_mode = (ckpt_name=='finetune'),
             diffusion_mode  = cfg.model.params.diffusion_mode
         )
-        trainer = Trainer(logger=logger, devices=cfg.device.gpus, accelerator='gpu')
+        trainer = Trainer(logger=False, enable_checkpointing=False, default_root_dir=".",  devices=cfg.device_config.devices.split(",") if cfg.device_config.use_multi_gpu else [cfg.device_config.device.split(":")[-1]], accelerator='gpu')
         results = trainer.test(model, test_loader, ckpt_path=None)
         # log into W&B
         for k,v in (results[0] if results else {}).items():

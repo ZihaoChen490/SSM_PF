@@ -45,3 +45,37 @@ def make_gluon_loaders(cfg):
                                    stack_fn=batchify,
                                    transform=create_splitter(cfg.context_length, cfg.prediction_length, "val"))
     return train_dl, val_dl, test_dl
+
+
+def make_gluon_loaders_from_train_test(train_ds, test_ds, cfg):
+    """
+    Wrap a pair of GluonTS ListDatasets into your Train/Val/Test PyTorch loaders.
+    """
+    # Treat `test_ds` as your validation + test split
+    val_ds = test_ds
+
+    train_dl = TrainDataLoader(
+        Cached(train_ds),
+        batch_size=cfg.data.batch_size,
+        stack_fn=batchify,
+        transform=create_splitter(
+            cfg.data.context_length,
+            cfg.data.prediction_length,
+            "train",
+        ),
+        num_batches_per_epoch=cfg.data.num_batches_per_epoch,
+    )
+
+    val_dl = InferenceDataLoader(
+        Cached(val_ds),
+        batch_size=cfg.data.batch_size,
+        stack_fn=batchify,
+        transform=create_splitter(
+            cfg.data.context_length,
+            cfg.data.prediction_length,
+            "val",
+        ),
+    )
+
+    # use the same val_dl for test
+    return train_dl, val_dl, val_dl
