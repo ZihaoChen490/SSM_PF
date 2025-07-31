@@ -258,13 +258,33 @@ class DPVAEEncoder(nn.Module):
 
         # 2) Instead of pi_linear, we predict Kumaraswamy parameters (a,b) for each stick:
         #    shape: [B,T,K]
-        self.v_a = nn.Linear(output_dim, self.K)
-        self.v_b = nn.Linear(output_dim, self.K)
+        # self.v_a = nn.Linear(output_dim, self.K)
+        # self.v_b = nn.Linear(output_dim, self.K)
 
         # 3) The Gaussian heads remain as before:
-        self.mu_linear     = nn.Linear(output_dim, self.K * output_dim)
-        self.logvar_linear = nn.Linear(output_dim, self.K * output_dim)
-
+        # self.mu_linear     = nn.Linear(output_dim, self.K * output_dim)
+        # self.logvar_linear = nn.Linear(output_dim, self.K * output_dim)
+        hidden = max(output_dim, 4*self.K)  # or some small multiple
+        self.v_a = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, self.K),
+        )
+        self.v_b = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, self.K),
+        )
+        self.mu_linear = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, self.K * output_dim),
+        )
+        self.logvar_linear = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, self.K * output_dim),
+        )
 
     def forward(self, x, t, features=None):
         B, T, _ = x.shape
