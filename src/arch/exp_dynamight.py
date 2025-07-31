@@ -505,7 +505,7 @@ class ExpDynamight(god_dynamight):
         assert input_dtype == model_dtype, msg
 
         tk = torch.zeros(x_masked.size(0), dtype=torch.long, device=x.device)
-
+        
         z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
         x_recon_k = self.decoder(z_k, feats)
 

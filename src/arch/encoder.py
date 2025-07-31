@@ -94,12 +94,33 @@ class DynamightEncoder(nn.Module):
         # self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
         # # 融合层（可选）
         # self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
-        self.pi_linear = nn.Linear(output_dim, num_components)
-        #init.constant_(self.pi_linear.bias, -math.log(self.num_components))
-        # 输出均值，输出维度为 num_components * latent_dim
-        self.mu_linear = nn.Linear(output_dim, num_components * output_dim)
-        # 输出对数方差，输出维度为 num_components * latent_dim
-        self.log_var_linear = nn.Linear(output_dim, num_components * output_dim)
+        # self.pi_linear = nn.Linear(output_dim, num_components)
+        # #init.constant_(self.pi_linear.bias, -math.log(self.num_components))
+        # # 输出均值，输出维度为 num_components * latent_dim
+        # self.mu_linear = nn.Linear(output_dim, num_components * output_dim)
+        # # 输出对数方差，输出维度为 num_components * latent_dim
+        # self.log_var_linear = nn.Linear(output_dim, num_components * output_dim)
+        hidden = max(output_dim, 4*self.K)  # or some small multiple
+        self.v_a = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, self.K),
+        )
+        self.v_b = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, self.K),
+        )
+        self.mu_linear = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, self.K * output_dim),
+        )
+        self.logvar_linear = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, self.K * output_dim),
+        )
 
     def forward(self, x, t, features=None):
         """
