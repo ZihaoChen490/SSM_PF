@@ -22,15 +22,15 @@ model:
     use_warmup_padding: false      # toggle on/off the warm-up pad behavior
     warmup_padding_epochs: 3      # number of epochs to apply padding
 
-num_features: 4
+num_features: 5
 num_channels: 1
 
 # === Data ===
 data:
   root_path:              ./temp/datasets/ETT-small
-  data_path:              ETTh1.csv
+  data_path:              ETTm1.csv
   setup:                  forecasting   # forecasting | anomaly_detection | classification
-  dataset:                ETTh1
+  dataset:                ETTm1
   target:                 OT
   features:               M              # “S”: single series, “M”: multivariate, “MS”: mixed-static
   freq:                   H              # hourly data
@@ -51,14 +51,14 @@ train:
   use_validation_set:     true
   seasonal_patterns:      hourly
   fast_dev_run:           false
-  patience:               3000         # early‐stop patience
+  patience:               7         # early‐stop patience
   use_amp:                true
   lradj:                  type1
   inverse:                false
   use_dtw:                false
   precision_mode:         float32
-  check_val_every_n_epoch: 2
-  eval_every: 5
+  check_val_every_n_epoch: 1
+  eval_every: 1
 
 pretrain:
   epochs:  100
