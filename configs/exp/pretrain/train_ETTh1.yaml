@@ -17,14 +17,14 @@ model:
     c_out:             1         # output channels
     diffusion_mode:    conditional  # traditional vs autoregressive
     num_components:    7         # mixture components in encoder
-    use_features:      false     # whether to condition on extra features
+    use_features:      true     # whether to condition on extra features
     use_lags:          false     # whether to append lagged inputs
     normalization:     none      # “none” | “mean” | “zscore”
     init_skip:         false     # whether to add skip‐connection at decoder init
     use_warmup_padding: false      # toggle on/off the warm-up pad behavior
     warmup_padding_epochs: 3      # number of epochs to apply padding
 
-num_features: 4
+num_features: 5
 num_channels: 1
 # === Data ===
 data:
