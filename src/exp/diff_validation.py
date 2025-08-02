@@ -67,9 +67,7 @@ def _ar_vali_fixed(self, x_context, feats):
     – operates in SSM feature space up to reparam into z
     – fills in x_in chunk by chunk
     """
-    import math
-    import torch
-    import math, torch, torch.nn.functional as F
+
     B, Ltot, D = x_context.shape
     CTX, P, K  = self.context_length, self.prediction_length, self.timesteps
     dev        = x_context.device

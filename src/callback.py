@@ -18,7 +18,7 @@ from src.exp.diff_validation import no_latent_vali, cond_vali, ar_vali
 from src.utils.metrics import metric
 from src.sampler.latent_guidance import LatentGuidance
 from src.utils import meta_pretrain, Figure_2_plot_pretrain 
-
+from einops import rearrange, repeat
 from src.utils.plot_utils import plot_diffusion_outputs, autoregressive_stitching_reconstruction,plot_worst_pretrain_sample
 class GradNormCallback(Callback):
     def __init__(self) -> None:
@@ -238,20 +238,19 @@ class EvalDiffusionCallback(Callback):
         pl_module.eval()
         torch.set_default_dtype(model_dtype)
 
-        if self.use_latent_guidance:
-            self.guide = LatentGuidance(
-                model=pl_module,
-                prediction_length=self.prediction_length,
-                scale=1,
-                num_samples=100,
-                guidance="MSE",  # "quantile" or "MSE"
-            )
-        else:
-            self.guide = None
+        # if self.use_latent_guidance:
+        #     self.guide = LatentGuidance(
+        #         model=pl_module,
+        #         prediction_length=self.prediction_length,
+        #         scale=1,
+        #         num_samples=100,
+        #         guidance="MSE",  # "quantile" or "MSE"
+        #     )
+        # else:
+        #     self.guide = None
         epoch = pl_module.current_epoch
         if (epoch + 1) % self.eval_every != 0:
             return
-
         dm = pl_module.diffusion_mode
         if dm not in ("conditional", "autoregressive"):
             return
@@ -264,94 +263,61 @@ class EvalDiffusionCallback(Callback):
         device = pl_module.device
 
         all_diff, all_pre, all_full, all_true = [], [], [], []
-
-        for i, batch in enumerate(self.test_loader):
-            if i >= self.max_eval_batches:
-                break
-
-            bx, by, x_mark, y_mark = [t.float().to(dtype=model_dtype, device=device) for t in batch]
-            zero_pad = torch.zeros_like(by[:, -self.prediction_length:, :])
-            x_diff   = torch.cat([bx, zero_pad], dim=1)
-            x_pre    = x_diff.clone()
-            x_full   = torch.cat([bx, by[:, -self.prediction_length:, :]], dim=1)
-
-            B, T, C = x_diff.shape
-            def flatten(x): return x.permute(0,2,1).reshape(B*C, T, 1)
-
-            x_d = flatten(x_diff)
-            x_p = flatten(x_pre)
-            x_f = flatten(x_full)
-
-            if pl_module.use_features:
-                feats = torch.cat([x_mark, y_mark], dim=1)
-                ctx_mask = torch.ones((B, self.context_length, 1), device=bx.device)
-                ftr_mask = torch.zeros((B, self.prediction_length, 1), device=bx.device)
-                mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1)  # [B, T, 1]
-                feats = torch.cat([feats, mask_feat], dim=2)  # now F+1 channels
-                feats = feats.unsqueeze(1).expand(-1, C, -1, -1)
-                feats = feats.reshape(B*C, feats.shape[2], feats.shape[3])
-            else:
-                feats = None
-            t0 = torch.zeros(x_d.size(0), dtype=torch.long, device=device)
-
-            # --- diffusion or AR prediction ---
-            if dm == "conditional":
-                pred_d = cond_vali(pl_module, x_d, feats,self.guide)
-            elif dm == "autoregressive":
-                with torch.no_grad():
-                    # print('target_dtype.dtype', pl_module.dtype)
-                    # print('x_d.dtype', x_d.dtype)
-                    # print('feats.dtype', feats.dtype)
-                    feats = feats.to(dtype=pl_module.dtype, device=device) if feats is not None else None
-                    x_d = x_d.to(dtype=pl_module.dtype, device=device)
-                    pred_d = ar_vali(pl_module, x_d, feats)
-
-            else:
-                raise ValueError(f"Unknown diffusion mode: {dm}")
-            with torch.no_grad():
-                pred_d = pred_d[:, -self.prediction_length:, :].cpu().numpy()
+        with torch.inference_mode():
+            for i, batch in enumerate(self.test_loader):
+                bx, by, feats = pl_module._extract_features(batch,mask=False)
+                x_full   = torch.cat([bx, by], dim=1)
+                if pl_module.num_channels == 1:
+                    if pl_module.use_features:
+                        feats = repeat(feats, "B L F -> (B C) L F", C=x_full.size(2))
+                    x_full = rearrange(x_full, "B L chan -> (B chan) L 1")
+                    true = rearrange(by, "B L chan -> (B chan) L 1")
+                feats_part = feats.clone()
+                feats_part[:, -self.prediction_length:, -1] = 0.0
+                x_masked = x_full.clone()
+                x_masked[:, -self.prediction_length:, :] = 0.0  # mask out the prediction part
+                tk = torch.zeros(x_masked.size(0), dtype=torch.long, device=device)
+                if dm == "conditional":
+                    pred_d = cond_vali(pl_module, x_masked, feats,self.guide)
+                elif dm == "autoregressive":
+                        # feats = feats.to(dtype=pl_module.dtype, device=device) if feats is not None else None
+                        # x_masked = x_masked.to(dtype=pl_module.dtype, device=device)
+                        pred_d = ar_vali(pl_module, x_masked, feats_part)
+                else:
+                    raise ValueError(f"Unknown diffusion mode: {dm}")
                 # --- pretrain-only AE baseline ---
-                z_p, *_ = pl_module.encoder(x_p, t=t0, features=feats)
-                out_p   = pl_module.decoder(z_p, feats)
-                pred_p  = out_p[:, -self.prediction_length:, :].cpu().numpy()
+                z_k, *enc_k = pl_module.encoder(x_masked, t=tk, features=feats_part)
+                pred_p = pl_module.decoder(z_k, feats_part)
 
                 # --- full-input AE baseline ---
-                feats_f = feats.clone()
-                feats_f[:, -self.prediction_length:, -1] = 1.0
-                z_f, *_ = pl_module.encoder(x_f, t=t0, features=feats_f)
-                out_f   = pl_module.decoder(z_f, feats_f)
-                pred_f  = out_f[:, -self.prediction_length:, :].cpu().numpy()
+                z_f, *_ = pl_module.encoder(x_full, t=tk, features=feats)
+                pred_f   = pl_module.decoder(z_f, feats)
 
-                # --- true values ---
-                true =  by[:, -self.prediction_length:, :].permute(0,2,1).reshape(B*C, self.prediction_length, 1)
-                true = true[:, -self.prediction_length:, :].cpu().numpy()
+                all_diff.append(pred_d[:, -self.prediction_length:, :])
+                all_pre.append(pred_p[:, -self.prediction_length:, :])
+                all_full.append(pred_f[:, -self.prediction_length:, :])
+                all_true.append(true)
 
-            all_diff.append(pred_d)
-            all_pre.append(pred_p)
-            all_full.append(pred_f)
-            all_true.append(true)
+            Yd = torch.cat(all_diff, dim=0)  # on GPU
+            Yp = torch.cat(all_pre, dim=0)
+            Yf = torch.cat(all_full, dim=0)
+            Yt = torch.cat(all_true, dim=0)
 
-        Yd = np.concatenate(all_diff, axis=0)
-        Yp = np.concatenate(all_pre,  axis=0)
-        Yf = np.concatenate(all_full, axis=0)
-        Yt = np.concatenate(all_true,axis=0)
-
-        def log(name, Y):
-            mae, mse, *_ = metric(Y, Yt)
-            print(f"[Epoch {epoch}] {name:15s} ⇒ MSE={mse:.4f}, MAE={mae:.4f}")
+        def log(name, Yd, Yt):
+            mae_d = torch.mean(torch.abs(Yd - Yt))
+            mse_d = torch.mean((Yd - Yt) ** 2)
+            print(f"[Epoch {epoch}] {name:15s} ⇒ MSE={mse_d:.4f}, MAE={mae_d:.4f}")
             if isinstance(trainer.logger, WandbLogger):
                 trainer.logger.experiment.log({
-                    f"{name}_mse": mse,
-                    f"{name}_mae": mae,
+                    f"{name}_mse": mse_d,
+                    f"{name}_mae": mae_d,
                     "epoch": epoch,
                 })
-
         # label for the diffusion/AR curve
         diff_label = "conditional" if dm=="conditional" else "autoregressive"
-        log(diff_label, Yd)
-        log("Pretrain_AE",  Yp)
-        log("FullInput_AE", Yf)
-
+        log(diff_label, Yd, Yt)
+        log("Pretrain_AE",  Yp, Yt)
+        log("FullInput_AE", Yf, Yt)
         pl_module.train()
 
 def to_device(batch, device):

@@ -1301,7 +1301,7 @@ def Figure_3_plot_diffusion(
         f_denoised = sb * (f_noisy - bet * eps_pred / som)  # [T, D]
         f_noisy_dict[t] = f_noisy.unsqueeze(0)[0,:,0].cpu().numpy()  # channel 0
         f_denoisy_dict[t] = f_denoised[0,:,0].cpu().numpy()
-        print('t', t, 'f_noisy', f_noisy.shape, 'f_denoised', f_denoised.shape)
+        # print('t', t, 'f_noisy', f_noisy.shape, 'f_denoised', f_denoised.shape)
         # decode reconstruction
         z_pred, pi, mu_flat, logvar_flat, comp_idx = model.ssm_to_latent(f_denoised)
         z_noise, pi_noise, mu_flat_noise, logvar_flat_noise, comp_idx_noise = model.ssm_to_latent(f_noisy.unsqueeze(0)) 

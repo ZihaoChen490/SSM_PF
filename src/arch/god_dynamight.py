@@ -473,13 +473,6 @@ class god_dynamight(pl.LightningModule):
         
         return sqrt_alphas_cumprod_t * z_start + sqrt_one_minus_alphas_cumprod_t * noise
 
-    # def on_train_batch_start(self,data,idx):
-    #     # if we’re still in the “freeze” period, lock them
-    #     if self.current_epoch < self.freeze_epochs:
-    #         self.freeze_encoder_decoder()
-    #     # as soon as we hit freeze_epochs, unlock them once
-    #     elif self.current_epoch == self.freeze_epochs:
-    #         self.unfreeze_encoder_decoder()
             
                 
     def p_losses_cond(
