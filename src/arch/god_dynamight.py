@@ -203,7 +203,7 @@ class god_dynamight(pl.LightningModule):
         else:  # transformer
             Enc = TransformerEncoder
             self.encoder = Enc(**enc_kwargs)
-        self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=init_skip,    )
+        self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=True,    )
         # self.discriminator = TransformerDiscriminator(
         #     input_size=self.num_channels,                   # Dimension of the input
         #     context_length=self.context_length,    # Length of the past context

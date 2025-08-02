@@ -176,10 +176,6 @@ def Figure_2_plot_pretrain(
     """
     Updated pretrain visualization for the new batch format.
     """
-    import matplotlib.pyplot as plt
-    from pathlib import Path
-    import wandb
-
     # window lengths
     L_ctx = model.context_length
     L_pred = model.prediction_length
@@ -214,7 +210,6 @@ def Figure_2_plot_pretrain(
             _, mu_masked, log_var_masked = out_masked
             mu_masked = mu_masked.unsqueeze(2)      # [B,T,1,D]
             log_var_masked = log_var_masked.unsqueeze(2) # [B,T,1,D]
-            pi_masked = torch.ones(B, T, 1, device=device) / 1.0
         else:
             # encoder returned (z, pi, mu, log_var, comp_idx)
             z, pi, mu, log_var, comp_idx = out
