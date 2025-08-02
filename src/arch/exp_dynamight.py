@@ -440,10 +440,10 @@ class ExpDynamight(god_dynamight):
                 print(
                      "[DEBUG] x_recon_k stats:",
                      {
-                         "mean": x_recon_k.mean().item(),
-                         "max": x_recon_k.max().item(),
-                         "min": x_recon_k.min().item(),
-                         "std": x_recon_k.std().item(),
+                        #  "mean": x_recon_k.mean().item(),
+                        #  "max": x_recon_k.max().item(),
+                        #  "min": x_recon_k.min().item(),
+                        #  "std": x_recon_k.std().item(),
                          "mask_prob": self.mask_prob(),
                          "epoch_improve": self._epochs_since_improve,
                      },
@@ -1300,7 +1300,7 @@ class ExpDynamight(god_dynamight):
         T = float(self.trainer.max_epochs)
 
         # 1) compute a base floor from your schedule
-        no_mask_end = 0.10 * T
+        no_mask_end = 0.30 * T
         ramp_end    = 0.90 * T
         plateau_end = 0.90 * T
         end_mask    = 0.60

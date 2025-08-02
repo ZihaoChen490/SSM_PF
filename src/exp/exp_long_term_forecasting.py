@@ -337,7 +337,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # ─── 5) Devices & Strategy ─────────────────────────────────────────────────
         if self.args.device_config.use_multi_gpu:
             devices = len(self.args.device_config.devices.split(","))
-            strategy = "ddp"
+            strategy = "ddp_find_unused_parameters_true"
         else:
             devices = [int(self.args.device_config.device.split(":")[-1])]
             # strategy = None

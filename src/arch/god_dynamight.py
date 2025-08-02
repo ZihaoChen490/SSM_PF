@@ -16,7 +16,7 @@ import pytorch_lightning as pl
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 from src.utils.tools import lagged_sequence_values, FeatureEmbedder, time_features_from_frequency_str
 from src.arch.discriminator import DynamightDisciminator,TransformerDiscriminator
-from src.arch.encoder import DynamightEncoder , DPVAEEncoder, DynamightGaussianEncoder, TransformerEncoder
+from src.arch.encoder import DynamightEncoder , DPVAEEncoder, DynamightGaussianEncoder, TransformerEncoder, EnhancedDPVAEEncoder
 from src.arch.denoiser import DynamightDenoiser
 from src.arch.decoder import TimeSeriesTransformer
 
@@ -26,7 +26,7 @@ from src.diff_configs import backbone_map, encoder_default_kwargs
 import math
 registry = {
     "mixture":    DynamightEncoder,
-    "dpvae":      DPVAEEncoder,
+    "dpvae":      EnhancedDPVAEEncoder,
     "transformer": TransformerEncoder,
 }
 
@@ -194,7 +194,7 @@ class god_dynamight(pl.LightningModule):
                 num_features=num_features,
                 init_skip=True)
         elif encoder_type == "dpvae":
-            Enc = DPVAEEncoder
+            Enc = EnhancedDPVAEEncoder
             self.encoder = Enc(
                 **backbone_parameters,
                 num_features=num_features,

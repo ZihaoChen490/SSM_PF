@@ -16,7 +16,9 @@ except ImportError:
 from src.arch.s4 import S4
 from src.arch.StateSpaceModel import BackboneModel
 from torch.distributions import Categorical
-
+from src.arch.layers.MCD import MCD
+from src.arch.layers.SEBlock import SEBlock
+from src.arch.layers.Attention import MultiHeadSelfAttention
 
 MAX_V = 1.0 - 1e-3
 MAX_AB = 10  # or some reasonable upper‐bound for a,b
@@ -24,6 +26,151 @@ EPS = 1e-3
 LOGIT_CLAMP = 10.0     # avoid extreme logits
 MU_CLAMP = 1e2         # reasonable bound on means
 LOGVAR_CLAMP = 8.0     # keep log-variance in [–16, +8
+
+
+
+class EnhancedDPVAEEncoder(nn.Module):
+    def __init__(
+        self,
+        input_dim,
+        hidden_dim,
+        output_dim,
+        step_emb,
+        num_residual_blocks,
+        num_features,
+        residual_block="s4",
+        dropout=0.0,
+        init_skip=True,
+        num_components=5,
+        stick_alpha=1.0,
+        use_attention=False,
+        attn_heads=4,
+        se_ratio=1,
+    ):
+        super().__init__()
+        self.K = num_components
+        self.alpha = stick_alpha
+
+        # 1) SSM backbone (as before)
+        self.main_backbone = BackboneModel(
+            input_dim, hidden_dim, output_dim,
+            step_emb, num_residual_blocks, num_features,
+            residual_block, dropout, init_skip=init_skip
+        )
+
+        # 2) D-PAD style preprocessor: IMFs via MCD + gating
+        self.mcd = MCD(K_IMP=self.K, kernel_size=(1,3), soft_max=True, beta=20)
+        # gating network over IMFs: input (B, N, K, T) -> logits for combining
+        self.branch_select = nn.Sequential(
+            nn.Conv1d(output_dim * self.K, hidden_dim, kernel_size=1),  # fuse flattened IMFs
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden_dim, self.K),
+        )
+
+        # 3) optional self-attention over time/components
+        self.use_attention = use_attention
+        if use_attention:
+            # adapt attention to the backbone output size
+            self.attn = MultiHeadSelfAttention(
+                dim_in=output_dim,
+                dim_k=output_dim,
+                dim_v=output_dim,
+                num_heads=attn_heads,
+            )
+
+        # 4) SE recalibration on mixture components (operates on [B, T, K, D] style)
+        self.se_block = SEBlock(mode="avg", K_IMP=self.K, ratio=se_ratio)
+
+        # 5) Kumaraswamy stick-breaking parameters and Gaussian heads (like original, but deeper)
+        hidden = max(output_dim, 4 * self.K)
+        self.v_a = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, self.K),
+        )
+        self.v_b = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, self.K),
+        )
+        self.mu_linear = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, self.K * output_dim),
+        )
+        self.logvar_linear = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, self.K * output_dim),
+        )
+
+    def forward(self, x, t, features=None):
+        """
+        x: (B, T, C)
+        returns: z, pi, mu_flat, logvar_flat, comp_idx (same interface as original)
+        """
+        B, T, C = x.shape  # C==input_dim
+
+        # --- 1) backbone SSM representation ---
+        ssm = self.main_backbone(x, t, features)  # [B, T, D]
+
+        # --- 2) D-PAD style decomposition on ssm: generate IMFs and fuse via gating ---
+        # Here we treat ssm as the signal to decompose; MCD expects (B,N,K,T), so reshape if needed.
+        # For simplicity assume N=1 (if your ssm has shape B,T,D you can expand/truncate accordingly)
+        # Expand to (B, 1, K, T) by projecting ssm per component
+        # A lightweight way: tile ssm into K and treat as the IMFs, then gate
+        imf_raw = ssm.unsqueeze(2).expand(B, T, self.K, -1)  # (B, T, K, D)
+        # Apply SEBlock: expects (B, N, K, T); here treat D as T for calibration, transpose as needed.
+        # We'll transpose to (B, 1, K, T) by collapsing latent dim
+        # Simplify: average over latent dimension to get (B, 1, K, T)
+        imf_summary = imf_raw.mean(-1).unsqueeze(1)  # (B,1,K,T)
+        calibrated = self.se_block(imf_summary)  # (B,1,K,T)
+        # squeeze back and re-expand to match ssm shape
+        weights = calibrated.squeeze(1).unsqueeze(-1)  # (B, K, 1)
+        # Weighted combination of the K pseudo-IMFs (here just ssm repeated)
+        ssm_fused = (imf_raw.permute(0,1,2,3) * weights.unsqueeze(1)).sum(2)  # (B,T,D)
+
+        # optionally apply self-attention over time
+        if self.use_attention:
+            # attention expects shape (B, N, K, dim_in). We can treat time as K dimension and no extra N.
+            # reshape: (B, 1, T, D) -> apply attention, then squeeze back
+            att_in = ssm_fused.unsqueeze(1)  # (B,1,T,D)
+            att_out = self.attn(att_in)  # returns (B,1,T,D)
+            ssm_final = att_out.squeeze(1)  # (B,T,D)
+        else:
+            ssm_final = ssm_fused  # (B,T,D)
+
+        # --- 3) Kumaraswamy + mixture gaussian parameterization ---
+        a = F.softplus(self.v_a(ssm_final))  # [B,T,K]
+        b = F.softplus(self.v_b(ssm_final))  # [B,T,K]
+        u = torch.rand_like(a)
+        v = (1 - u.pow(1.0 / b)).pow(1.0 / a)  # Kumar(a,b) samples
+        one_minus_v = 1 - v
+        cumprod = torch.cumprod(one_minus_v, dim=-1)
+        pad = torch.ones(B, T, 1, device=ssm_final.device, dtype=ssm_final.dtype)
+        denom = torch.cat([pad, cumprod[..., :-1]], dim=-1)
+        pi = v * denom
+        pi = pi / pi.sum(dim=-1, keepdim=True)
+
+        # Gaussian parameters
+        latent_dim = ssm_final.size(-1)
+        mu_flat = self.mu_linear(ssm_final).view(B, T, self.K, latent_dim)
+        logvar_flat = self.logvar_linear(ssm_final).view(B, T, self.K, latent_dim)
+        logvar_flat = torch.clamp(logvar_flat, min=-32.0, max=32.0)
+        std_flat = (0.5 * logvar_flat).exp()
+
+        # sample component indices
+        comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
+        idx = comp_idx.unsqueeze(-1).unsqueeze(-1).expand(B, T, 1, latent_dim)
+        chosen_mu = torch.gather(mu_flat, 2, idx).squeeze(2)  # [B,T,D]
+        chosen_std = torch.gather(std_flat, 2, idx).squeeze(2)  # [B,T,D]
+        eps = torch.randn_like(chosen_std)
+        z = chosen_mu + chosen_std * eps  # reparameterized sample
+
+        return z, pi, mu_flat, logvar_flat, comp_idx
+    
+    
+
 
 class DynamightGaussianEncoder(nn.Module):
     def __init__(
@@ -355,7 +502,6 @@ class DPVAEEncoder(nn.Module):
         z          = chosen_mu + chosen_std * eps
 
         return z, pi, mu_flat, logvar_flat, idx
-
 
 
 
