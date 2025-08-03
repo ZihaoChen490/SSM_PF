@@ -9,6 +9,7 @@ import wandb
 import pytorch_lightning as pl
 from lightning.pytorch.callbacks import ModelCheckpoint
 from pytorch_lightning.callbacks.early_stopping import EarlyStopping as PLEarlyStopping
+import lightning
 
 from src.exp.exp_basic import Exp_Basic  # adjust import if path differs
 from src.utils.data_utils import data_provider  # ensure this is the correct import
@@ -21,6 +22,7 @@ from src.data.data_factory import data_provider
 from src.arch.god_dynamight import god_dynamight
 from src import diff_configs
 from src.arch.exp_dynamight import ExpDynamight
+from src.arch.exp_dynamight_classification import ExpDynamightClassification
 from src.callback import  EvalExpPretrainCallback, EvalDiffusionCallback, NanRollbackCallback
 from src.utils.dtw_metric import accelerated_dtw
 from src.exp.diff_validation import no_latent_vali, cond_vali, ar_vali
@@ -37,15 +39,14 @@ import pathlib
 torch.serialization.add_safe_globals([pathlib.PosixPath])
 import shutil
 from datetime import datetime
-import lightning
 from typing import Any, Dict, Tuple
 
 
 class Exp_Classification(Exp_Basic):
     def __init__(self, args):
         self.precision_mode = args.train.precision_mode
-        # super(Exp_Classification, self).__init__(args)
-        super().__init__(args)
+        super(Exp_Classification, self).__init__(args)
+        #super().__init__(args)
         self.precision_map = {
             "float32": 32,     # plain fp32
             "float64": 64,     # full fp64
@@ -261,7 +262,7 @@ class Exp_Classification(Exp_Basic):
                 use_lags   = self.args.model.params.use_lags,
             )
         else:
-            ModelClass = ExpDynamight
+            ModelClass = ExpDynamightClassification
             extras = dict(
                 model_type   = "exp_dynamight",
                 num_features = self.args.num_features,
@@ -401,10 +402,10 @@ class Exp_Classification(Exp_Basic):
         Unified training for pretrain, diffusion, and finetune modes
         """
         # ─── 1) Data ────────────────────────────────────────────────────────────────
-        _, train_loader = self._get_data("train")
-        val_dataset, val_loader = self._get_data("val")
+        _, train_loader = self._get_data("TRAIN")
+        val_dataset, val_loader = self._get_data("TEST")
         if self.args.train.use_validation_set:
-            test_dataset, test_loader = self._get_data("test")
+            test_dataset, test_loader = self._get_data("TEST")
         else:
             test_loader = None
         val_loader   = val_loader if self.args.train.use_validation_set else None
@@ -464,12 +465,7 @@ class Exp_Classification(Exp_Basic):
             # finetune always loads a diffusion ckpt
             resume_ckpt = str(ckpt_pattern_dif).format(load_diff_epoch - 1)
             print(f"[Train] will resume diffusion (for finetune) from: {resume_ckpt}")
-
-        # callbacks
-        cbs = [ NanRollbackCallback(
-            warmup_epochs=3,
-            monitor = "val_pretrain_loss" if mode=="pretrain" else "val_diffusion_loss"
-        ) ]
+        cbs = []
         if self.args.train.use_validation_set:
             EvalCB = EvalDiffusionCallback if mode == "diffusion" else EvalExpPretrainCallback
             cbs.append(EvalCB(
@@ -481,13 +477,13 @@ class Exp_Classification(Exp_Basic):
                                 save_dir=self.save_dir,
                                 mode=mode,
                                 test_data=val_dataset,))
-        ckpt_cb = ModelCheckpoint(
-            dirpath=self.save_dir,
-            filename=f"{mode}-best",
-            monitor=monitor, mode='min', save_top_k=1,
-            verbose=True, )
-        #cbs += [ckpt_cb, RichProgressBar()]
-        cbs += [ckpt_cb]
+        # ckpt_cb = ModelCheckpoint(
+        #     dirpath=self.save_dir,
+        #     filename=f"{mode}-best",
+        #     monitor=monitor, mode='min', save_top_k=1,
+        #     verbose=True, )
+        # #cbs += [ckpt_cb, RichProgressBar()]
+        # cbs += [ckpt_cb]
         if self.args.train.use_amp:
             early_cb = PLEarlyStopping(
                 monitor=monitor,
@@ -647,7 +643,7 @@ class Exp_Classification(Exp_Basic):
 
     def test(self, mode: str = 'pretrain') -> dict[str, float]:
         # load data
-        test_data, test_loader = self._get_data('test')        
+        test_data, test_loader = self._get_data('TEST')        
         ds = self.args.data.dataset.lower()
         large = ds in {'traffic', 'electricity', 'weather', 'exchange'}
         # 2) find all checkpoints
@@ -751,7 +747,6 @@ class Exp_Classification(Exp_Basic):
         #cbs = [RichProgressBar()]
         trainer = pl.Trainer(
             default_root_dir=self.save_dir,
-            #callbacks=cbs,
             accelerator='gpu' if torch.cuda.is_available() else None,
             devices=(len(self.args.device_config.devices.split(',')) 
                      if self.args.device_config.use_multi_gpu 

@@ -164,35 +164,29 @@ class ExpDynamight(god_dynamight):
         TensorType["bs", "pred_len", "chan"],
         Optional[TensorType["bs", "pred_len", "f_dim"]],
     ]:
-        bx, by, bxm, bym = (b.to(self.device) for b in batch)
-
-        # 1) cast to model dtype
-        model_dtype = next(self.parameters()).dtype
-        bx = bx.to(model_dtype)
-        by = by.to(model_dtype)
-
+        if len(batch) == 4:
+            bx, by, bxm, bym = (b.to(self.device) for b in batch)
+            base_feats = torch.cat([bxm, bym], dim=1)
+            P = bym.shape[1]
+        elif len(batch) == 3:
+            bx, by, base_feats = (b.to(self.device) for b in batch)
+            bym = None
+            return bx, by, base_feats
         # 2) if no extra “mask‐channel” features are needed, return early
         if not self.use_features or bxm is None:
             return bx, by, None
-
-        bxm = bxm.to(model_dtype)
-        bym = bym.to(model_dtype)
-
         # 3) concatenate dynamic features along sequence lenght dimension
-        base_feats = torch.cat([bxm, bym], dim=1)
+        
         B, CTX, _ = bxm.shape
-        P = bym.shape[1]
+        
         if mask:
             # context = 1, future = 0
-            ctx_mask = torch.ones((B, CTX, 1), device=bx.device, dtype=model_dtype)
-            ftr_mask = torch.zeros((B, P, 1), device=bx.device, dtype=model_dtype)
+            ctx_mask = torch.ones((B, CTX, 1), device=bx.device)
+            ftr_mask = torch.zeros((B, P, 1), device=bx.device)
             mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1)
         else:
             L = CTX + P
-            mask_feat = torch.ones((B, L, 1), device=bx.device, dtype=model_dtype)
-
-        # 4) append mask as an extra feature column if num_features == 5,
-        #    otherwise leave base_feats as is
+            mask_feat = torch.ones((B, L, 1), device=bx.device)
         if self.num_features == 4:
             feats = base_feats
         else:  # num_features == 5
@@ -402,6 +396,7 @@ class ExpDynamight(god_dynamight):
 
             # encode & decode
             tk = torch.zeros((x_masked.size(0),), dtype=torch.long, device=x.device)
+            print(f"[DEBUG] x_masked shape: {x_masked.shape}, tk shape: {tk.shape}")
             z_k = self.encoder(x, t=tk, features=all_feats)[0]
             x_recon_k = self.decoder(z_k, feats)
             z_masked_k = self.encoder(x_masked, t=tk, features=feats)[0]
