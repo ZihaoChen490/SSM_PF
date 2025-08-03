@@ -26,7 +26,8 @@ from src.diff_configs import backbone_map, encoder_default_kwargs
 import math
 registry = {
     "mixture":    DynamightEncoder,
-    "dpvae":      EnhancedDPVAEEncoder,
+    "dpvae":      DPVAEEncoder,
+    "dpvae1":    EnhancedDPVAEEncoder,
     "transformer": TransformerEncoder,
 }
 
@@ -194,6 +195,13 @@ class god_dynamight(pl.LightningModule):
                 num_features=num_features,
                 init_skip=True)
         elif encoder_type == "dpvae":
+            Enc = DPVAEEncoder
+            self.encoder = Enc(
+                **backbone_parameters,
+                num_features=num_features,
+                init_skip=True,
+                num_components = num_components,)
+        elif encoder_type == "dpvae1":
             Enc = EnhancedDPVAEEncoder
             self.encoder = Enc(
                 **backbone_parameters,
