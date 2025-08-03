@@ -233,10 +233,10 @@ class EvalDiffusionCallback(Callback):
 
     def on_train_epoch_end(self, trainer, pl_module):
         # match model dtype/device
-        device = pl_module.device
-        model_dtype = next(pl_module.encoder.parameters()).dtype
-        pl_module.eval()
-        torch.set_default_dtype(model_dtype)
+        # device = pl_module.device
+        # model_dtype = next(pl_module.encoder.parameters()).dtype
+        # pl_module.eval()
+        # torch.set_default_dtype(model_dtype)
 
         # if self.use_latent_guidance:
         #     self.guide = LatentGuidance(
@@ -259,66 +259,66 @@ class EvalDiffusionCallback(Callback):
         if self.mode == "diffusion":
             ckpt_path = save_dir / f"{self.mode}_{pl_module.diffusion_mode}-epoch={epoch:02d}.ckpt"
             trainer.save_checkpoint(str(ckpt_path))
-        pl_module.eval()
-        device = pl_module.device
+        # pl_module.eval()
+        # device = pl_module.device
 
-        all_diff, all_pre, all_full, all_true = [], [], [], []
-        with torch.inference_mode():
-            for i, batch in enumerate(self.test_loader):
-                bx, by, feats = pl_module._extract_features(batch,mask=False)
-                x_full   = torch.cat([bx, by], dim=1)
-                if pl_module.num_channels == 1:
-                    if pl_module.use_features:
-                        feats = repeat(feats, "B L F -> (B C) L F", C=x_full.size(2))
-                    x_full = rearrange(x_full, "B L chan -> (B chan) L 1")
-                    true = rearrange(by, "B L chan -> (B chan) L 1")
-                feats_part = feats.clone()
-                feats_part[:, -self.prediction_length:, -1] = 0.0
-                x_masked = x_full.clone()
-                x_masked[:, -self.prediction_length:, :] = 0.0  # mask out the prediction part
-                tk = torch.zeros(x_masked.size(0), dtype=torch.long, device=device)
-                if dm == "conditional":
-                    pred_d = cond_vali(pl_module, x_masked, feats,self.guide)
-                elif dm == "autoregressive":
-                        # feats = feats.to(dtype=pl_module.dtype, device=device) if feats is not None else None
-                        # x_masked = x_masked.to(dtype=pl_module.dtype, device=device)
-                        pred_d = ar_vali(pl_module, x_masked, feats_part)
-                else:
-                    raise ValueError(f"Unknown diffusion mode: {dm}")
-                # --- pretrain-only AE baseline ---
-                z_k, *enc_k = pl_module.encoder(x_masked, t=tk, features=feats_part)
-                pred_p = pl_module.decoder(z_k, feats_part)
+        # all_diff, all_pre, all_full, all_true = [], [], [], []
+        # with torch.inference_mode():
+        #     for i, batch in enumerate(self.test_loader):
+        #         bx, by, feats = pl_module._extract_features(batch,mask=False)
+        #         x_full   = torch.cat([bx, by], dim=1)
+        #         if pl_module.num_channels == 1:
+        #             if pl_module.use_features:
+        #                 feats = repeat(feats, "B L F -> (B C) L F", C=x_full.size(2))
+        #             x_full = rearrange(x_full, "B L chan -> (B chan) L 1")
+        #             true = rearrange(by, "B L chan -> (B chan) L 1")
+        #         feats_part = feats.clone()
+        #         feats_part[:, -self.prediction_length:, -1] = 0.0
+        #         x_masked = x_full.clone()
+        #         x_masked[:, -self.prediction_length:, :] = 0.0  # mask out the prediction part
+        #         tk = torch.zeros(x_masked.size(0), dtype=torch.long, device=device)
+        #         if dm == "conditional":
+        #             pred_d = cond_vali(pl_module, x_masked, feats,self.guide)
+        #         elif dm == "autoregressive":
+        #                 # feats = feats.to(dtype=pl_module.dtype, device=device) if feats is not None else None
+        #                 # x_masked = x_masked.to(dtype=pl_module.dtype, device=device)
+        #                 pred_d = ar_vali(pl_module, x_masked, feats_part)
+        #         else:
+        #             raise ValueError(f"Unknown diffusion mode: {dm}")
+        #         # --- pretrain-only AE baseline ---
+        #         z_k, *enc_k = pl_module.encoder(x_masked, t=tk, features=feats_part)
+        #         pred_p = pl_module.decoder(z_k, feats_part)
 
-                # --- full-input AE baseline ---
-                z_f, *_ = pl_module.encoder(x_full, t=tk, features=feats)
-                pred_f   = pl_module.decoder(z_f, feats)
+        #         # --- full-input AE baseline ---
+        #         z_f, *_ = pl_module.encoder(x_full, t=tk, features=feats)
+        #         pred_f   = pl_module.decoder(z_f, feats)
 
-                all_diff.append(pred_d[:, -self.prediction_length:, :])
-                all_pre.append(pred_p[:, -self.prediction_length:, :])
-                all_full.append(pred_f[:, -self.prediction_length:, :])
-                all_true.append(true)
+        #         all_diff.append(pred_d[:, -self.prediction_length:, :])
+        #         all_pre.append(pred_p[:, -self.prediction_length:, :])
+        #         all_full.append(pred_f[:, -self.prediction_length:, :])
+        #         all_true.append(true)
 
-            Yd = torch.cat(all_diff, dim=0)  # on GPU
-            Yp = torch.cat(all_pre, dim=0)
-            Yf = torch.cat(all_full, dim=0)
-            Yt = torch.cat(all_true, dim=0)
+        #     Yd = torch.cat(all_diff, dim=0)  # on GPU
+        #     Yp = torch.cat(all_pre, dim=0)
+        #     Yf = torch.cat(all_full, dim=0)
+        #     Yt = torch.cat(all_true, dim=0)
 
-        def log(name, Yd, Yt):
-            mae_d = torch.mean(torch.abs(Yd - Yt))
-            mse_d = torch.mean((Yd - Yt) ** 2)
-            print(f"[Epoch {epoch}] {name:15s} ⇒ MSE={mse_d:.4f}, MAE={mae_d:.4f}")
-            if isinstance(trainer.logger, WandbLogger):
-                trainer.logger.experiment.log({
-                    f"{name}_mse": mse_d,
-                    f"{name}_mae": mae_d,
-                    "epoch": epoch,
-                })
-        # label for the diffusion/AR curve
-        diff_label = "conditional" if dm=="conditional" else "autoregressive"
-        log(diff_label, Yd, Yt)
-        log("Pretrain_AE",  Yp, Yt)
-        log("FullInput_AE", Yf, Yt)
-        pl_module.train()
+        # def log(name, Yd, Yt):
+        #     mae_d = torch.mean(torch.abs(Yd - Yt))
+        #     mse_d = torch.mean((Yd - Yt) ** 2)
+        #     print(f"[Epoch {epoch}] {name:15s} ⇒ MSE={mse_d:.4f}, MAE={mae_d:.4f}")
+        #     if isinstance(trainer.logger, WandbLogger):
+        #         trainer.logger.experiment.log({
+        #             f"{name}_mse": mse_d,
+        #             f"{name}_mae": mae_d,
+        #             "epoch": epoch,
+        #         })
+        # # label for the diffusion/AR curve
+        # diff_label = "conditional" if dm=="conditional" else "autoregressive"
+        # log(diff_label, Yd, Yt)
+        # log("Pretrain_AE",  Yp, Yt)
+        # log("FullInput_AE", Yf, Yt)
+        # pl_module.train()
 
 def to_device(batch, device):
     if torch.is_tensor(batch):
@@ -480,144 +480,144 @@ class EvalExpPretrainCallback(Callback):
         else:
             ckpt_path = save_dir / f"{self.mode}-epoch={epoch:02d}.ckpt"
         trainer.save_checkpoint(str(ckpt_path))
-        device = pl_module.device
-        model_dtype = next(pl_module.encoder.parameters()).dtype
-        pl_module.eval()
-        torch.set_default_dtype(model_dtype)
-        #print(f"Evaluating {self.mode} at epoch {epoch} on {device} with dtype {model_dtype}")
-        # 检查是否是 traffic 或 electricity 数据集
-        dataset_name = self.val_dataset.args.data.dataset        
-        is_large_dataset = dataset_name in ['traffic', 'electricity','weather']
-        if is_large_dataset:
-            return
-        # 推理模式与 test 保持一致
-        test_loader = self.test_loader
-        test_data = getattr(self, "test_data", None)
-        preds, trues = [], []
-        chunk_size = 64
-        with torch.no_grad():
-            for i, batch in enumerate(test_loader):
-                # if self.max_eval_batches is not None and i >= self.max_eval_batches:
-                #     break
-                bx, by, x_mark, y_mark = [a.float().to(device) for a in batch]
-                dec_inp = torch.cat([torch.zeros_like(by[:, -self.prediction_length :, :])], dim=1).to(device)
-                x_in = torch.cat([bx, dec_inp], dim=1)
-                # if pl_module.diffusion_mode == "reconstruction":
-                #     x_in = torch.cat([bx, by], dim=1)
-                B, T, C = x_in.shape
-                if pl_module.num_channels == 1:
-                    x = x_in.permute(0, 2, 1).reshape(B * C, T, 1).to(model_dtype)
-                else:
-                    x = x_in.to(model_dtype)                
-                if not pl_module.use_features:
-                    feats = None
-                else:
-                    feats = torch.cat([x_mark, y_mark], dim=1) 
-                    if pl_module.num_features == 5:
-                        ctx_mask = torch.ones((B, self.context_length, 1), device=bx.device, dtype=model_dtype)
-                        ftr_mask = torch.zeros((B, self.prediction_length, 1), device=bx.device, dtype=model_dtype)
-                        mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1)                    
-                        #features = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])
-                        feats = torch.cat([feats, mask_feat], dim=2)  # now F+1 channels
-                    if pl_module.num_channels == 1:
-                        feats = feats.unsqueeze(1).expand(-1, C, -1, -1)
-                        feats = feats.reshape(B * C, feats.shape[2], feats.shape[3])
-                    feats = feats.to(model_dtype) 
-                # container for this batch
-                # run in channel‐chunks
-                # for start in range(0, C, chunk_size):
-                #     end     = min(C, start + chunk_size)
-                #     B_chunk = (end - start)
+        # device = pl_module.device
+        # model_dtype = next(pl_module.encoder.parameters()).dtype
+        # pl_module.eval()
+        # torch.set_default_dtype(model_dtype)
+        # #print(f"Evaluating {self.mode} at epoch {epoch} on {device} with dtype {model_dtype}")
+        # # 检查是否是 traffic 或 electricity 数据集
+        # dataset_name = self.val_dataset.args.data.dataset        
+        # is_large_dataset = dataset_name in ['traffic', 'electricity','weather']
+        # if is_large_dataset:
+        #     return
+        # # 推理模式与 test 保持一致
+        # test_loader = self.test_loader
+        # test_data = getattr(self, "test_data", None)
+        # preds, trues = [], []
+        # chunk_size = 64
+        # with torch.no_grad():
+        #     for i, batch in enumerate(test_loader):
+        #         # if self.max_eval_batches is not None and i >= self.max_eval_batches:
+        #         #     break
+        #         bx, by, x_mark, y_mark = [a.float().to(device) for a in batch]
+        #         dec_inp = torch.cat([torch.zeros_like(by[:, -self.prediction_length :, :])], dim=1).to(device)
+        #         x_in = torch.cat([bx, dec_inp], dim=1)
+        #         # if pl_module.diffusion_mode == "reconstruction":
+        #         #     x_in = torch.cat([bx, by], dim=1)
+        #         B, T, C = x_in.shape
+        #         if pl_module.num_channels == 1:
+        #             x = x_in.permute(0, 2, 1).reshape(B * C, T, 1).to(model_dtype)
+        #         else:
+        #             x = x_in.to(model_dtype)                
+        #         if not pl_module.use_features:
+        #             feats = None
+        #         else:
+        #             feats = torch.cat([x_mark, y_mark], dim=1) 
+        #             if pl_module.num_features == 5:
+        #                 ctx_mask = torch.ones((B, self.context_length, 1), device=bx.device, dtype=model_dtype)
+        #                 ftr_mask = torch.zeros((B, self.prediction_length, 1), device=bx.device, dtype=model_dtype)
+        #                 mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1)                    
+        #                 #features = features.unsqueeze(1).expand(-1, C, -1, -1).reshape(B * C, features.shape[1], features.shape[2])
+        #                 feats = torch.cat([feats, mask_feat], dim=2)  # now F+1 channels
+        #             if pl_module.num_channels == 1:
+        #                 feats = feats.unsqueeze(1).expand(-1, C, -1, -1)
+        #                 feats = feats.reshape(B * C, feats.shape[2], feats.shape[3])
+        #             feats = feats.to(model_dtype) 
+        #         # container for this batch
+        #         # run in channel‐chunks
+        #         # for start in range(0, C, chunk_size):
+        #         #     end     = min(C, start + chunk_size)
+        #         #     B_chunk = (end - start)
 
-                #     # slice out chunk and reshape to [B*B_chunk, seq, 1]
-                #     x_chunk = x_in[..., start:end]                           # [B, seq, B_chunk]
-                #     if pl_module.num_channels == 1:
-                #         x_chunk = x_chunk.permute(0, 2, 1).reshape(-1, T+0, 1)    # [B*B_chunk, seq, 1]
-                #     # slice true y for this chunk
-                #     y_chunk = by[:, -self.prediction_length:, start:end]     # [B, pred_len, B_chunk]
-                    # prepare features if needed
-                    # if features is not None:
-                    #     if pl_module.num_channels == 1:
-                    #         feats = features.unsqueeze(1).expand(-1, B_chunk, -1, -1)
-                    #         feats = feats.reshape(-1, feats.shape[2], feats.shape[3])           # [B*B_chunk, feat_seq, feat_dim]
-                    #     else:
-                    #         feats = features
-                    # else:
-                    #     feats = None
-                    # time tokens
-                    # Now wrap the actual “encoder→decoder” call in autocast if use_amp=True
-                if trainer.precision == 16:
-                    with torch.cuda.amp.autocast():
-                        if self.mode == "pretrain":
-                            t0 = torch.zeros(x.size(0), dtype=torch.long, device=device)
-                            z, *_ = pl_module.encoder(x, t=t0, features=feats)
-                            out   = pl_module.decoder(z, feats)
-                        else:
-                            dm = pl_module.diffusion_mode
-                            if dm == "autoregressive":
-                                out = ar_vali(pl_module, x, feats)
-                            elif dm in ("conditional", "reconstruction"):
-                                out = cond_vali(pl_module, x, feats)
-                            else:  # "no_latent"
-                                out = no_latent_vali(pl_module, x, feats)
-                else:
-                    # identical logic without autocast()
-                    if self.mode == "pretrain":
-                        t0 = torch.zeros(x.size(0), dtype=torch.long, device=device)
-                        #print(f"x: {x.dtype}, feats: {feats.dtype}, t: {t0.dtype}")
-                        p0 = next(pl_module.encoder.parameters())
-                        #print(f"encoder weight dtype = {p0.dtype}")
-                        z, *_ = pl_module.encoder(x, t=t0, features=feats)
-                        out   = pl_module.decoder(z, feats)
-                    else:
-                        dm = pl_module.diffusion_mode
-                        if dm == "autoregressive":
-                            out = ar_vali(pl_module, x, feats)
-                        elif dm in ("conditional", "reconstruction"):
-                            out = cond_vali(pl_module, x, feats)
-                        else:  # "no_latent"
-                            out = no_latent_vali(pl_module, x, feats)
-                    out = out[:, -self.prediction_length:, :]
-                # reshape back to [B, pred_len, B_chunk]
-                out = out.cpu().numpy().reshape(B, self.prediction_length, C)
-                # out = out.transpose(0,2,1,3).reshape(-1, self.prediction_length, B)
-                by = by.cpu().numpy()                         # [B, pred_len, B_chunk]
-                # batch_preds.append(out)
-                # batch_trues.append(by)
-                # concatenate all channel‐chunks back to [B, pred_len, C]
-                # batch_preds = np.concatenate(batch_preds, axis=-1)
-                # batch_trues = np.concatenate(batch_trues, axis=-1)
-                # inverse‐scale if needed
-                # if test_data and test_data.scale and pl_module.inverse:
-                #     shp = batch_trues.shape
-                #     batch_preds = test_data.inverse_transform(batch_preds.reshape(-1, shp[-1])).reshape(shp)
-                #     batch_trues = test_data.inverse_transform(batch_trues.reshape(-1, shp[-1])).reshape(shp)
+        #         #     # slice out chunk and reshape to [B*B_chunk, seq, 1]
+        #         #     x_chunk = x_in[..., start:end]                           # [B, seq, B_chunk]
+        #         #     if pl_module.num_channels == 1:
+        #         #         x_chunk = x_chunk.permute(0, 2, 1).reshape(-1, T+0, 1)    # [B*B_chunk, seq, 1]
+        #         #     # slice true y for this chunk
+        #         #     y_chunk = by[:, -self.prediction_length:, start:end]     # [B, pred_len, B_chunk]
+        #             # prepare features if needed
+        #             # if features is not None:
+        #             #     if pl_module.num_channels == 1:
+        #             #         feats = features.unsqueeze(1).expand(-1, B_chunk, -1, -1)
+        #             #         feats = feats.reshape(-1, feats.shape[2], feats.shape[3])           # [B*B_chunk, feat_seq, feat_dim]
+        #             #     else:
+        #             #         feats = features
+        #             # else:
+        #             #     feats = None
+        #             # time tokens
+        #             # Now wrap the actual “encoder→decoder” call in autocast if use_amp=True
+        #         if trainer.precision == 16:
+        #             with torch.cuda.amp.autocast():
+        #                 if self.mode == "pretrain":
+        #                     t0 = torch.zeros(x.size(0), dtype=torch.long, device=device)
+        #                     z, *_ = pl_module.encoder(x, t=t0, features=feats)
+        #                     out   = pl_module.decoder(z, feats)
+        #                 else:
+        #                     dm = pl_module.diffusion_mode
+        #                     if dm == "autoregressive":
+        #                         out = ar_vali(pl_module, x, feats)
+        #                     elif dm in ("conditional", "reconstruction"):
+        #                         out = cond_vali(pl_module, x, feats)
+        #                     else:  # "no_latent"
+        #                         out = no_latent_vali(pl_module, x, feats)
+        #         else:
+        #             # identical logic without autocast()
+        #             if self.mode == "pretrain":
+        #                 t0 = torch.zeros(x.size(0), dtype=torch.long, device=device)
+        #                 #print(f"x: {x.dtype}, feats: {feats.dtype}, t: {t0.dtype}")
+        #                 p0 = next(pl_module.encoder.parameters())
+        #                 #print(f"encoder weight dtype = {p0.dtype}")
+        #                 z, *_ = pl_module.encoder(x, t=t0, features=feats)
+        #                 out   = pl_module.decoder(z, feats)
+        #             else:
+        #                 dm = pl_module.diffusion_mode
+        #                 if dm == "autoregressive":
+        #                     out = ar_vali(pl_module, x, feats)
+        #                 elif dm in ("conditional", "reconstruction"):
+        #                     out = cond_vali(pl_module, x, feats)
+        #                 else:  # "no_latent"
+        #                     out = no_latent_vali(pl_module, x, feats)
+        #             out = out[:, -self.prediction_length:, :]
+        #         # reshape back to [B, pred_len, B_chunk]
+        #         out = out.cpu().numpy().reshape(B, self.prediction_length, C)
+        #         # out = out.transpose(0,2,1,3).reshape(-1, self.prediction_length, B)
+        #         by = by.cpu().numpy()                         # [B, pred_len, B_chunk]
+        #         # batch_preds.append(out)
+        #         # batch_trues.append(by)
+        #         # concatenate all channel‐chunks back to [B, pred_len, C]
+        #         # batch_preds = np.concatenate(batch_preds, axis=-1)
+        #         # batch_trues = np.concatenate(batch_trues, axis=-1)
+        #         # inverse‐scale if needed
+        #         # if test_data and test_data.scale and pl_module.inverse:
+        #         #     shp = batch_trues.shape
+        #         #     batch_preds = test_data.inverse_transform(batch_preds.reshape(-1, shp[-1])).reshape(shp)
+        #         #     batch_trues = test_data.inverse_transform(batch_trues.reshape(-1, shp[-1])).reshape(shp)
 
-                preds.append(out)
-                trues.append(by)                
+        #         preds.append(out)
+        #         trues.append(by)                
 
-        preds = np.concatenate(preds, axis=0)   # (N_total, seq_len, 1)
-        trues = np.concatenate(trues, axis=0)   # (M_total, seq_len, C)
+        # preds = np.concatenate(preds, axis=0)   # (N_total, seq_len, 1)
+        # trues = np.concatenate(trues, axis=0)   # (M_total, seq_len, C)
 
-        # number of components / features
-        preds = preds.reshape(-1, self.prediction_length,  C)
-        trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+        # # number of components / features
+        # preds = preds.reshape(-1, self.prediction_length,  C)
+        # trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
 
-        # compute metrics
-        mae, mse, rmse, mape, mspe = metric(preds, trues)
-        print(f"[Epoch {epoch}] {self.mode.upper()} ⇒ MSE={mse:.4f}, MAE={mae:.4f}")
+        # # compute metrics
+        # mae, mse, rmse, mape, mspe = metric(preds, trues)
+        # print(f"[Epoch {epoch}] {self.mode.upper()} ⇒ MSE={mse:.4f}, MAE={mae:.4f}")
 
 
 
-        # log to WandB if available
-        if isinstance(trainer.logger, WandbLogger):
-            trainer.logger.experiment.log({
-                f"{self.mode}_mse": mse,
-                f"{self.mode}_mae": mae,
-                "epoch": epoch,
-            })
+        # # log to WandB if available
+        # if isinstance(trainer.logger, WandbLogger):
+        #     trainer.logger.experiment.log({
+        #         f"{self.mode}_mse": mse,
+        #         f"{self.mode}_mae": mae,
+        #         "epoch": epoch,
+        #     })
 
-        pl_module.train()
+        # pl_module.train()
 
 
 

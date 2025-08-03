@@ -62,18 +62,51 @@ def kl_per_component(mu_all, logvar_all):
                 KL( N(mu,btk, σ²_btk ) ‖ N(0,I) )
     """
     # # KL for each (b,t,k):
-    # kl = 0.5 * (
-    #     logvar_all.exp()       # σ²
-    #     + mu_all.pow(2)        # μ²
-    #     - 1.0                  # −1
-    #     - logvar_all           # −logσ²
-    # ).sum(dim=-1)             # → [B, T, K]
+    kl = 0.5 * (
+        logvar_all.exp()       # σ²
+        + mu_all.pow(2)        # μ²
+        - 1.0                  # −1
+        - logvar_all           # −logσ²
+    ).sum(dim=-1)             # → [B, T, K]
     # average over batch, time, and components
     var = logvar_all.exp()
     kl_var = 0.5 * torch.sum(var - 1 - logvar_all, dim=-1)   # (...), per time & component
-    loss_kl = kl_var.mean()
+    loss_kl = kl_var.mean() + kl.mean()
 
     return loss_kl #kl.mean()
+
+
+# def kl_per_component(mu_all, logvar_all, mean_bound=10.0, var_target=1.0, lambda_mean=1e-2, lambda_var=1e-2):
+#     """
+#     KL divergence from N(mu, sigma^2) to N(0, I) + codebook-style regularization.
+
+#     Args:
+#         mu_all:     [B, T, K, D] - learned means
+#         logvar_all: [B, T, K, D] - learned log-variances
+#         mean_bound: float - bound for mean values (e.g., [-10, 10])
+#         var_target: float - target variance for regularization
+#         lambda_mean: float - weight for mean penalty
+#         lambda_var: float - weight for variance penalty
+
+#     Returns:
+#         scalar loss: average KL + bounded mean + weak variance penalty
+#     """
+#     var_all = logvar_all.exp()
+
+#     # === KL Divergence ===
+#     kl = 0.5 * torch.sum(var_all + mu_all ** 2 - 1 - logvar_all, dim=-1)  # [B, T, K]
+#     kl_mean = kl.mean()
+
+#     # === Regularize Mean to Stay in [-mean_bound, mean_bound] ===
+#     mean_penalty = torch.clamp(torch.abs(mu_all) - mean_bound, min=0.0)
+#     mean_loss = lambda_mean * mean_penalty.pow(2).mean()  # squared overflow
+
+#     # === Regularize Variance to Stay Near 1 ===
+#     var_loss = lambda_var * ((var_all - var_target) ** 2).mean()
+
+#     # === Total Loss ===
+#     loss = kl_mean + mean_loss + var_loss
+#     return loss
 
 class ExpDynamight(god_dynamight):
     def __init__(
@@ -163,22 +196,16 @@ class ExpDynamight(god_dynamight):
         TensorType["bs", "ctx_len", "chan"],
         TensorType["bs", "pred_len", "chan"],
         Optional[TensorType["bs", "pred_len", "f_dim"]],
-    ]:
-        if len(batch) == 4:
-            bx, by, bxm, bym = (b.to(self.device) for b in batch)
-            base_feats = torch.cat([bxm, bym], dim=1)
-            P = bym.shape[1]
-        elif len(batch) == 3:
-            bx, by, base_feats = (b.to(self.device) for b in batch)
-            bym = None
-            return bx, by, base_feats
+    ]:  
+        model_dtype = next(self.encoder.parameters()).dtype
+        bx, by, bxm, bym = (b.to(self.device).to(model_dtype) for b in batch)
         # 2) if no extra “mask‐channel” features are needed, return early
         if not self.use_features or bxm is None:
             return bx, by, None
         # 3) concatenate dynamic features along sequence lenght dimension
-        
+        base_feats = torch.cat([bxm, bym], dim=1)
         B, CTX, _ = bxm.shape
-        
+        P = bym.shape[1]
         if mask:
             # context = 1, future = 0
             ctx_mask = torch.ones((B, CTX, 1), device=bx.device)
@@ -187,6 +214,9 @@ class ExpDynamight(god_dynamight):
         else:
             L = CTX + P
             mask_feat = torch.ones((B, L, 1), device=bx.device)
+
+        # 4) append mask as an extra feature column if num_features == 5,
+        #    otherwise leave base_feats as is
         if self.num_features == 4:
             feats = base_feats
         else:  # num_features == 5
@@ -196,9 +226,9 @@ class ExpDynamight(god_dynamight):
     def training_step(self, batch, batch_idx):
         bx, by, feats = self._extract_features(batch)
         x = torch.cat([bx, by], dim=1)
-        
         if self.use_features and self.num_channels == 1:
             feats = repeat(feats, "B L F -> (B C) L F", C=x.size(2))
+        enc_dtype = next(self.encoder.parameters()).dtype
         opts = self.optimizers()
         # ————————————— pretrain —————————————
         if self.pretrain_mode:
@@ -396,7 +426,7 @@ class ExpDynamight(god_dynamight):
 
             # encode & decode
             tk = torch.zeros((x_masked.size(0),), dtype=torch.long, device=x.device)
-            print(f"[DEBUG] x_masked shape: {x_masked.shape}, tk shape: {tk.shape}")
+            # print(f"[DEBUG] x_masked shape: {x_masked.shape}, tk shape: {tk.shape}")
             z_k = self.encoder(x, t=tk, features=all_feats)[0]
             x_recon_k = self.decoder(z_k, feats)
             z_masked_k = self.encoder(x_masked, t=tk, features=feats)[0]
@@ -639,8 +669,6 @@ class ExpDynamight(god_dynamight):
 
         if self.num_channels == 1:
             x = rearrange(x, "B L chan -> (B chan) L 1")
-
-
         x_masked = x.clone()
         all_feats = feats
         if torch.rand(1).item() < self.mask_prob():
@@ -649,7 +677,6 @@ class ExpDynamight(god_dynamight):
         tk = torch.zeros(x_masked.size(0), dtype=torch.long, device=x.device)
         z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
         x_recon_k = self.decoder(z_k, feats)
-
         # if do_padding:
         #     recon = F.mse_loss(x_recon_k[:, -P:,:], x[:, -P:,:])
         # else:
@@ -657,11 +684,11 @@ class ExpDynamight(god_dynamight):
         # print(f"[DEBUG] recon shape: {x_recon_k.shape}, x shape: {x.shape}, feats shape: {all_feats.shape if all_feats is not None else None}, tk shape: {tk.shape}")
         adv = self._adv_loss(x, x_recon_k, tk, all_feats)
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
-        kl = self._kl_loss(enc_k, mu_k, log_var_k)
-        loss = recon + 0.1* adv #+ 0.0001* kl
+        #kl = self._kl_loss(enc_k, mu_k, log_var_k)
+        loss = recon + 0.1* adv #+ 0.01* kl
         self.log("ae_recon_loss", recon)
         self.log("ae_adv_loss", adv)
-        self.log("ae_kl_loss", kl)
+        #self.log("ae_kl_loss", kl)
         return loss
 
     def _finetune_step(

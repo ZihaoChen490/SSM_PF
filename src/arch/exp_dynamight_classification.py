@@ -55,26 +55,58 @@ class EMA:
         self.update_model_average(ema_model, model)
         self.step += 1
 
-def kl_per_component(mu_all, logvar_all):
-    """
-    mu_all:     [B, T, K, D]
-    logvar_all: [B, T, K, D]
-    returns:    scalar = mean over (b,t,k) of 
-                KL( N(mu,btk, σ²_btk ) ‖ N(0,I) )
-    """
-    # # KL for each (b,t,k):
-    # kl = 0.5 * (
-    #     logvar_all.exp()       # σ²
-    #     + mu_all.pow(2)        # μ²
-    #     - 1.0                  # −1
-    #     - logvar_all           # −logσ²
-    # ).sum(dim=-1)             # → [B, T, K]
-    # average over batch, time, and components
-    var = logvar_all.exp()
-    kl_var = 0.5 * torch.sum(var - 1 - logvar_all, dim=-1)   # (...), per time & component
-    loss_kl = kl_var.mean()
+# def kl_per_component(mu_all, logvar_all):
+#     """
+#     mu_all:     [B, T, K, D]
+#     logvar_all: [B, T, K, D]
+#     returns:    scalar = mean over (b,t,k) of 
+#                 KL( N(mu,btk, σ²_btk ) ‖ N(0,I) )
+#     """
+#     # # KL for each (b,t,k):
+#     # kl = 0.5 * (
+#     #     logvar_all.exp()       # σ²
+#     #     + mu_all.pow(2)        # μ²
+#     #     - 1.0                  # −1
+#     #     - logvar_all           # −logσ²
+#     # ).sum(dim=-1)             # → [B, T, K]
+#     # average over batch, time, and components
+#     var = logvar_all.exp()
+#     kl_var = 0.5 * torch.sum(var - 1 - logvar_all, dim=-1)   # (...), per time & component
+#     loss_kl = kl_var.mean()
 
-    return loss_kl #kl.mean()
+#     return loss_kl #kl.mean()
+
+def kl_per_component(mu_all, logvar_all, mean_bound=10.0, var_target=1.0, lambda_mean=1e-2, lambda_var=1e-2):
+    """
+    KL divergence from N(mu, sigma^2) to N(0, I) + codebook-style regularization.
+
+    Args:
+        mu_all:     [B, T, K, D] - learned means
+        logvar_all: [B, T, K, D] - learned log-variances
+        mean_bound: float - bound for mean values (e.g., [-10, 10])
+        var_target: float - target variance for regularization
+        lambda_mean: float - weight for mean penalty
+        lambda_var: float - weight for variance penalty
+
+    Returns:
+        scalar loss: average KL + bounded mean + weak variance penalty
+    """
+    var_all = logvar_all.exp()
+
+    # === KL Divergence ===
+    kl = 0.5 * torch.sum(var_all + mu_all ** 2 - 1 - logvar_all, dim=-1)  # [B, T, K]
+    kl_mean = kl.mean()
+
+    # === Regularize Mean to Stay in [-mean_bound, mean_bound] ===
+    mean_penalty = torch.clamp(torch.abs(mu_all) - mean_bound, min=0.0)
+    mean_loss = lambda_mean * mean_penalty.pow(2).mean()  # squared overflow
+
+    # === Regularize Variance to Stay Near 1 ===
+    var_loss = lambda_var * ((var_all - var_target) ** 2).mean()
+
+    # === Total Loss ===
+    loss = kl_mean + mean_loss + var_loss
+    return loss
 
 class ExpDynamightClassification(ExpDynamight):
     def __init__(
@@ -150,7 +182,7 @@ class ExpDynamightClassification(ExpDynamight):
         self.use_warmup_padding = use_warmup_padding
         self._pad_epochs_left = warmup_padding_epochs if use_warmup_padding else 0
         self._warmup_padding_epochs = warmup_padding_epochs
-        self.mask_patience = 4
+        self.mask_patience = 3
         self._best_val = float('inf')
         self._epochs_since_improve = 0
         self.current_mask_prob = 0.0
@@ -673,7 +705,7 @@ class ExpDynamightClassification(ExpDynamight):
         adv = self._adv_loss(x, x_recon_k, tk, all_feats)
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
         kl = self._kl_loss(enc_k, mu_k, log_var_k)
-        loss = recon + 0.1* adv #+ 0.0001* kl
+        loss = recon + 0.1* adv + 0.01* kl
         self.log("ae_recon_loss", recon)
         self.log("ae_adv_loss", adv)
         self.log("ae_kl_loss", kl)
@@ -1230,12 +1262,9 @@ class ExpDynamightClassification(ExpDynamight):
         # # 3) clamp to avoid log(0)/log(1)
         # D_real = D_real.clamp(min=eps, max=1.0 - eps)
         # D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
-
         # 4) compute per‐position BCE loss
         # loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
         #loss_D = torch.mean(F.relu(1.0 - D_real)) + torch.mean(F.relu(1.0 + D_fake))
-
-
         return loss
 
     def _kl_loss(self, enc, mu, log_var):
@@ -1310,8 +1339,6 @@ class ExpDynamightClassification(ExpDynamight):
         ramp_end    = 0.90 * T
         plateau_end = 0.90 * T
         end_mask    = 0.60
-        warmdown_min= 0.30
-
         if E < no_mask_end:
             base_p = 0.0
         elif E < ramp_end:
@@ -1320,15 +1347,14 @@ class ExpDynamightClassification(ExpDynamight):
         elif E < plateau_end:
             base_p = end_mask
         else:
-            base_p = end_mask + (warmdown_min - end_mask) * ((E - plateau_end) / (T - plateau_end))
-
+            base_p = 0.3
         # 2) ensure your persistent p never falls below that floor
         self.current_mask_prob = 0.9*self.current_mask_prob + 0.1*base_p
 
         # 3) if you hit patience, bump or cut in half *that* running value
         if self._epochs_since_improve >= self.mask_patience:
             if self.current_mask_prob < 0.7:
-                self.current_mask_prob = min(self.current_mask_prob + 0.03, 1.0)
+                self.current_mask_prob = min(self.current_mask_prob + 0.07, 1.0)
             else:
                 self.current_mask_prob *= 0.25
             self._epochs_since_improve = 0
@@ -1347,7 +1373,7 @@ class ExpDynamightClassification(ExpDynamight):
     def on_validation_epoch_end(self) -> None:
         # --- Pretrain logging & transition ---
         self.diffusion_patience=5
-        self.pretrain_patience =7
+        self.pretrain_patience =5
         if (self.pretrain_mode or self.mode == "pretrain") and self._val_pretrain_losses:
             avg_pre = torch.stack(self._val_pretrain_losses).mean()
             self.log("val_pretrain_loss_epoch", avg_pre, prog_bar=True)

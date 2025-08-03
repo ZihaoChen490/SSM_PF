@@ -413,10 +413,8 @@ from einops import rearrange, repeat
 class Dataset_Custom(Dataset):
     def __init__(self, args, root_path, flag='train', size=None,
                  features='S', data_path='ETTh1.csv',
-                 target='OT', scale=True, timeenc=0, freq='h', seasonal_patterns=None,
-                 channel_group_size: int = 1,):
+                 target='OT', scale=True, timeenc=0, freq='h', seasonal_patterns=None):
         # size [seq_len, label_len, pred_len]
-
         self.args = args
         # info
         if size == None:
@@ -441,93 +439,6 @@ class Dataset_Custom(Dataset):
         self.root_path = root_path
         self.data_path = data_path
         self.__read_data__()
-        # 2) read & preprocess the **full** multivariate series once
-
-        # 3) optional augmentation **only** for train
-        if flag=='train' and args.data.augmentation_ratio>0:
-            X_aug, Y_aug, _ = run_augmentation_single(
-               self.data_x, self.data_y, args
-            )
-            self.data_x, self.data_y = X_aug, Y_aug
-
-        # 4) compute how many sliding windows and channels
-        T_total, C = self.data_x.shape
-        self.N_raw = T_total - self.seq_len - self.pred_len + 1
-        self.C     = C
-
-        # new: group channels into blocks of this size
-        self.group_size   = channel_group_size
-        self.num_groups   = math.ceil(self.C / self.group_size)
-        
-        
-
-    def __len__(self):
-        # total samples = time_windows × channel_groups
-        return self.N_raw * self.num_groups
-        #return self.N_raw * self.C
-
-    # def __getitem__(self, idx):
-    #     # map to window‐index + channel
-    #     wi = idx // self.C
-    #     ch = idx %  self.C
-
-    #     s  = wi
-    #     e  = s + self.seq_len
-    #     r0 = e - self.label_len
-    #     r1 = r0 + self.label_len + self.pred_len
-
-    #     # slice out one channel
-    #     seq_x      = self.data_x[s:e,     ch:ch+1]  # [T,1]
-    #     seq_y      = self.data_y[r0:r1,   ch:ch+1]  # [T+L+P,1]
-    #     seq_x_mark = self.data_stamp[s:e, :]        # [T, F]
-    #     seq_y_mark = self.data_stamp[r0:r1, :]      # [T+L+P, F]
-
-    #     return (
-    #       torch.from_numpy(seq_x),
-    #       torch.from_numpy(seq_y),
-    #       torch.from_numpy(seq_x_mark),
-    #       torch.from_numpy(seq_y_mark),
-    #     )
-
-    def __getitem__(self, idx):
-        # which time‐window
-        wi        = idx // self.num_groups
-        # which channel‐group
-        group_idx = idx %  self.num_groups
-
-        s = wi
-        e = s + self.seq_len
-        r0 = e - self.label_len
-        r1 = r0 + self.label_len + self.pred_len
-
-        # compute channel slice, pad if needed
-        start_ch = group_idx * self.group_size
-        end_ch   = start_ch + self.group_size
-
-        # slice and pad
-        x_chunk = self.data_x[s:e,     start_ch:end_ch]
-        y_chunk = self.data_y[r0:r1,   start_ch:end_ch]
-
-        # if we ran off the end, pad zeros to the right
-        if x_chunk.shape[1] < self.group_size:
-            pad_width = self.group_size - x_chunk.shape[1]
-            x_chunk = np.pad(x_chunk, ((0,0),(0,pad_width)), mode='constant')
-            y_chunk = np.pad(y_chunk, ((0,0),(0,pad_width)), mode='constant')
-
-        # time‐features are the same for every channel
-        seq_x_mark = self.data_stamp[s:e, :]
-        seq_y_mark = self.data_stamp[r0:r1, :]
-
-        # finally, wrap in torch
-        return (
-            torch.from_numpy(x_chunk),      # [seq_len, group_size]
-            torch.from_numpy(y_chunk),      # [label_len+pred_len, group_size]
-            torch.from_numpy(seq_x_mark),   # [seq_len, time_feats]
-            torch.from_numpy(seq_y_mark),   # [label_len+pred_len, time_feats]
-        )
-
-    def inverse_transform(self, data):
-        return self.scaler.inverse_transform(data)
 
     def __read_data__(self):
         self.scaler = StandardScaler()
@@ -581,6 +492,198 @@ class Dataset_Custom(Dataset):
             self.data_x, self.data_y, augmentation_tags = run_augmentation_single(self.data_x, self.data_y, self.args)
 
         self.data_stamp = data_stamp
+
+    def __getitem__(self, index):
+        s_begin = index
+        s_end = s_begin + self.seq_len
+        r_begin = s_end - self.label_len
+        r_end = r_begin + self.label_len + self.pred_len
+
+        seq_x = self.data_x[s_begin:s_end]
+        seq_y = self.data_y[r_begin:r_end]
+        seq_x_mark = self.data_stamp[s_begin:s_end]
+        seq_y_mark = self.data_stamp[r_begin:r_end]
+
+        return seq_x, seq_y, seq_x_mark, seq_y_mark
+
+    def __len__(self):
+        return len(self.data_x) - self.seq_len - self.pred_len + 1
+
+    def inverse_transform(self, data):
+        return self.scaler.inverse_transform(data)
+
+
+# class Dataset_Custom(Dataset):
+#     def __init__(self, args, root_path, flag='train', size=None,
+#                  features='S', data_path='ETTh1.csv',
+#                  target='OT', scale=True, timeenc=0, freq='h', seasonal_patterns=None,
+#                  channel_group_size: int = 1,):
+#         # size [seq_len, label_len, pred_len]
+
+#         self.args = args
+#         # info
+#         if size == None:
+#             self.seq_len = 24 * 4 * 4
+#             self.label_len = 24 * 4
+#             self.pred_len = 24 * 4
+#         else:
+#             self.seq_len = size[0]
+#             self.label_len = size[1]
+#             self.pred_len = size[2]
+#         # init
+#         assert flag in ['train', 'test', 'val']
+#         type_map = {'train': 0, 'val': 1, 'test': 2}
+#         self.set_type = type_map[flag]
+
+#         self.features = features
+#         self.target = target
+#         self.scale = scale
+#         self.timeenc = timeenc
+#         self.freq = freq
+
+#         self.root_path = root_path
+#         self.data_path = data_path
+#         self.__read_data__()
+#         # 2) read & preprocess the **full** multivariate series once
+
+#         # 3) optional augmentation **only** for train
+#         if flag=='train' and args.data.augmentation_ratio>0:
+#             X_aug, Y_aug, _ = run_augmentation_single(
+#                self.data_x, self.data_y, args
+#             )
+#             self.data_x, self.data_y = X_aug, Y_aug
+
+#         # 4) compute how many sliding windows and channels
+#         T_total, C = self.data_x.shape
+#         self.N_raw = T_total - self.seq_len - self.pred_len + 1
+#         self.C     = C
+
+#         # new: group channels into blocks of this size
+#         self.group_size   = channel_group_size
+#         self.num_groups   = math.ceil(self.C / self.group_size)
+        
+        
+
+#     def __len__(self):
+#         # total samples = time_windows × channel_groups
+#         return self.N_raw * self.num_groups
+#         #return self.N_raw * self.C
+
+#     # def __getitem__(self, idx):
+#     #     # map to window‐index + channel
+#     #     wi = idx // self.C
+#     #     ch = idx %  self.C
+
+#     #     s  = wi
+#     #     e  = s + self.seq_len
+#     #     r0 = e - self.label_len
+#     #     r1 = r0 + self.label_len + self.pred_len
+
+#     #     # slice out one channel
+#     #     seq_x      = self.data_x[s:e,     ch:ch+1]  # [T,1]
+#     #     seq_y      = self.data_y[r0:r1,   ch:ch+1]  # [T+L+P,1]
+#     #     seq_x_mark = self.data_stamp[s:e, :]        # [T, F]
+#     #     seq_y_mark = self.data_stamp[r0:r1, :]      # [T+L+P, F]
+
+#     #     return (
+#     #       torch.from_numpy(seq_x),
+#     #       torch.from_numpy(seq_y),
+#     #       torch.from_numpy(seq_x_mark),
+#     #       torch.from_numpy(seq_y_mark),
+#     #     )
+
+#     def __getitem__(self, idx):
+#         # which time‐window
+#         wi        = idx // self.num_groups
+#         # which channel‐group
+#         group_idx = idx %  self.num_groups
+
+#         s = wi
+#         e = s + self.seq_len
+#         r0 = e - self.label_len
+#         r1 = r0 + self.label_len + self.pred_len
+
+#         # compute channel slice, pad if needed
+#         start_ch = group_idx * self.group_size
+#         end_ch   = start_ch + self.group_size
+
+#         # slice and pad
+#         x_chunk = self.data_x[s:e,     start_ch:end_ch]
+#         y_chunk = self.data_y[r0:r1,   start_ch:end_ch]
+
+#         # if we ran off the end, pad zeros to the right
+#         if x_chunk.shape[1] < self.group_size:
+#             pad_width = self.group_size - x_chunk.shape[1]
+#             x_chunk = np.pad(x_chunk, ((0,0),(0,pad_width)), mode='constant')
+#             y_chunk = np.pad(y_chunk, ((0,0),(0,pad_width)), mode='constant')
+
+#         # time‐features are the same for every channel
+#         seq_x_mark = self.data_stamp[s:e, :]
+#         seq_y_mark = self.data_stamp[r0:r1, :]
+
+#         # finally, wrap in torch
+#         return (
+#             torch.from_numpy(x_chunk),      # [seq_len, group_size]
+#             torch.from_numpy(y_chunk),      # [label_len+pred_len, group_size]
+#             torch.from_numpy(seq_x_mark),   # [seq_len, time_feats]
+#             torch.from_numpy(seq_y_mark),   # [label_len+pred_len, time_feats]
+#         )
+
+#     def inverse_transform(self, data):
+#         return self.scaler.inverse_transform(data)
+
+#     def __read_data__(self):
+#         self.scaler = StandardScaler()
+#         df_raw = pd.read_csv(os.path.join(self.root_path,
+#                                           self.data_path))
+
+#         '''
+#         df_raw.columns: ['date', ...(other features), target feature]
+#         '''
+#         cols = list(df_raw.columns)
+#         cols.remove(self.target)
+#         cols.remove('date')
+#         df_raw = df_raw[['date'] + cols + [self.target]]
+#         num_train = int(len(df_raw) * 0.7)
+#         num_test = int(len(df_raw) * 0.2)
+#         num_vali = len(df_raw) - num_train - num_test
+#         border1s = [0, num_train - self.seq_len, len(df_raw) - num_test - self.seq_len]
+#         border2s = [num_train, num_train + num_vali, len(df_raw)]
+#         border1 = border1s[self.set_type]
+#         border2 = border2s[self.set_type]
+
+#         if self.features == 'M' or self.features == 'MS':
+#             cols_data = df_raw.columns[1:]
+#             df_data = df_raw[cols_data]
+#         elif self.features == 'S':
+#             df_data = df_raw[[self.target]]
+
+#         if self.scale:
+#             train_data = df_data[border1s[0]:border2s[0]]
+#             self.scaler.fit(train_data.values)
+#             data = self.scaler.transform(df_data.values)
+#         else:
+#             data = df_data.values
+
+#         df_stamp = df_raw[['date']][border1:border2]
+#         df_stamp['date'] = pd.to_datetime(df_stamp.date)
+#         if self.timeenc == 0:
+#             df_stamp['month'] = df_stamp.date.apply(lambda row: row.month, 1)
+#             df_stamp['day'] = df_stamp.date.apply(lambda row: row.day, 1)
+#             df_stamp['weekday'] = df_stamp.date.apply(lambda row: row.weekday(), 1)
+#             df_stamp['hour'] = df_stamp.date.apply(lambda row: row.hour, 1)
+#             data_stamp = df_stamp.drop(['date'], 1).values
+#         elif self.timeenc == 1:
+#             data_stamp = time_features(pd.to_datetime(df_stamp['date'].values), freq=self.freq)
+#             data_stamp = data_stamp.transpose(1, 0)
+
+#         self.data_x = data[border1:border2]
+#         self.data_y = data[border1:border2]
+
+#         if self.set_type == 0 and self.args.data.augmentation_ratio > 0:
+#             self.data_x, self.data_y, augmentation_tags = run_augmentation_single(self.data_x, self.data_y, self.args)
+
+#         self.data_stamp = data_stamp
     
 
 

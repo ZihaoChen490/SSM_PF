@@ -304,10 +304,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             print(f"[Train] will resume diffusion (for finetune) from: {resume_ckpt}")
 
         # callbacks
-        cbs = [ NanRollbackCallback(
-            warmup_epochs=3,
-            monitor = "val_pretrain_loss" if mode=="pretrain" else "val_diffusion_loss"
-        ) ]
+        # cbs = [ NanRollbackCallback(
+        #     warmup_epochs=3,
+        #     monitor = "val_pretrain_loss" if mode=="pretrain" else "val_diffusion_loss"
+        # ) ]
+        cbs = []
         if self.args.train.use_validation_set:
             EvalCB = EvalDiffusionCallback if mode == "diffusion" else EvalExpPretrainCallback
             cbs.append(EvalCB(
