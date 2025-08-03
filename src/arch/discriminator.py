@@ -149,81 +149,81 @@ class DynamightDisciminator(BackboneModel):
 
         return class_logits, None#class_probs
     
-    def forward(self, input, t, features=None):
-        """
-        Args:
-            input: Tensor of shape [B, L, C] (B=batch, L=sequence length, C=channels)
-            t: Tensor of shape [B] (or similar time indices)
-            features: Optional auxiliary features.
+    # def forward(self, input, t, features=None):
+    #     """
+    #     Args:
+    #         input: Tensor of shape [B, L, C] (B=batch, L=sequence length, C=channels)
+    #         t: Tensor of shape [B] (or similar time indices)
+    #         features: Optional auxiliary features.
         
-        We will separate channels so that the effective input to the backbone becomes:
-            [B * C, L, 1]
-        """
-        B, L, C = input.shape
+    #     We will separate channels so that the effective input to the backbone becomes:
+    #         [B * C, L, 1]
+    #     """
+    #     B, L, C = input.shape
         
-        if self.training:
-            # Create a mask of the same shape as input, with probability p for keeping elements.
-            p_keep = 0.9  # for example, keep 90% of the values
-            mask = (torch.rand_like(input) < p_keep).float()
-            input = input * mask
+    #     if self.training:
+    #         # Create a mask of the same shape as input, with probability p for keeping elements.
+    #         p_keep = 0.9  # for example, keep 90% of the values
+    #         mask = (torch.rand_like(input) < p_keep).float()
+    #         input = input * mask
         
-        # --- Channel Separation ---
-        # Reshape input from [B, L, C] to [B * C, L, 1]
-        input_sep = rearrange(input, 'b l c -> (b c) l 1')
+    #     # --- Channel Separation ---
+    #     # Reshape input from [B, L, C] to [B * C, L, 1]
+    #     input_sep = rearrange(input, 'b l c -> (b c) l 1')
         
-        # Time embeddings: if t is [B] (or [B, ...]), replicate for each channel.
-        t_sep = t.unsqueeze(1).repeat(1, C).reshape(B * C)
+    #     # Time embeddings: if t is [B] (or [B, ...]), replicate for each channel.
+    #     t_sep = t.unsqueeze(1).repeat(1, C).reshape(B * C)
         
-        # Process auxiliary features if provided.
-        if features is not None:
-            # Assume features come in shape [B, L, F]. If these are per-sample features,
-            # replicate them for each channel.
-            features_sep = rearrange(features, 'b l f -> (b) l f')
-            features_sep = features_sep.unsqueeze(1).repeat(1, C, 1, 1).reshape(B * C, L, -1)
-        else:
-            features_sep = None
+    #     # Process auxiliary features if provided.
+    #     if features is not None:
+    #         # Assume features come in shape [B, L, F]. If these are per-sample features,
+    #         # replicate them for each channel.
+    #         features_sep = rearrange(features, 'b l f -> (b) l f')
+    #         features_sep = features_sep.unsqueeze(1).repeat(1, C, 1, 1).reshape(B * C, L, -1)
+    #     else:
+    #         features_sep = None
         
-        # --- Processing through the Backbone ---
-        # Note: self.input_init is defined in BackboneModel.
-        x = self.input_init(input_sep)  # Expected shape: [B * C, L, hidden_dim]
+    #     # --- Processing through the Backbone ---
+    #     # Note: self.input_init is defined in BackboneModel.
+    #     x = self.input_init(input_sep)  # Expected shape: [B * C, L, hidden_dim]
         
-        # Process time embedding.
-        t_emb = self.time_init(self.step_embedding(t_sep))
-        # t_emb should be of shape [B * C, hidden_dim] (or broadcastable later).
+    #     # Process time embedding.
+    #     t_emb = self.time_init(self.step_embedding(t_sep))
+    #     # t_emb should be of shape [B * C, hidden_dim] (or broadcastable later).
         
-        # BackboneModel expects the feature dimension in a specific position.
-        # Here we transpose x from [B * C, L, hidden_dim] to [B * C, hidden_dim, L].
-        x = x.transpose(-1, -2)
-        if features_sep is not None:
-            features_sep = features_sep.transpose(-1, -2)
+    #     # BackboneModel expects the feature dimension in a specific position.
+    #     # Here we transpose x from [B * C, L, hidden_dim] to [B * C, hidden_dim, L].
+    #     x = x.transpose(-1, -2)
+    #     if features_sep is not None:
+    #         features_sep = features_sep.transpose(-1, -2)
         
-        # Pass through the residual blocks.
-        skips = []
-        for layer in self.residual_blocks:
-            x, skip = layer(x, t_emb, features_sep)
-            skips.append(skip)
+    #     # Pass through the residual blocks.
+    #     skips = []
+    #     for layer in self.residual_blocks:
+    #         x, skip = layer(x, t_emb, features_sep)
+    #         skips.append(skip)
         
-        # Aggregate skip connections.
-        skip = torch.stack(skips).sum(0)
-        skip = skip.transpose(-1, -2)  # now [B * C, L, hidden_dim]
-        out = self.out_linear(skip)
+    #     # Aggregate skip connections.
+    #     skip = torch.stack(skips).sum(0)
+    #     skip = skip.transpose(-1, -2)  # now [B * C, L, hidden_dim]
+    #     out = self.out_linear(skip)
         
-        # Optionally add the residual connection.
-        if self.init_skip:
-            out = out + input_sep  # Shapes must match: both [B * C, L, 1]
+    #     # Optionally add the residual connection.
+    #     if self.init_skip:
+    #         out = out + input_sep  # Shapes must match: both [B * C, L, 1]
         
-        # --- Classification ---
-        # Apply the classification layers.
-        class_logits = self.class_linear(out)  # Shape: [B * C, L, 2]
-        #class_probs = self.class_activation(class_logits)  # [B * C, L, 2]
+    #     # --- Classification ---
+    #     # Apply the classification layers.
+    #     class_logits = self.class_linear(out)  # Shape: [B * C, L, 2]
+    #     #class_probs = self.class_activation(class_logits)  # [B * C, L, 2]
         
-        # Optionally, if you wish to reassemble the channel outputs back to the original batch,
-        # you can reshape from [B * C, L, 2] to [B, C, L, 2] or combine channels in another way.
-        # For example:
-        # class_logits = class_logits.reshape(B, C, L, 2)
-        # class_probs = class_probs.reshape(B, C, L, 2)
+    #     # Optionally, if you wish to reassemble the channel outputs back to the original batch,
+    #     # you can reshape from [B * C, L, 2] to [B, C, L, 2] or combine channels in another way.
+    #     # For example:
+    #     # class_logits = class_logits.reshape(B, C, L, 2)
+    #     # class_probs = class_probs.reshape(B, C, L, 2)
         
-        return class_logits, None #class_probs
+    #     return class_logits, None #class_probs
 
 
 

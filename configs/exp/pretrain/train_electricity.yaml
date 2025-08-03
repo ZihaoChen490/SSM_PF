@@ -23,7 +23,7 @@ model:
     warmup_padding_epochs: 3      # number of epochs to apply padding
 
     
-num_features: 4
+num_features: 5
 num_channels: 1
 
 # === Data ===

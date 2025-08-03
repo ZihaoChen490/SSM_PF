@@ -62,18 +62,51 @@ def kl_per_component(mu_all, logvar_all):
                 KL( N(mu,btk, σ²_btk ) ‖ N(0,I) )
     """
     # # KL for each (b,t,k):
-    # kl = 0.5 * (
-    #     logvar_all.exp()       # σ²
-    #     + mu_all.pow(2)        # μ²
-    #     - 1.0                  # −1
-    #     - logvar_all           # −logσ²
-    # ).sum(dim=-1)             # → [B, T, K]
+    kl = 0.5 * (
+        logvar_all.exp()       # σ²
+        + mu_all.pow(2)        # μ²
+        - 1.0                  # −1
+        - logvar_all           # −logσ²
+    ).sum(dim=-1)             # → [B, T, K]
     # average over batch, time, and components
     var = logvar_all.exp()
     kl_var = 0.5 * torch.sum(var - 1 - logvar_all, dim=-1)   # (...), per time & component
-    loss_kl = kl_var.mean()
+    loss_kl = kl_var.mean() + kl.mean()
 
     return loss_kl #kl.mean()
+
+
+# def kl_per_component(mu_all, logvar_all, mean_bound=10.0, var_target=1.0, lambda_mean=1e-2, lambda_var=1e-2):
+#     """
+#     KL divergence from N(mu, sigma^2) to N(0, I) + codebook-style regularization.
+
+#     Args:
+#         mu_all:     [B, T, K, D] - learned means
+#         logvar_all: [B, T, K, D] - learned log-variances
+#         mean_bound: float - bound for mean values (e.g., [-10, 10])
+#         var_target: float - target variance for regularization
+#         lambda_mean: float - weight for mean penalty
+#         lambda_var: float - weight for variance penalty
+
+#     Returns:
+#         scalar loss: average KL + bounded mean + weak variance penalty
+#     """
+#     var_all = logvar_all.exp()
+
+#     # === KL Divergence ===
+#     kl = 0.5 * torch.sum(var_all + mu_all ** 2 - 1 - logvar_all, dim=-1)  # [B, T, K]
+#     kl_mean = kl.mean()
+
+#     # === Regularize Mean to Stay in [-mean_bound, mean_bound] ===
+#     mean_penalty = torch.clamp(torch.abs(mu_all) - mean_bound, min=0.0)
+#     mean_loss = lambda_mean * mean_penalty.pow(2).mean()  # squared overflow
+
+#     # === Regularize Variance to Stay Near 1 ===
+#     var_loss = lambda_var * ((var_all - var_target) ** 2).mean()
+
+#     # === Total Loss ===
+#     loss = kl_mean + mean_loss + var_loss
+#     return loss
 
 class ExpDynamight(god_dynamight):
     def __init__(
@@ -163,33 +196,24 @@ class ExpDynamight(god_dynamight):
         TensorType["bs", "ctx_len", "chan"],
         TensorType["bs", "pred_len", "chan"],
         Optional[TensorType["bs", "pred_len", "f_dim"]],
-    ]:
-        bx, by, bxm, bym = (b.to(self.device) for b in batch)
-
-        # 1) cast to model dtype
-        model_dtype = next(self.parameters()).dtype
-        bx = bx.to(model_dtype)
-        by = by.to(model_dtype)
-
+    ]:  
+        model_dtype = next(self.encoder.parameters()).dtype
+        bx, by, bxm, bym = (b.to(self.device).to(model_dtype) for b in batch)
         # 2) if no extra “mask‐channel” features are needed, return early
         if not self.use_features or bxm is None:
             return bx, by, None
-
-        bxm = bxm.to(model_dtype)
-        bym = bym.to(model_dtype)
-
         # 3) concatenate dynamic features along sequence lenght dimension
         base_feats = torch.cat([bxm, bym], dim=1)
         B, CTX, _ = bxm.shape
         P = bym.shape[1]
         if mask:
             # context = 1, future = 0
-            ctx_mask = torch.ones((B, CTX, 1), device=bx.device, dtype=model_dtype)
-            ftr_mask = torch.zeros((B, P, 1), device=bx.device, dtype=model_dtype)
+            ctx_mask = torch.ones((B, CTX, 1), device=bx.device)
+            ftr_mask = torch.zeros((B, P, 1), device=bx.device)
             mask_feat = torch.cat([ctx_mask, ftr_mask], dim=1)
         else:
             L = CTX + P
-            mask_feat = torch.ones((B, L, 1), device=bx.device, dtype=model_dtype)
+            mask_feat = torch.ones((B, L, 1), device=bx.device)
 
         # 4) append mask as an extra feature column if num_features == 5,
         #    otherwise leave base_feats as is
@@ -202,9 +226,9 @@ class ExpDynamight(god_dynamight):
     def training_step(self, batch, batch_idx):
         bx, by, feats = self._extract_features(batch)
         x = torch.cat([bx, by], dim=1)
-        
         if self.use_features and self.num_channels == 1:
             feats = repeat(feats, "B L F -> (B C) L F", C=x.size(2))
+        enc_dtype = next(self.encoder.parameters()).dtype
         opts = self.optimizers()
         # ————————————— pretrain —————————————
         if self.pretrain_mode:
@@ -215,7 +239,87 @@ class ExpDynamight(god_dynamight):
             opts.zero_grad()
             self.untoggle_optimizer(opts)
             return loss
+        if self.joint_finetune_mode:
+            opt_g, opt_d = opts
+            # ——— Generator update ———
+            self.toggle_optimizer(opt_g)
+            if self.num_channels == 1:
+                x_proc = rearrange(x, "B L chan -> (B chan) L 1")
+            else:
+                x_proc = x
 
+            B = x_proc.size(0)
+            t0 = torch.zeros((B,), dtype=torch.long, device=x_proc.device)
+
+            # Pretrain-style loss (recon + internal adv + KL)
+            pretrain_loss = self._pretrain_step(x_proc, feats, batch_idx)
+
+            # Diffusion/AR loss depending on mode
+            if self.diffusion_mode == "autoregressive":
+                # need the backbone features for AR
+                with torch.inference_mode():
+                    x_masked = x_proc.clone()
+                    x_masked[:, -self.prediction_length :, :] = 0
+                    all_feats = feats
+                    feats_masked = feats.clone()
+                    feats_masked[:, -self.prediction_length:, -1] = 0
+                    f0_real = self.encoder.main_backbone(x_proc, t0, features=all_feats)
+                    f0_masked = self.encoder.main_backbone(x_masked, t0, features=feats_masked)
+                ar_loss = self._ar_step_fixed(f0_real, f0_masked, feats, batch_idx)
+            else:
+                # fallback to conditional / other diffusion
+                ar_loss = self._diffusion_step(x_proc, feats, batch_idx)
+
+            # External adversarial loss on generator output: e.g., reconstruction x_hat
+            # Build fake sample: here using the autoencoder reconstruction as example
+            with torch.inference_mode():
+                x_masked_for_adv = x_proc.clone()
+                x_masked_for_adv[:, -self.prediction_length :, :] = 0
+                if self.num_channels == 1:
+                    feats_for_adv = feats.clone()
+                    feats_for_adv[:, -self.prediction_length:, -1] = 0
+                else:
+                    feats_for_adv = feats
+            z_rec, *enc = self.encoder(x_masked_for_adv, t0, features=feats_for_adv)
+            x_recon = self.decoder(z_rec, feats_for_adv)
+
+            # Discriminator sees real vs fake
+            logits_real, _ = self.discriminator(x_proc, t0, feats)          # real
+            logits_fake, _ = self.discriminator(x_recon, t0, feats_for_adv)  # fake
+            bce = torch.nn.BCEWithLogitsLoss()
+            adv_gen_loss = bce(logits_real, torch.ones_like(logits_real)) + bce(logits_fake, torch.zeros_like(logits_fake))
+            # (Optionally flip labels / use hinge / WGAN variant here)
+
+            # Combine generator losses
+            λ_pre = 1.0
+            λ_diff = 1.0  # tune as needed
+            λ_adv_ext = 0.1  # external adversarial weight (start small)
+            gen_loss = λ_pre * pretrain_loss + λ_diff * ar_loss + λ_adv_ext * adv_gen_loss
+
+            self.manual_backward(gen_loss)
+            opt_g.step()
+            opt_g.zero_grad()
+            self.untoggle_optimizer(opt_g)
+
+            # ——— Discriminator update ———
+            self.toggle_optimizer(opt_d)
+            # Recompute real/fake for discriminator (detach fake)
+            logits_real, _ = self.discriminator(x_proc, t0, feats)
+            logits_fake, _ = self.discriminator(x_recon.detach(), t0, feats_for_adv)
+            loss_d = bce(logits_real, torch.ones_like(logits_real)) + bce(logits_fake, torch.zeros_like(logits_fake))
+            self.manual_backward(loss_d)
+            opt_d.step()
+            opt_d.zero_grad()
+            self.untoggle_optimizer(opt_d)
+
+            # Logging
+            self.log("train/joint_pretrain_loss", pretrain_loss, on_step=True)
+            self.log("train/joint_diff_loss", ar_loss, on_step=True)
+            self.log("train/joint_adv_gen_loss", adv_gen_loss, on_step=True)
+            self.log("train/joint_gen_loss", gen_loss, on_step=True)
+            self.log("train/joint_d_loss", loss_d, on_step=True)
+
+            return gen_loss  # or a dict if Lightning expects
  
         opt_g, opt_d = opts
         # ————————— diffusion + discriminator —————————
@@ -322,6 +426,7 @@ class ExpDynamight(god_dynamight):
 
             # encode & decode
             tk = torch.zeros((x_masked.size(0),), dtype=torch.long, device=x.device)
+            # print(f"[DEBUG] x_masked shape: {x_masked.shape}, tk shape: {tk.shape}")
             z_k = self.encoder(x, t=tk, features=all_feats)[0]
             x_recon_k = self.decoder(z_k, feats)
             z_masked_k = self.encoder(x_masked, t=tk, features=feats)[0]
@@ -357,7 +462,7 @@ class ExpDynamight(god_dynamight):
             # loss = F.mse_loss(x_recon_k, x) #+ F.l1_loss(x_recon_k, x)
             if batch_idx == self._selected_val_batch:            
                 #    mse_map: (B, P, C)
-                mse_map        = (x_recon_k - x)**2
+                mse_map        = (x_forecast_k - x)**2
                 #    flatten P×C and average → (B,)
                 mse_per_sample = mse_map.view(B, -1).mean(dim=1)
                 # 2) Pick the top‐K worst samples in this batch
@@ -386,26 +491,26 @@ class ExpDynamight(god_dynamight):
 
                     # b) prepare a single‐example “batch” for your helpers
                     x_s   = x[sample_idx : sample_idx+1]           # (1, T, C)
-                    xr_s  = x_recon_k[sample_idx : sample_idx+1]   # (1, T, C)
+                    xr_s  = x_forecast_k[sample_idx : sample_idx+1]   # (1, T, C)
                     feats_s = (
                         feats[sample_idx : sample_idx+1]
                         if (feats is not None and self.num_channels==1)
                         else None
                     )
-                    t_s   = torch.zeros(1, dtype=torch.long, device=x.device)
+                    # t_s   = torch.zeros(1, dtype=torch.long, device=x.device)
 
                     # c) log with your usual utilities
-                    meta_pretrain(
-                        self,
-                        x_s,
-                        xr_s,
-                        F.mse_loss(xr_s[:, -P:, :], x_s[:, -P:, :]),
-                        batch,          # you can pass the full batch or drop it here
-                        batch_idx,      # still know which batch it came from
-                        t_s,
-                        features=feats_s,
-                        num=rank + 1,  # pass the rank as num
-                    )
+                    # meta_pretrain(
+                    #     self,
+                    #     x_s,
+                    #     xr_s,
+                    #     F.mse_loss(xr_s[:, -P:, :], x_s[:, -P:, :]),
+                    #     batch,          # you can pass the full batch or drop it here
+                    #     batch_idx,      # still know which batch it came from
+                    #     t_s,
+                    #     features=feats_s,
+                    #     num=rank + 1,  # pass the rank as num
+                    # )
                     Figure_2_plot_pretrain(self, x_s, xr_s, feats_s,worst_idx=rank + 1)
 
             # self.log("val_pretrain_loss", val_loss)
@@ -564,8 +669,6 @@ class ExpDynamight(god_dynamight):
 
         if self.num_channels == 1:
             x = rearrange(x, "B L chan -> (B chan) L 1")
-
-
         x_masked = x.clone()
         all_feats = feats
         if torch.rand(1).item() < self.mask_prob():
@@ -574,18 +677,18 @@ class ExpDynamight(god_dynamight):
         tk = torch.zeros(x_masked.size(0), dtype=torch.long, device=x.device)
         z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
         x_recon_k = self.decoder(z_k, feats)
-
         # if do_padding:
         #     recon = F.mse_loss(x_recon_k[:, -P:,:], x[:, -P:,:])
         # else:
         recon = F.mse_loss(x_recon_k, x) #+ F.l1_loss(x_recon_k, x)
+        # print(f"[DEBUG] recon shape: {x_recon_k.shape}, x shape: {x.shape}, feats shape: {all_feats.shape if all_feats is not None else None}, tk shape: {tk.shape}")
         adv = self._adv_loss(x, x_recon_k, tk, all_feats)
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
-        kl = self._kl_loss(enc_k, mu_k, log_var_k)
-        loss = recon + 0.1* adv + 0.0001* kl
+        #kl = self._kl_loss(enc_k, mu_k, log_var_k)
+        loss = recon + 0.1* adv #+ 0.01* kl
         self.log("ae_recon_loss", recon)
         self.log("ae_adv_loss", adv)
-        self.log("ae_kl_loss", kl)
+        #self.log("ae_kl_loss", kl)
         return loss
 
     def _finetune_step(
@@ -1127,6 +1230,7 @@ class ExpDynamight(god_dynamight):
 
         # # 2) run the discriminator on masked inputs
         #try:
+        # print(f"[DEBUG] _adv_loss: real={real.shape}, fake={fake.shape}, t={t.shape}, feats={feats.shape if feats is not None else None}")
         logits_real, D_real = self.discriminator(real, t, feats)
         logits_fake, D_fake = self.discriminator(fake.detach(), t, feats)
         # except:

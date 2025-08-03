@@ -33,6 +33,9 @@ import pathlib
 
 # Tell torch.load that pathlib.PosixPath is ok to unpickle
 torch.serialization.add_safe_globals([pathlib.PosixPath])
+import shutil
+from datetime import datetime
+
 
 
 class CustomNativeMixedPrecisionPlugin(MixedPrecisionPlugin):
@@ -269,14 +272,19 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             load_diff_epoch = self.args.diffusion.get("load_pretrain", False)
         else:
             raise ValueError(f"Unknown mode: {mode}")
+        # resume_ckpt = None
+        if mode == "pretrain" and not self.args.pretrain.get("load_pretrain_epochs"):
+            # if there's an existing pretrain directory (with best) and we're not explicitly resuming, archive it
+            self._archive_pretrain_dir()
+
         # optional resume-from-pretrain or diffusion checkpoints
         print(f"load_epoch={load_epoch}, load_diff_epochs={load_diff_epoch}, mode={mode}")
-
         resume_ckpt = None
         if mode == "pretrain" and load_epoch:
             # strictly pretrain
             resume_ckpt = str(ckpt_pattern).format(load_epoch - 1)
             print(f"[Train] will resume pretrain from: {resume_ckpt}")
+            self._archive_loaded_pretrain_ckpt_and_metrics(resume_ckpt, mode)
 
         elif mode == "diffusion":
             # try diffusion checkpoint first
@@ -296,10 +304,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             print(f"[Train] will resume diffusion (for finetune) from: {resume_ckpt}")
 
         # callbacks
-        cbs = [ NanRollbackCallback(
-            warmup_epochs=3,
-            monitor = "val_pretrain_loss" if mode=="pretrain" else "val_diffusion_loss"
-        ) ]
+        # cbs = [ NanRollbackCallback(
+        #     warmup_epochs=3,
+        #     monitor = "val_pretrain_loss" if mode=="pretrain" else "val_diffusion_loss"
+        # ) ]
+        cbs = []
         if self.args.train.use_validation_set:
             EvalCB = EvalDiffusionCallback if mode == "diffusion" else EvalExpPretrainCallback
             cbs.append(EvalCB(
@@ -310,7 +319,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                                 eval_every=self.args.train.get("eval_every", 10),
                                 save_dir=self.save_dir,
                                 mode=mode,
-                                test_data=test_dataset,))
+                                test_data=val_dataset,))
         ckpt_cb = ModelCheckpoint(
             dirpath=self.save_dir,
             filename=f"{mode}-best",
@@ -594,3 +603,101 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         raw = trainer.test(self.model, dataloaders=test_loader, verbose=False)
         # strip the 'test/' prefix
         return {k.replace('test/', ''): v for k, v in raw[0].items()}
+
+    def _archive_pretrain_dir(self):
+        pretrain_dir = self.save_dir / "pretrain"
+        if not pretrain_dir.exists():
+            return
+        # Decide archive name with timestamp
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        archive_name = f"pretrain_archive_{ts}"
+        archive_dir = self.save_dir / archive_name
+        shutil.move(str(pretrain_dir), str(archive_dir))
+        # recreate fresh pretrain dir
+        (self.save_dir / "pretrain").mkdir(parents=True, exist_ok=True)
+        print(f"[Train] Archived existing pretrain directory to {archive_dir}")
+
+    def _find_pretrain_best(self):
+        # Prefer current pretrain best
+        current_best = self.save_dir / "pretrain" / "pretrain-best.ckpt"
+        if current_best.exists():
+            return str(current_best)
+        # Fallback: scan archives for any pretrain-best
+        for p in sorted(self.save_dir.glob("pretrain_archive_*"), reverse=True):
+            candidate = p / "pretrain-best.ckpt"
+            if candidate.exists():
+                return str(candidate)
+        return None
+
+    def _archive_loaded_pretrain_ckpt_and_metrics(self, resume_ckpt: str, mode: str):
+        if not resume_ckpt:
+            return
+
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        if mode == "pretrain" and self.args.pretrain.get("load_pretrain_epochs"):
+            epoch = self.args.pretrain.get("load_pretrain_epochs") - 1
+            label = f"pretrain_resume_epoch{epoch}_{ts}"
+        elif mode == "diffusion":
+            label = f"pretrain_for_diffusion_loaded_{ts}"
+        else:
+            label = f"pretrain_archive_{ts}"
+
+        archive_dir = self.save_dir / label
+        archive_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1) Move entire pretrain directory if it exists
+        pretrain_dir = self.save_dir / "pretrain"
+        moved_pretrain = None
+        if pretrain_dir.exists() and pretrain_dir.is_dir():
+            moved_pretrain = archive_dir / "pretrain_full"
+            try:
+                moved_pretrain.mkdir(parents=True, exist_ok=True)
+                resume_path = Path(resume_ckpt).resolve() if resume_ckpt else None
+                for item in pretrain_dir.iterdir():
+                    try:
+                        # skip the checkpoint we’re resuming from so it stays put
+                        if resume_path and item.resolve() == resume_path:
+                            continue
+                        # move everything else into the archive
+                        shutil.move(str(item), str(moved_pretrain / item.name))
+                    except Exception as e_inner:
+                        print(f"[Train] Warning: failed to move {item} into archive: {e_inner}")
+                # if the pretrain dir is now empty (only resume_ckpt was inside), optionally remove it
+                remaining = list(pretrain_dir.iterdir())
+                if len(remaining) == 0:
+                    pretrain_dir.rmdir()
+            except Exception as e:
+                print(f"[Train] Warning: failed to move pretrain contents: {e}")
+
+        # 2) Move pretrain-metrics.csv if present
+        metrics_src = self.save_dir / "pretrain-metrics.csv"
+        if metrics_src.exists():
+            try:
+                target_metrics = archive_dir / "pretrain-metrics.csv"
+                shutil.move(str(metrics_src), str(target_metrics))
+            except Exception as e:
+                print(f"[Train] Warning: failed to move metrics csv to archive: {e}")
+
+        # 3) Move top-level visualizations directory into the archive.
+        # Prefer putting it under pretrain_full if that exists, else root of archive.
+        top_viz = self.save_dir / "visualizations"
+        if top_viz.exists() and top_viz.is_dir():
+            try:
+                if moved_pretrain and (moved_pretrain.exists()):
+                    dest_viz = moved_pretrain / "visualizations"
+                else:
+                    dest_viz = archive_dir / "visualizations"
+                shutil.move(str(top_viz), str(dest_viz))
+            except Exception as e:
+                print(f"[Train] Warning: failed to move top-level visualizations dir: {e}")
+
+        # 4) If resume_ckpt is not inside the moved pretrain_full, move it too for easy reference
+        ckpt_path = Path(resume_ckpt)
+        # If it still exists at its original location (i.e., was outside what we just moved), move it.
+        if ckpt_path.exists():
+            try:
+                shutil.copy(str(ckpt_path), archive_dir / ckpt_path.name)
+            except Exception as e:
+                print(f"[Train] Warning: failed to move resume checkpoint to archive: {e}")
+
+        print(f"[Train] Archived (moved) pretrain history, metrics, visuals, and checkpoint to {archive_dir}")

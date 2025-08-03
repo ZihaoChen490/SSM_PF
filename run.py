@@ -12,6 +12,7 @@ import lightning
 from pytorch_lightning.callbacks.early_stopping import EarlyStopping as PLEarlyStopping
 from pytorch_lightning.callbacks import ModelCheckpoint, RichProgressBar
 from src.exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
+from src.exp.exp_classification import Exp_Classification  # add at top of file
 
 
 def seed_all(seed: int):
@@ -126,6 +127,13 @@ def train_pipeline(cfg: DictConfig, mode: str):
     elif cfg.model.type == 'exp_dynamight':
         # use your Exp wrapper
         print('cfg.model.params')
+        is_classif = cfg.task_name == "classification" or getattr(cfg.data, "setup", "") == "classification"
+        if is_classif:
+            # You may want mode to be something like "classification" or reuse existing run_mode
+            exp = Exp_Classification(cfg)
+            # If Exp_Classification expects a mode argument, pass it; otherwise just call train()
+            exp.train(mode=mode)
+            return  # done
         print('cfg.model.params.diffusion_mode',cfg.model.params.diffusion_mode)
         exp = Exp_Long_Term_Forecast(cfg)
         exp.train( mode=mode)
@@ -162,6 +170,10 @@ def test_pipeline(cfg: DictConfig, mode: str):
         return results
 
     elif cfg.model.type == 'exp_dynamight':
+        is_classif = cfg.task_name == "classification" or getattr(cfg.data, "setup", "") == "classification"
+        if is_classif:
+            exp = Exp_Classification(cfg)
+            return exp.test( mode=mode.split('_')[-1])
         exp = Exp_Long_Term_Forecast(cfg)
         return exp.test( mode=mode.split('_')[-1])
 
