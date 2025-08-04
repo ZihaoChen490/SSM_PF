@@ -62,16 +62,16 @@ def kl_per_component(mu_all, logvar_all):
                 KL( N(mu,btk, σ²_btk ) ‖ N(0,I) )
     """
     # # KL for each (b,t,k):
-    kl = 0.5 * (
-        logvar_all.exp()       # σ²
-        + mu_all.pow(2)        # μ²
-        - 1.0                  # −1
-        - logvar_all           # −logσ²
-    ).sum(dim=-1)             # → [B, T, K]
+    # kl = 0.5 * (
+    #     logvar_all.exp()       # σ²
+    #     + mu_all.pow(2)        # μ²
+    #     - 1.0                  # −1
+    #     - logvar_all           # −logσ²
+    # ).sum(dim=-1)             # → [B, T, K]
     # average over batch, time, and components
     var = logvar_all.exp()
     kl_var = 0.5 * torch.sum(var - 1 - logvar_all, dim=-1)   # (...), per time & component
-    loss_kl = kl_var.mean() + kl.mean()
+    loss_kl = kl_var.mean() #+ kl.mean()
 
     return loss_kl #kl.mean()
 
@@ -1250,6 +1250,20 @@ class ExpDynamight(god_dynamight):
 
         return loss
 
+    # def _kl_loss(self, enc, mu, log_var):
+    #     if not self.regularization == "kl":
+    #         return torch.tensor(0.0, device=self.device)
+
+    #     if self.encoder_type == "gaussian":
+    #         l = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp()) / mu.size(0)
+    #         return l
+
+    #     pi, mu_all, log_var_all, comp_idx = enc
+
+    #     # chosen_mu = torch.gather(mu_all, 1, comp_idx)
+    #     # chosen_lv = torch.gather(log_var_all, 1, comp_idx)
+    #     return kl_per_component(mu_all, log_var_all) #kl_divergence_mixture(pi, mu_all, log_var_all)# #
+
     def _kl_loss(self, enc, mu, log_var):
         if not self.regularization == "kl":
             return torch.tensor(0.0, device=self.device)
@@ -1258,11 +1272,54 @@ class ExpDynamight(god_dynamight):
             l = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp()) / mu.size(0)
             return l
 
-        pi, mu_all, log_var_all, comp_idx = enc
+        # unpack mixture outputs: pi [B,T,K], mu_all [B,T,K,D], logvar_all [B,T,K,D], comp_idx unused here
+        pi, mu_all, logvar_all, comp_idx = enc
+        eps = 1e-8
+        B, T, K, D = mu_all.shape
 
-        # chosen_mu = torch.gather(mu_all, 1, comp_idx)
-        # chosen_lv = torch.gather(log_var_all, 1, comp_idx)
-        return kl_per_component(mu_all, log_var_all) #kl_divergence_mixture(pi, mu_all, log_var_all)# #
+        # 1) expected KL of each Gaussian to standard normal
+        var_all = logvar_all.exp()  # σ²
+        kl_per_component = 0.5 * (mu_all.pow(2) + var_all - logvar_all - 1.0)  # [B,T,K,D]
+        kl_per_component = kl_per_component.sum(dim=-1)  # [B,T,K]
+        expected_kl = (pi * kl_per_component).sum(dim=-1).mean()  # scalar
+
+        # 2) diversity / repulsion among components: pairwise symmetric KL
+        # Compute pairwise KL between Gaussians for each (B,T)
+        # Formula: KL(N1||N2) for diagonal Gaussians
+        mu_i = mu_all.unsqueeze(3)       # [B,T,K,1,D]
+        mu_j = mu_all.unsqueeze(2)       # [B,T,1,K,D]
+        var_i = var_all.unsqueeze(3)     # [B,T,K,1,D]
+        var_j = var_all.unsqueeze(2)     # [B,T,1,K,D]
+        logvar_i = logvar_all.unsqueeze(3)  # [B,T,K,1,D]
+        logvar_j = logvar_all.unsqueeze(2)  # [B,T,1,K,D]
+
+        # KL(N_i || N_j): 0.5 * ( log(var_j/var_i) + (var_i + (mu_i-mu_j)^2)/var_j -1 )
+        kl_ij = 0.5 * ( (logvar_j - logvar_i)
+                        + (var_i + (mu_i - mu_j).pow(2)) / (var_j + eps)
+                        - 1.0 )  # [B,T,K,K,D]
+        kl_ij = kl_ij.sum(dim=-1)  # [B,T,K,K]
+        # symmetric: KL(i||j)+KL(j||i)
+        sym_kl = kl_ij + kl_ij.transpose(2,3)  # [B,T,K,K]
+
+        # We only care about i != j; mask out diagonal
+        identity = torch.eye(K, device=mu_all.device, dtype=mu_all.dtype).view(1,1,K,K)
+        off_diag = sym_kl * (1 - identity)  # zero diagonal
+
+        # Repulsion loss: encourage pairwise symmetric KL to be large.
+        # Use margin: penalize if sym_kl < margin
+        margin = getattr(self, "diversity_margin", 1.0)  # hyperparam, tune (e.g., 0.5~2.0)
+        # ReLU(margin - sym_kl) encourages components to be at least `margin` apart
+        repulse = F.relu(margin - off_diag)  # [B,T,K,K]
+        # average over upper triangle (each pair counted twice here, so divide appropriately)
+        # sum over i<j
+        repulse_sum = repulse.sum(dim=(2,3)) / (K * (K - 1))  # [B,T]
+        diversity_loss = repulse_sum.mean()  # scalar
+
+        # Total mixture KL: expected_kl + λ_div * diversity_loss
+        lambda_div = getattr(self, "diversity_weight", 1.0)  # tune this (e.g., 0.1~1.0)
+        total_kl = expected_kl + lambda_div * diversity_loss
+
+        return total_kl
 
     def _compute_metrics(
         self, preds: torch.Tensor, true: torch.Tensor, prefix: str = "val"
@@ -1330,7 +1387,7 @@ class ExpDynamight(god_dynamight):
             raw = (E - no_mask_end) / (ramp_end - no_mask_end) * end_mask
             base_p = max(0.3, raw)
         elif E < plateau_end:
-            base_p = end_mask + (warmdown_min - end_mask) * ((E - plateau_end) / (T - plateau_end))
+            base_p = end_mask/2 + end_mask * ((E - ramp_end) / (T))
         else:
             base_p = end_mask
 
