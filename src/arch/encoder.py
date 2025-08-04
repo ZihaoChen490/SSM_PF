@@ -306,57 +306,116 @@ class DPVAEEncoder(nn.Module):
             nn.ReLU(inplace=True),
             nn.Linear(hidden, self.K * output_dim),
         )
+        self.fusion_head = nn.Sequential(
+            nn.Linear(output_dim, output_dim),
+            nn.ReLU(inplace=True),
+            nn.Linear(output_dim, output_dim),
+        )
+        # optional gating between soft and hard
+        self.gate_net = nn.Sequential(
+            nn.Linear(2 * output_dim, output_dim),
+            nn.LeakyReLU(0.2, inplace=True),
+            nn.Linear(output_dim, output_dim),
+            nn.Sigmoid(),
+        )
+
+    # def forward(self, x, t, features=None):
+    #     B, T, _ = x.shape
+    #     # print(f"x dtype:        {x.dtype}")
+    #     # print(f"t dtype:        {t.dtype}")
+    #     # print(f"features dtype: {features.dtype if features is not None else 'None'}")
+    #     ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
+    #     #ssm = torch.clamp(ssm, -10.0, +10.0)
+    #     # --- 1) sample stick-breaking weights via Kumaraswamy ---
+    #     a = F.softplus(self.v_a(ssm))#.clamp(min=EPS, max=MAX_AB)
+    #     b = F.softplus(self.v_b(ssm))#.clamp(min=EPS, max=MAX_AB)
+    #     # reparam sampling: u ~ Uniform(0,1)
+    #     u = torch.rand_like(a)
+    #     u = u#.clamp(min=1e-3, max=1.0 - 1e-3)  
+    #     v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
+    #     #v = v.clamp(min=EPS, max=MAX_V)
+    #     one_minus_v = 1 - v
+    #     # cumulative product of (1−v) along K axis:
+    #     cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)  # [B,T,K]
+    #     # shift cumprod to right and insert ones for π₁ denominator:
+    #     pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
+    #     denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
+    #     pi = (v * denom)#.clamp(min=1e-5, max=1.0)  # [B,T,K], sums approximately to 1
+    #     # pi = torch.nan_to_num(pi,
+    #     #               nan=1.0/self.K,      # if nan, fall back to uniform
+    #     #               posinf=1.0,          # if +inf
+    #     #               neginf=1e-6)         # if -inf                  # no zeros or negatives
+    #     sum_pi = pi.sum(dim=-1, keepdim=True)#.clamp(min=1e-5)
+    #     pi = pi / sum_pi
+    #     #pi = pi / pi.sum(dim=-1, keepdim=True)   
+    #     # --- 2) the Gaussian parameters as before ---
+    #     latent_dim = ssm.size(-1)
+    #     mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)        
+    #     #mu_flat = torch.clamp(mu_flat, min=-10.0, max=10.0)
+    #     logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
+    #     logvar_flat = torch.clamp(logvar_flat, min=-32.0, max=32.0)
+    #     std        = (0.5 * logvar_flat).exp()
+
+    #     # 3) draw a component index per time step
+    #     comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
+    #     idx = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
+        
+    #     # 4) gather and reparameterize
+    #     chosen_mu  = torch.gather(mu_flat, 2, idx).squeeze(2)    # [B,T,latent_dim]
+    #     chosen_std = torch.gather(std,   2, idx).squeeze(2)     # [B,T,latent_dim]
+    #     eps        = torch.randn_like(chosen_std)
+    #     z          = chosen_mu + chosen_std * eps
+
+    #     return z, pi, mu_flat, logvar_flat, idx
 
     def forward(self, x, t, features=None):
         B, T, _ = x.shape
-        # print(f"x dtype:        {x.dtype}")
-        # print(f"t dtype:        {t.dtype}")
-        # print(f"features dtype: {features.dtype if features is not None else 'None'}")
-        ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
-        #ssm = torch.clamp(ssm, -10.0, +10.0)
-        # --- 1) sample stick-breaking weights via Kumaraswamy ---
-        a = F.softplus(self.v_a(ssm))#.clamp(min=EPS, max=MAX_AB)
-        b = F.softplus(self.v_b(ssm))#.clamp(min=EPS, max=MAX_AB)
-        # reparam sampling: u ~ Uniform(0,1)
+        ssm = self.main_backbone(x, t, features)  # [B,T,D]
+        D = ssm.size(-1)
+
+        # Kumaraswamy stick-breaking → pi as before
+        a = F.softplus(self.v_a(ssm))
+        b = F.softplus(self.v_b(ssm))
         u = torch.rand_like(a)
-        u = u#.clamp(min=1e-3, max=1.0 - 1e-3)  
-        v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
-        #v = v.clamp(min=EPS, max=MAX_V)
+        v = (1 - u.pow(1.0 / b)).pow(1.0 / a)
         one_minus_v = 1 - v
-        # cumulative product of (1−v) along K axis:
-        cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)  # [B,T,K]
-        # shift cumprod to right and insert ones for π₁ denominator:
+        cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)
         pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
         denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
-        pi = (v * denom)#.clamp(min=1e-5, max=1.0)  # [B,T,K], sums approximately to 1
-        # pi = torch.nan_to_num(pi,
-        #               nan=1.0/self.K,      # if nan, fall back to uniform
-        #               posinf=1.0,          # if +inf
-        #               neginf=1e-6)         # if -inf                  # no zeros or negatives
-        sum_pi = pi.sum(dim=-1, keepdim=True)#.clamp(min=1e-5)
-        pi = pi / sum_pi
-        #pi = pi / pi.sum(dim=-1, keepdim=True)   
-        # --- 2) the Gaussian parameters as before ---
-        latent_dim = ssm.size(-1)
-        mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)        
-        #mu_flat = torch.clamp(mu_flat, min=-10.0, max=10.0)
-        logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
+        pi = v * denom
+        pi = pi / (pi.sum(dim=-1, keepdim=True) + 1e-12)  # normalize
+
+        # Gaussian params
+        mu_flat = self.mu_linear(ssm).view(B, T, self.K, D)          # [B,T,K,D]
+        logvar_flat = self.logvar_linear(ssm).view(B, T, self.K, D)  # [B,T,K,D]
         logvar_flat = torch.clamp(logvar_flat, min=-32.0, max=32.0)
-        std        = (0.5 * logvar_flat).exp()
+        std_flat = (0.5 * logvar_flat).exp()                        # [B,T,K,D]
 
-        # 3) draw a component index per time step
-        comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
-        idx = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
-        
-        # 4) gather and reparameterize
-        chosen_mu  = torch.gather(mu_flat, 2, idx).squeeze(2)    # [B,T,latent_dim]
-        chosen_std = torch.gather(std,   2, idx).squeeze(2)     # [B,T,latent_dim]
-        eps        = torch.randn_like(chosen_std)
-        z          = chosen_mu + chosen_std * eps
+        # Sample noise for fusion: either shared or per-component
+        eps_shared = torch.randn(B, T, D, device=ssm.device)  # [B,T,D]
+        eps_shared = eps_shared.unsqueeze(2)  # → [B,T,1,D]
+        z_components = mu_flat + std_flat * eps_shared  # broadcast to [B,T,K,D]
 
-        return z, pi, mu_flat, logvar_flat, idx
+        # Soft fused latent using pi
+        pi_exp = pi.unsqueeze(-1)  # [B,T,K,1]
+        z_fused = (pi_exp * z_components).sum(dim=2)  # [B,T,D]
 
+        # refine via fusion head
+        z_fused = self.fusion_head(z_fused)  # [B,T,D]
 
+        # Hard sample path (optional, for gating or discrete usage)
+        comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)  # [B,T]
+        idx = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, D)      # [B,T,1,D]
+        chosen_mu = torch.gather(mu_flat, 2, idx).squeeze(2)             # [B,T,D]
+        chosen_std = torch.gather(std_flat, 2, idx).squeeze(2)           # [B,T,D]
+        eps_hard = torch.randn_like(chosen_std)
+        z_hard = chosen_mu + chosen_std * eps_hard  # [B,T,D]
+
+        # gating between soft and hard
+        gate_input = torch.cat([z_fused, z_hard], dim=-1)  # [B,T,2D]
+        gate = self.gate_net(gate_input)  # [B,T,D] in (0,1)
+        z_final = gate * z_fused + (1 - gate) * z_hard  # [B,T,D]
+        return z_final, pi, mu_flat, logvar_flat, comp_idx
 
 
 
