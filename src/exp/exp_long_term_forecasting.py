@@ -330,7 +330,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         if self.args.train.use_amp:
             early_cb = PLEarlyStopping(
                 monitor=monitor,
-                patience=self.args.train.get('patience', 15),
+                patience=self.args.train.get('patience', 5),
                 mode='min', verbose=True
             )
             cbs.append(early_cb)

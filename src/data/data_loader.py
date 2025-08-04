@@ -16,6 +16,11 @@ import math
 warnings.filterwarnings('ignore')
 
 
+import os, pandas as pd, torch
+from torch.utils.data import Dataset
+from sklearn.preprocessing import StandardScaler
+from einops import rearrange, repeat
+
 class Dataset_ETT_hour(Dataset):
     def __init__(self, args, root_path, flag='train', size=None,
                  features='S', data_path='ETTh1.csv',
@@ -336,79 +341,6 @@ class Dataset_ETT_minute(Dataset):
 
 
 
-import os, pandas as pd, torch
-from torch.utils.data import Dataset
-from sklearn.preprocessing import StandardScaler
-from einops import rearrange, repeat
-
-
-# class Dataset_Custom(Dataset):
-#     def __init__(
-#         self,
-#         args,
-#         root_path,
-#         flag='train',
-#         size=None,
-#         features='S',
-#         data_path='ETTh1.csv',
-#         target='OT',
-#         scale=True,
-#         timeenc=0,
-#         freq='h',
-#         seasonal_patterns=None,
-#         channel_group_size: int = 1,    # ← NEW
-#     ):
-#         # … your existing init up to computing self.data_x, self.data_y, self.data_stamp …
-#         T_total, C = self.data_x.shape
-#         self.C = C
-
-#         # how many sliding windows in time
-#         self.N_raw = T_total - self.seq_len - self.pred_len + 1
-
-#         # new: group channels into blocks of this size
-#         self.group_size   = channel_group_size
-#         self.num_groups   = math.ceil(self.C / self.group_size)
-
-    # def __len__(self):
-    #     # total samples = time_windows × channel_groups
-    #     return self.N_raw * self.num_groups
-
-    # def __getitem__(self, idx):
-    #     # which time‐window
-    #     wi        = idx // self.num_groups
-    #     # which channel‐group
-    #     group_idx = idx %  self.num_groups
-
-    #     s = wi
-    #     e = s + self.seq_len
-    #     r0 = e - self.label_len
-    #     r1 = r0 + self.label_len + self.pred_len
-
-    #     # compute channel slice, pad if needed
-    #     start_ch = group_idx * self.group_size
-    #     end_ch   = start_ch + self.group_size
-
-    #     # slice and pad
-    #     x_chunk = self.data_x[s:e,     start_ch:end_ch]
-    #     y_chunk = self.data_y[r0:r1,   start_ch:end_ch]
-
-    #     # if we ran off the end, pad zeros to the right
-    #     if x_chunk.shape[1] < self.group_size:
-    #         pad_width = self.group_size - x_chunk.shape[1]
-    #         x_chunk = np.pad(x_chunk, ((0,0),(0,pad_width)), mode='constant')
-    #         y_chunk = np.pad(y_chunk, ((0,0),(0,pad_width)), mode='constant')
-
-    #     # time‐features are the same for every channel
-    #     seq_x_mark = self.data_stamp[s:e, :]
-    #     seq_y_mark = self.data_stamp[r0:r1, :]
-
-    #     # finally, wrap in torch
-    #     return (
-    #         torch.from_numpy(x_chunk),      # [seq_len, group_size]
-    #         torch.from_numpy(y_chunk),      # [label_len+pred_len, group_size]
-    #         torch.from_numpy(seq_x_mark),   # [seq_len, time_feats]
-    #         torch.from_numpy(seq_y_mark),   # [label_len+pred_len, time_feats]
-    #     )
 
 class Dataset_Custom(Dataset):
     def __init__(self, args, root_path, flag='train', size=None,

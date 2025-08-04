@@ -84,7 +84,7 @@ def data_provider(args, flag):
     else:
         if args.data.dataset == 'm4':
             drop_last = False
-        # channel_group_size = getattr(args.data, "channel_group_size", 1)
+        channel_group_size = getattr(args.data, "channel_group_size", 1)
         if data == "custom":
             data_set = Data(
                 args = args,
@@ -97,7 +97,7 @@ def data_provider(args, flag):
                 timeenc=timeenc,
                 freq=freq,
                 seasonal_patterns=args.train.seasonal_patterns,)
-                #channel_group_size=channel_group_size)
+                # channel_group_size=channel_group_size)
         else:
             data_set = Data(
                 args = args,

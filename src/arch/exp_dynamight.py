@@ -426,7 +426,7 @@ class ExpDynamight(god_dynamight):
 
             # encode & decode
             tk = torch.zeros((x_masked.size(0),), dtype=torch.long, device=x.device)
-            # print(f"[DEBUG] x_masked shape: {x_masked.shape}, tk shape: {tk.shape}")
+            #print(f"[DEBUG] x_masked shape: {x_masked.shape}, tk shape: {tk.shape}, all_feats shape: {all_feats.shape if feats is not None else None}")
             z_k = self.encoder(x, t=tk, features=all_feats)[0]
             x_recon_k = self.decoder(z_k, feats)
             z_masked_k = self.encoder(x_masked, t=tk, features=feats)[0]
@@ -684,11 +684,11 @@ class ExpDynamight(god_dynamight):
         # print(f"[DEBUG] recon shape: {x_recon_k.shape}, x shape: {x.shape}, feats shape: {all_feats.shape if all_feats is not None else None}, tk shape: {tk.shape}")
         adv = self._adv_loss(x, x_recon_k, tk, all_feats)
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
-        #kl = self._kl_loss(enc_k, mu_k, log_var_k)
-        loss = recon + 0.1* adv #+ 0.01* kl
+        kl = self._kl_loss(enc_k, mu_k, log_var_k)
+        loss = recon + 0.1* adv + 0.0001* kl
         self.log("ae_recon_loss", recon)
         self.log("ae_adv_loss", adv)
-        #self.log("ae_kl_loss", kl)
+        self.log("ae_kl_loss", kl)
         return loss
 
     def _finetune_step(
@@ -1318,10 +1318,10 @@ class ExpDynamight(god_dynamight):
         T = float(self.trainer.max_epochs)
 
         # 1) compute a base floor from your schedule
-        no_mask_end = 0.30 * T
-        ramp_end    = 0.90 * T
+        no_mask_end = 0.10 * T
+        ramp_end    = 0.60 * T
         plateau_end = 0.90 * T
-        end_mask    = 0.60
+        end_mask    = 0.80
         warmdown_min= 0.30
 
         if E < no_mask_end:
@@ -1330,9 +1330,9 @@ class ExpDynamight(god_dynamight):
             raw = (E - no_mask_end) / (ramp_end - no_mask_end) * end_mask
             base_p = max(0.3, raw)
         elif E < plateau_end:
-            base_p = end_mask
-        else:
             base_p = end_mask + (warmdown_min - end_mask) * ((E - plateau_end) / (T - plateau_end))
+        else:
+            base_p = end_mask
 
         # 2) ensure your persistent p never falls below that floor
         self.current_mask_prob = 0.9*self.current_mask_prob + 0.1*base_p
