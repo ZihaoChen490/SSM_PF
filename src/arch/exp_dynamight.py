@@ -76,7 +76,7 @@ def kl_per_component(mu_all, logvar_all):
     return loss_kl #kl.mean()
 
 
-# def kl_per_component(mu_all, logvar_all, mean_bound=10.0, var_target=1.0, lambda_mean=1e-2, lambda_var=1e-2):
+# def kl_per_component(mu_all, logvar_all, mean_bound=30.0, var_target=10.0, lambda_mean=1e-2, lambda_var=1e-2):
 #     """
 #     KL divergence from N(mu, sigma^2) to N(0, I) + codebook-style regularization.
 
@@ -98,7 +98,7 @@ def kl_per_component(mu_all, logvar_all):
 #     kl_mean = kl.mean()
 
 #     # === Regularize Mean to Stay in [-mean_bound, mean_bound] ===
-#     mean_penalty = torch.clamp(torch.abs(mu_all) - mean_bound, min=0.0)
+#     mean_penalty = torch.abs(mu_all) - mean_bound
 #     mean_loss = lambda_mean * mean_penalty.pow(2).mean()  # squared overflow
 
 #     # === Regularize Variance to Stay Near 1 ===
@@ -175,10 +175,13 @@ class ExpDynamight(god_dynamight):
         self.diffusion_mode = diffusion_mode
         print(f"Diffusion mode is: {self.diffusion_mode}")
         self.ema = EMA(beta=0.9999)
-        self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
-
-        for p in self.ema_denoiser.parameters():
-            p.requires_grad_(False)
+        # Only create ema_denoiser if denoiser exists (not in pretrain mode)
+        if self.denoiser is not None:
+            self.ema_denoiser = copy.deepcopy(self.denoiser).eval()
+            for p in self.ema_denoiser.parameters():
+                p.requires_grad_(False)
+        else:
+            self.ema_denoiser = None
         self.use_warmup_padding = use_warmup_padding
         self._pad_epochs_left = warmup_padding_epochs if use_warmup_padding else 0
         self._warmup_padding_epochs = warmup_padding_epochs
@@ -190,7 +193,19 @@ class ExpDynamight(god_dynamight):
         self._selected_val_batch = 1  
         self._worst_logged = False
         self.automatic_optimization = False
+        
+        # Loss weights for joint training
+        self.latent_consistency_weight = 0.1  # Weight for latent consistency loss
 
+    def teacher_forcing_ratio(self, current_epoch):
+        """Compute teacher forcing ratio with linear decay from 1.0 to 0.2 over 30 epochs."""
+        e0, e1 = 0, 30
+        if current_epoch <= e0: 
+            return 1.0
+        if current_epoch >= e1: 
+            return 0.2
+        # Linear decay
+        return 1.0 - (current_epoch - e0) * (0.8 / (e1 - e0))
 
     def _extract_features(self, batch, mask: bool = False) -> Tuple[
         TensorType["bs", "ctx_len", "chan"],
@@ -199,7 +214,7 @@ class ExpDynamight(god_dynamight):
     ]:  
         model_dtype = next(self.encoder.parameters()).dtype
         bx, by, bxm, bym = (b.to(self.device).to(model_dtype) for b in batch)
-        # 2) if no extra “mask‐channel” features are needed, return early
+        # 2) if no extra "mask‐channel" features are needed, return early
         if not self.use_features or bxm is None:
             return bx, by, None
         # 3) concatenate dynamic features along sequence lenght dimension
@@ -219,8 +234,10 @@ class ExpDynamight(god_dynamight):
         #    otherwise leave base_feats as is
         if self.num_features == 4:
             feats = base_feats
-        else:  # num_features == 5
+        elif self.num_features == 5:
             feats = torch.cat([base_feats, mask_feat], dim=2)
+        else:  # num_features > 5 (e.g., 7 for multivariate data)
+            feats = base_feats
         return bx, by, feats
 
     def training_step(self, batch, batch_idx):
@@ -337,7 +354,7 @@ class ExpDynamight(god_dynamight):
             opt_g.zero_grad()
             self.untoggle_optimizer(opt_g)
         else:
-            # 2) get “real” clean latents from encoder on full data
+            # 2) get "real" clean latents from encoder on full data
             self.freeze_encoder_decoder()
             dev        = x.device
             t0       = torch.full((B,), 0, dtype=torch.long, device=dev)
@@ -423,7 +440,6 @@ class ExpDynamight(god_dynamight):
             # mask out the last P steps
             x_masked = x.clone()
             x_masked[:, -P:, :] = 0.0
-
             # encode & decode
             tk = torch.zeros((x_masked.size(0),), dtype=torch.long, device=x.device)
             #print(f"[DEBUG] x_masked shape: {x_masked.shape}, tk shape: {tk.shape}, all_feats shape: {all_feats.shape if feats is not None else None}")
@@ -432,24 +448,26 @@ class ExpDynamight(god_dynamight):
             z_masked_k = self.encoder(x_masked, t=tk, features=feats)[0]
             x_forecast_k = self.decoder(z_masked_k, feats)
             # 1) full‐sequence recon loss (mean over all elements)
-            recon_mse = F.mse_loss(x_recon_k, x, reduction="sum")
-            recon_mse = recon_mse / x.size(1)
-
-
+            recon_mse = F.mse_loss(x_recon_k, x, reduction="mean")
+            recon_mse = recon_mse
             # 2) forecasting‐only loss on the last P steps
             true_tail = x[:, -P:, :]
             pred_tail = x_forecast_k[:, -P:, :]
-            fore_mse = F.mse_loss(pred_tail, true_tail, reduction="sum")
-            fore_mse = fore_mse / true_tail.size(1)
-
+            fore_mse = F.mse_loss(pred_tail, true_tail, reduction="mean")
+            fore_mse = fore_mse
             # 3) combine, giving more weight to forecasting
-            α = 0.9  # forecasting weight; (1-α)=0.3 goes to reconstruction
+            α = 0.7  # forecasting weight; (1-α)=0.3 goes to reconstruction
             val_loss = α * fore_mse + (1 - α) * recon_mse
 
             # 4) log them all for plotting
             self.log("val_recon_loss", recon_mse, prog_bar=False, on_epoch=True)
             self.log("val_forecast_loss", fore_mse, prog_bar=False, on_epoch=True)
             self.log("val_pretrain_loss", val_loss, prog_bar=True, on_epoch=True)
+            
+            # Also log MSE and MAE for better monitoring
+            fore_mae = F.l1_loss(pred_tail, true_tail, reduction="mean")
+            self.log("val_pretrain_mse", fore_mse, prog_bar=True, on_epoch=True)
+            self.log("val_pretrain_mae", fore_mae, prog_bar=True, on_epoch=True)
             # # b) Create a fully masked version by zeroing out the last P timesteps
             # x_masked = x.clone()
             # x_masked[:, -P:, :] = 0.0
@@ -460,43 +478,44 @@ class ExpDynamight(god_dynamight):
             # x_recon_k = self.decoder(z_k, feats)
             # #loss = F.mse_loss(x_recon_k[:, -P:,:], x[:, -P:,:]) + F.l1_loss(x_recon_k[:, -P:,:], x[:, -P:,:])
             # loss = F.mse_loss(x_recon_k, x) #+ F.l1_loss(x_recon_k, x)
-            if batch_idx == self._selected_val_batch:            
-                #    mse_map: (B, P, C)
-                mse_map        = (x_forecast_k - x)**2
-                #    flatten P×C and average → (B,)
-                mse_per_sample = mse_map.view(B, -1).mean(dim=1)
-                # 2) Pick the top‐K worst samples in this batch
-                K = 3
-                worst_vals, worst_idxs = torch.topk(mse_per_sample, min(K, B))
-                print(
-                     "[DEBUG] x_recon_k stats:",
-                     {
-                        #  "mean": x_recon_k.mean().item(),
-                        #  "max": x_recon_k.max().item(),
-                        #  "min": x_recon_k.min().item(),
-                        #  "std": x_recon_k.std().item(),
-                         "mask_prob": self.mask_prob(),
-                         "epoch_improve": self._epochs_since_improve,
-                     },
-                 )
-                # 3) For each “worst” sample, log stats + run your existing helpers
-                for rank, idx in enumerate(worst_idxs):
-                    sample_idx = idx.item()
+            # if batch_idx == self._selected_val_batch:            
+            #     #    mse_map: (B, P, C)
+            #     mse_map        = (x_forecast_k - x)**2
+            #     #    flatten P×C and average → (B,)
+            #     mse_per_sample = mse_map.view(B, -1).mean(dim=1)
+            #     # 2) Pick the top‐K worst samples in this batch
+            #     K = 3
+            #     worst_vals, worst_idxs = torch.topk(mse_per_sample, min(K, B))
+            #     # COMMENTED OUT for speed - focus on validation loss improvements instead
+            #     # print(
+            #     #      "[DEBUG] x_recon_k stats:",
+            #     #      {
+            #     #         #  "mean": x_recon_k.mean().item(),
+            #     #         #  "max": x_recon_k.max().item(),
+            #     #         #  "min": x_recon_k.min().item(),
+            #     #         #  "std": x_recon_k.std().item(),
+            #     #          "mask_prob": self.mask_prob(),
+            #     #          "epoch_improve": self._epochs_since_improve,
+            #     #      },
+            #     #  )
+            #     # 3) For each "worst" sample, log stats + run your existing helpers
+            #     for rank, idx in enumerate(worst_idxs):
+            #         sample_idx = idx.item()
 
-                    # a) optional debug print
-                    print(
-                        f"[DEBUG] Worst#{rank} in batch {batch_idx}: "
-                        f"sample {sample_idx} → MSE={worst_vals[rank]:.4f}"
-                    )
+            #         # a) optional debug print - COMMENTED OUT for speed
+            #         # print(
+            #         #     f"[DEBUG] Worst#{rank} in batch {batch_idx}: "
+            #         #     f"sample {sample_idx} → MSE={worst_vals[rank]:.4f}"
+            #         # )
 
-                    # b) prepare a single‐example “batch” for your helpers
-                    x_s   = x[sample_idx : sample_idx+1]           # (1, T, C)
-                    xr_s  = x_forecast_k[sample_idx : sample_idx+1]   # (1, T, C)
-                    feats_s = (
-                        feats[sample_idx : sample_idx+1]
-                        if (feats is not None and self.num_channels==1)
-                        else None
-                    )
+            #         # b) prepare a single‐example "batch" for your helpers
+            #         x_s   = x[sample_idx : sample_idx+1]           # (1, T, C)
+            #         xr_s  = x_forecast_k[sample_idx : sample_idx+1]   # (1, T, C)
+            #         feats_s = (
+            #             feats[sample_idx : sample_idx+1]
+            #             if (feats is not None and self.num_channels==1)
+            #             else None
+            #         )
                     # t_s   = torch.zeros(1, dtype=torch.long, device=x.device)
 
                     # c) log with your usual utilities
@@ -511,7 +530,7 @@ class ExpDynamight(god_dynamight):
                     #     features=feats_s,
                     #     num=rank + 1,  # pass the rank as num
                     # )
-                    Figure_2_plot_pretrain(self, x_s, xr_s, feats_s,worst_idx=rank + 1)
+                    # Figure_2_plot_pretrain(self, x_s, xr_s, feats_s,worst_idx=rank + 1)  # COMMENTED OUT for speed
 
             # self.log("val_pretrain_loss", val_loss)
             return #{"val_pretrain_loss": loss}
@@ -535,15 +554,15 @@ class ExpDynamight(god_dynamight):
         metrics = self._compute_metrics(preds, true, prefix="val")
         self.log_dict(metrics, on_epoch=True, prog_bar=True)
         # final_step for your diffusion is model.timesteps
-        if batch_idx == self._selected_val_batch:            
-            Figure_3_plot_diffusion(
-                    model=self,
-                    x = y_seq,                     # your full input sequence
-                    features=feats,
-                    device=x.device,
-                    sample_idx=self._selected_val_batch,  # or pull from cfg
-                    t_steps=None,         # or pull from cfg
-                  )
+        # if batch_idx == self._selected_val_batch:            
+        #     Figure_3_plot_diffusion(
+        #             model=self,
+        #             x = y_seq,                     # your full input sequence
+        #             features=feats,
+        #             device=x.device,
+        #             sample_idx=self._selected_val_batch,  # or pull from cfg
+        #             t_steps=None,         # or pull from cfg
+        #           )
         #return metrics
 
     def test_step(self, batch, batch_idx):
@@ -666,29 +685,74 @@ class ExpDynamight(god_dynamight):
     ):
         B = x.shape[0]
         P = self.prediction_length
+        L = x.shape[1]  # total sequence length
 
         if self.num_channels == 1:
             x = rearrange(x, "B L chan -> (B chan) L 1")
+        
+        # Cyclic masking strategy: 1/3 recon, 1/3 forecast, 1/3 random block
+        mode = batch_idx % 3
         x_masked = x.clone()
-        all_feats = feats
-        if torch.rand(1).item() < self.mask_prob():
-            x_masked[:, -P:, :] = 0.0
-            feats[:, -P:, -1] = 0  # pad (future) steps → mask=0
+        mask = torch.zeros_like(x_masked[..., 0])  # [B, L]
+        
+        if mode == 0:  # Pure reconstruction (no mask)
+            pass
+        elif mode == 1:  # Forecast last P steps
+            mask[:, -P:] = 1
+            x_masked[:, -P:] = 0.0
+            if feats is not None:
+                feats[:, -P:, -1] = 0  # mask future time features
+        elif mode == 2:  # Random contiguous block
+            block_size = torch.randint(low=max(1, P//2), high=P+1, size=(B,), device=x.device)
+            start = torch.randint(low=max(1, L-block_size.max().item()), high=L+1, size=(B,), device=x.device)
+            for i in range(B):
+                s = start[i].item()
+                e = min(L, s + block_size[i].item())
+                mask[i, s:e] = 1
+                x_masked[i, s:e] = 0
+                if feats is not None:
+                    feats[i, s:e, -1] = 0  # mask time features in block
+        
+        # Encode masked input
         tk = torch.zeros(x_masked.size(0), dtype=torch.long, device=x.device)
         z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
+        
+        # Decode to get reconstruction
         x_recon_k = self.decoder(z_k, feats)
-        # if do_padding:
-        #     recon = F.mse_loss(x_recon_k[:, -P:,:], x[:, -P:,:])
-        # else:
-        recon = F.mse_loss(x_recon_k, x) #+ F.l1_loss(x_recon_k, x)
-        # print(f"[DEBUG] recon shape: {x_recon_k.shape}, x shape: {x.shape}, feats shape: {all_feats.shape if all_feats is not None else None}, tk shape: {tk.shape}")
-        adv = self._adv_loss(x, x_recon_k, tk, all_feats)
-        mu_k, log_var_k = enc_k[-2], enc_k[-1]
-        kl = self._kl_loss(enc_k, mu_k, log_var_k)
-        loss = recon + 0.1* adv + 0.0001* kl
-        self.log("ae_recon_loss", recon)
+        
+        # Compute losses with proper weighting
+        recon_loss = F.mse_loss(x_recon_k, x, reduction="mean")
+        
+        # Forecast-specific loss on the prediction window
+        if P > 0:
+            forecast_loss = F.mse_loss(x_recon_k[:, -P:, :], x[:, -P:, :], reduction="mean")
+        else:
+            forecast_loss = recon_loss
+        
+        # Latent consistency loss (optional)
+        latent_consistency = 0.0
+        if hasattr(self, 'latent_consistency_weight') and self.latent_consistency_weight > 0:
+            with torch.no_grad():
+                z_rec, *_ = self.encoder(x, t=tk, features=feats)
+            latent_consistency = F.mse_loss(z_k, z_rec, reduction="mean")
+        
+        # Adversarial loss
+        adv = self._adv_loss(x, x_recon_k, tk, feats)
+        
+        # Combined loss: forecast-heavy weighting
+        # 0.3 * recon + 0.7 * forecast + 0.1 * latent_consistency + 0.1 * adv
+        loss = (0.3 * recon_loss + 
+                0.7 * forecast_loss + 
+                0.1 * latent_consistency + 
+                0.1 * adv)
+        
+        # Log individual components
+        self.log("ae_recon_loss", recon_loss)
+        self.log("ae_forecast_loss", forecast_loss)
+        self.log("ae_latent_consistency", latent_consistency)
         self.log("ae_adv_loss", adv)
-        self.log("ae_kl_loss", kl)
+        self.log("ae_total_loss", loss)
+        
         return loss
 
     def _finetune_step(
@@ -764,7 +828,7 @@ class ExpDynamight(god_dynamight):
         # adversarial loss
         adv_loss = self._adv_loss(x, x_recon, t, feats)
 
-        # KL if you’re doing a mixture/gaussian encoder
+        # KL if you're doing a mixture/gaussian encoder
         mu_k, log_var_k = enc_k[-2], enc_k[-1]
         kl_loss = self._kl_loss(enc_k, mu_k, log_var_k)
 
@@ -1051,7 +1115,7 @@ class ExpDynamight(god_dynamight):
         sqrt_om_all  = extract(self.sqrt_one_minus_alphas_cumprod, t_k, full_shape)
         beta_all     = extract(self.betas, t_k, full_shape)
 
-        # 5) build a (B,L) mask that’s 1 only over each sample’s one chunk
+        # 5) build a (B,L) mask that's 1 only over each sample's one chunk
         #    mask[b, CTX+k_idx[b]*chunk_len : CTX+k_idx[b]*chunk_len+Lk[b]] = 1
         starts = CTX + k_idx * chunk_len                                         # [B]
         # per-sample true chunk length (clamp end-of-window)
@@ -1197,12 +1261,12 @@ class ExpDynamight(god_dynamight):
         """
         Encourage the K component means to stay well separated.
         mu_k: tensor of Gaussian‐mixture means.
-        Returns a scalar “repulsion” penalty.
+        Returns a scalar "repulsion" penalty.
         """
         # collapse batch+time dims → [N, K, D] where N = B*T
         m = rearrange(mu_k, "B T K D -> (B T) K D")
 
-        # average each component’s mean across (B T) K D -> K, D
+        # average each component's mean across (B T) K D -> K, D
         m_bar = m.mean(dim=0)
 
         # pairwise squared distances between component means
@@ -1236,15 +1300,15 @@ class ExpDynamight(god_dynamight):
         # except:
         #     logits_real, D_real = self.discriminator(real)
         #     logits_fake, D_fake = self.discriminator(fake.detach())
-        bce = torch.nn.BCEWithLogitsLoss()
-        loss = bce(logits_real, torch.ones_like(logits_real)) \
-            + bce(logits_fake, torch.zeros_like(logits_fake))
+        # bce = torch.nn.BCEWithLogitsLoss()
+        # loss = bce(logits_real, torch.ones_like(logits_real)) \
+        #     + bce(logits_fake, torch.zeros_like(logits_fake))
         # # 3) clamp to avoid log(0)/log(1)
         # D_real = D_real.clamp(min=eps, max=1.0 - eps)
         # D_fake = D_fake.clamp(min=eps, max=1.0 - eps)
 
         # 4) compute per‐position BCE loss
-        # loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
+        loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
         #loss_D = torch.mean(F.relu(1.0 - D_real)) + torch.mean(F.relu(1.0 + D_fake))
 
 
@@ -1263,6 +1327,7 @@ class ExpDynamight(god_dynamight):
         # chosen_mu = torch.gather(mu_all, 1, comp_idx)
         # chosen_lv = torch.gather(log_var_all, 1, comp_idx)
         return kl_per_component(mu_all, log_var_all) #kl_divergence_mixture(pi, mu_all, log_var_all)# #
+
 
     def _compute_metrics(
         self, preds: torch.Tensor, true: torch.Tensor, prefix: str = "val"
@@ -1318,10 +1383,10 @@ class ExpDynamight(god_dynamight):
         T = float(self.trainer.max_epochs)
 
         # 1) compute a base floor from your schedule
-        no_mask_end = 0.10 * T
-        ramp_end    = 0.60 * T
-        plateau_end = 0.90 * T
-        end_mask    = 0.80
+        no_mask_end = 0.30 * T
+        ramp_end    = 0.70 * T
+        plateau_end = 0.98 * T
+        end_mask    = 0.60
         warmdown_min= 0.30
 
         if E < no_mask_end:
@@ -1358,8 +1423,8 @@ class ExpDynamight(god_dynamight):
 
     def on_validation_epoch_end(self) -> None:
         # --- Pretrain logging & transition ---
-        self.diffusion_patience=5
-        self.pretrain_patience =7
+        self.diffusion_patience=100
+        self.pretrain_patience =100
         if (self.pretrain_mode or self.mode == "pretrain") and self._val_pretrain_losses:
             avg_pre = torch.stack(self._val_pretrain_losses).mean()
             self.log("val_pretrain_loss_epoch", avg_pre, prog_bar=True)

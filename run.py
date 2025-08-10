@@ -46,7 +46,7 @@ def train_pipeline(cfg: DictConfig, mode: str):
         model.joint_finetune_mode = (mode=='finetune') or getattr(cfg.diffusion, 'joint_finetune_mode', False)
         # callbacks & epochs
         if mode == "pretrain":
-            monitor = "val_pretrain_loss"
+            monitor = "val/classif_loss_epoch" if task_name == "classification" else "val_pretrain_loss"
             max_epochs = cfg.pretrain.get("epochs", 1000)
             ckpt_pattern = model.save_dir / "pretrain" / "pretrain-epoch={:02d}.ckpt"
             load_epoch = cfg.pretrain.get("load_pretrain_epochs")
@@ -180,7 +180,7 @@ def test_pipeline(cfg: DictConfig, mode: str):
     else:
         raise ValueError(f"Unknown model type: {cfg.model.type}")
 
-@hydra.main(version_base="1.3", config_path="configs", config_name="default")
+@hydra.main(version_base="1.3", config_path="configs", config_name="run")
 def main(cfg: DictConfig):
     seed_all(cfg.seed)
     rm = cfg.run_mode

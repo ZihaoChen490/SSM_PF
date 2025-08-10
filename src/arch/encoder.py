@@ -15,6 +15,7 @@ except ImportError:
     causal_conv1d_fn = None
 from src.arch.s4 import S4
 from src.arch.StateSpaceModel import BackboneModel
+from src.arch.fast_backbone import FastBackbone
 from torch.distributions import Categorical
 
 
@@ -39,11 +40,15 @@ class DynamightGaussianEncoder(nn.Module):
         init_skip=False,
     ):
         super().__init__()
-        # Standard backbone using SSM or similar
-        self.main_backbone = BackboneModel(
+        # Fast backbone for better performance
+        self.main_backbone = FastBackbone(
             input_dim, hidden_dim, output_dim,  # output_dim replaced by hidden_dim for encoder
             step_emb, num_residual_blocks, num_features,
-            residual_block, dropout, init_skip=init_skip, )
+            residual_block="tcn",  # Use TCN for best performance
+            dropout=dropout, 
+            init_skip=init_skip,
+            kernel_size=5,
+            causal=False)
   
         # Finally, linear layers to produce mu and log_var:
         self.mu_linear = nn.Linear(output_dim, output_dim)
@@ -84,42 +89,46 @@ class DynamightEncoder(nn.Module):
     ):
         super().__init__()
         self.num_components = num_components
-        # SSM 分支（保持不变）
-        self.main_backbone = BackboneModel(
+        # Fast backbone for better performance
+        self.main_backbone = FastBackbone(
             input_dim, hidden_dim, output_dim,  # 注意：这里 latent_dim 用作中间特征维度
             step_emb, num_residual_blocks, num_features,
-            residual_block, dropout, init_skip=init_skip,
+            residual_block="tcn",  # Use TCN for best performance
+            dropout=dropout, 
+            init_skip=init_skip,
+            kernel_size=5,
+            causal=False
         )
         # # 可选的 Fourier 分支（如需要，可拼接使用）
         # self.fourier_branch = FourierBranch(output_dim, fourier_hidden_dim, fourier_output_dim)
         # # 融合层（可选）
         # self.fusion_fc = nn.Linear(output_dim + fourier_output_dim, hidden_dim)
-        # self.pi_linear = nn.Linear(output_dim, num_components)
-        # #init.constant_(self.pi_linear.bias, -math.log(self.num_components))
+        self.pi_linear = nn.Linear(output_dim, num_components)
+        #init.constant_(self.pi_linear.bias, -math.log(self.num_components))
         # # 输出均值，输出维度为 num_components * latent_dim
         # self.mu_linear = nn.Linear(output_dim, num_components * output_dim)
         # # 输出对数方差，输出维度为 num_components * latent_dim
         # self.log_var_linear = nn.Linear(output_dim, num_components * output_dim)
-        hidden = max(output_dim, 4*self.K)  # or some small multiple
+        hidden = max(output_dim, 4*self.num_components)  # or some small multiple
         self.v_a = nn.Sequential(
             nn.Linear(output_dim, hidden),
             nn.ReLU(inplace=True),
-            nn.Linear(hidden, self.K),
+            nn.Linear(hidden, self.num_components),
         )
         self.v_b = nn.Sequential(
             nn.Linear(output_dim, hidden),
             nn.ReLU(inplace=True),
-            nn.Linear(hidden, self.K),
+            nn.Linear(hidden, self.num_components),
         )
         self.mu_linear = nn.Sequential(
             nn.Linear(output_dim, hidden),
             nn.ReLU(inplace=True),
-            nn.Linear(hidden, self.K * output_dim),
+            nn.Linear(hidden, self.num_components * output_dim),
         )
         self.logvar_linear = nn.Sequential(
             nn.Linear(output_dim, hidden),
             nn.ReLU(inplace=True),
-            nn.Linear(hidden, self.K * output_dim),
+            nn.Linear(hidden, self.num_components * output_dim),
         )
 
     def forward(self, x, t, features=None):
@@ -146,7 +155,7 @@ class DynamightEncoder(nn.Module):
         B, T, _ = ssm_features.shape
         mu_flat = self.mu_linear(ssm_features)           # [B, T, num_components * latent_dim]
         #print("mu_flat shape:", mu_flat.shape)
-        log_var_flat = self.log_var_linear(ssm_features)  # [B, T, num_components * latent_dim]
+        log_var_flat = self.logvar_linear(ssm_features)  # [B, T, num_components * latent_dim]
         #print("log_var_flat shape:", log_var_flat.shape)
         latent_dim = mu_flat.shape[-1] // self.num_components
         mu = mu_flat.view(B, T, self.num_components, latent_dim)           # [B, T, K, latent_dim]
@@ -262,6 +271,7 @@ def safe(t: torch.Tensor, name: str) -> torch.Tensor:
 #         return z, pi, mu_flat, logvar, idx
 
 
+
 class DPVAEEncoder(nn.Module):
     def __init__(self,
                  input_dim, hidden_dim, output_dim, step_emb,
@@ -271,11 +281,15 @@ class DPVAEEncoder(nn.Module):
         self.K = num_components #truncation_K
         self.alpha = stick_alpha
 
-        # 1) SSM backbone as before
-        self.main_backbone = BackboneModel(
+        # 1) Fast backbone for better performance
+        self.main_backbone = FastBackbone(
             input_dim, hidden_dim, output_dim,
             step_emb, num_residual_blocks, num_features,
-            residual_block, dropout, init_skip=init_skip)
+            residual_block="dwglu",  # Use fast conv blocks
+            dropout=dropout, 
+            init_skip=init_skip,
+            kernel_size=5,
+            causal=False)
 
         # 2) Instead of pi_linear, we predict Kumaraswamy parameters (a,b) for each stick:
         #    shape: [B,T,K]
@@ -285,7 +299,7 @@ class DPVAEEncoder(nn.Module):
         # 3) The Gaussian heads remain as before:
         # self.mu_linear     = nn.Linear(output_dim, self.K * output_dim)
         # self.logvar_linear = nn.Linear(output_dim, self.K * output_dim)
-        hidden = max(output_dim, 4*self.K)  # or some small multiple
+        hidden = max(output_dim, 32*self.K)  # or some small multiple
         self.v_a = nn.Sequential(
             nn.Linear(output_dim, hidden),
             nn.ReLU(inplace=True),
@@ -306,116 +320,248 @@ class DPVAEEncoder(nn.Module):
             nn.ReLU(inplace=True),
             nn.Linear(hidden, self.K * output_dim),
         )
-        self.fusion_head = nn.Sequential(
-            nn.Linear(output_dim, output_dim),
-            nn.ReLU(inplace=True),
-            nn.Linear(output_dim, output_dim),
+        # discriminator head operating on ssm summary
+        self.disc_head = nn.Sequential(
+            nn.Linear(output_dim, hidden),
+            nn.LeakyReLU(),
+            nn.Linear(hidden, hidden),
+            nn.LeakyReLU(),
+            nn.Linear(hidden, 1),  # single logit
         )
-        # optional gating between soft and hard
-        self.gate_net = nn.Sequential(
-            nn.Linear(2 * output_dim, output_dim),
-            nn.LeakyReLU(0.2, inplace=True),
-            nn.Linear(output_dim, output_dim),
-            nn.Sigmoid(),
+        proj_input_dim = input_dim  # assuming sequence has shape [B, T, input_dim]
+
+        self.disc_input_proj = nn.Sequential(
+            nn.Linear(proj_input_dim, hidden),
+            nn.LeakyReLU(),
+            nn.Linear(hidden, output_dim),  # project to same dim as ssm pooled
         )
-
-    # def forward(self, x, t, features=None):
-    #     B, T, _ = x.shape
-    #     # print(f"x dtype:        {x.dtype}")
-    #     # print(f"t dtype:        {t.dtype}")
-    #     # print(f"features dtype: {features.dtype if features is not None else 'None'}")
-    #     ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
-    #     #ssm = torch.clamp(ssm, -10.0, +10.0)
-    #     # --- 1) sample stick-breaking weights via Kumaraswamy ---
-    #     a = F.softplus(self.v_a(ssm))#.clamp(min=EPS, max=MAX_AB)
-    #     b = F.softplus(self.v_b(ssm))#.clamp(min=EPS, max=MAX_AB)
-    #     # reparam sampling: u ~ Uniform(0,1)
-    #     u = torch.rand_like(a)
-    #     u = u#.clamp(min=1e-3, max=1.0 - 1e-3)  
-    #     v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
-    #     #v = v.clamp(min=EPS, max=MAX_V)
-    #     one_minus_v = 1 - v
-    #     # cumulative product of (1−v) along K axis:
-    #     cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)  # [B,T,K]
-    #     # shift cumprod to right and insert ones for π₁ denominator:
-    #     pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
-    #     denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
-    #     pi = (v * denom)#.clamp(min=1e-5, max=1.0)  # [B,T,K], sums approximately to 1
-    #     # pi = torch.nan_to_num(pi,
-    #     #               nan=1.0/self.K,      # if nan, fall back to uniform
-    #     #               posinf=1.0,          # if +inf
-    #     #               neginf=1e-6)         # if -inf                  # no zeros or negatives
-    #     sum_pi = pi.sum(dim=-1, keepdim=True)#.clamp(min=1e-5)
-    #     pi = pi / sum_pi
-    #     #pi = pi / pi.sum(dim=-1, keepdim=True)   
-    #     # --- 2) the Gaussian parameters as before ---
-    #     latent_dim = ssm.size(-1)
-    #     mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)        
-    #     #mu_flat = torch.clamp(mu_flat, min=-10.0, max=10.0)
-    #     logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
-    #     logvar_flat = torch.clamp(logvar_flat, min=-32.0, max=32.0)
-    #     std        = (0.5 * logvar_flat).exp()
-
-    #     # 3) draw a component index per time step
-    #     comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
-    #     idx = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
-        
-    #     # 4) gather and reparameterize
-    #     chosen_mu  = torch.gather(mu_flat, 2, idx).squeeze(2)    # [B,T,latent_dim]
-    #     chosen_std = torch.gather(std,   2, idx).squeeze(2)     # [B,T,latent_dim]
-    #     eps        = torch.randn_like(chosen_std)
-    #     z          = chosen_mu + chosen_std * eps
-
-    #     return z, pi, mu_flat, logvar_flat, idx
-
     def forward(self, x, t, features=None):
         B, T, _ = x.shape
-        ssm = self.main_backbone(x, t, features)  # [B,T,D]
-        D = ssm.size(-1)
-
-        # Kumaraswamy stick-breaking → pi as before
-        a = F.softplus(self.v_a(ssm))
-        b = F.softplus(self.v_b(ssm))
+        # print(f"x dtype:        {x.dtype}")
+        # print(f"t dtype:        {t.dtype}")
+        # print(f"features dtype: {features.dtype if features is not None else 'None'}")
+        ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
+        #ssm = torch.clamp(ssm, -10.0, +10.0)
+        # --- 1) sample stick-breaking weights via Kumaraswamy ---
+        a = F.softplus(self.v_a(ssm))#.clamp(min=EPS, max=MAX_AB)
+        b = F.softplus(self.v_b(ssm))#.clamp(min=EPS, max=MAX_AB)
+        # reparam sampling: u ~ Uniform(0,1)
         u = torch.rand_like(a)
-        v = (1 - u.pow(1.0 / b)).pow(1.0 / a)
+        u = u#.clamp(min=1e-3, max=1.0 - 1e-3)  
+        v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
+        #v = v.clamp(min=EPS, max=MAX_V)
         one_minus_v = 1 - v
-        cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)
+        # cumulative product of (1−v) along K axis:
+        cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)  # [B,T,K]
+        # shift cumprod to right and insert ones for π₁ denominator:
         pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
         denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
-        pi = v * denom
-        pi = pi / (pi.sum(dim=-1, keepdim=True) + 1e-12)  # normalize
-
-        # Gaussian params
-        mu_flat = self.mu_linear(ssm).view(B, T, self.K, D)          # [B,T,K,D]
-        logvar_flat = self.logvar_linear(ssm).view(B, T, self.K, D)  # [B,T,K,D]
+        pi = (v * denom)#.clamp(min=1e-5, max=1.0)  # [B,T,K], sums approximately to 1
+        # pi = torch.nan_to_num(pi,
+        #               nan=1.0/self.K,      # if nan, fall back to uniform
+        #               posinf=1.0,          # if +inf
+        #               neginf=1e-6)         # if -inf                  # no zeros or negatives
+        sum_pi = pi.sum(dim=-1, keepdim=True)#.clamp(min=1e-5)
+        pi = pi / sum_pi
+        #pi = pi / pi.sum(dim=-1, keepdim=True)   
+        # --- 2) the Gaussian parameters as before ---
+        latent_dim = ssm.size(-1)
+        mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)        
+        #mu_flat = torch.clamp(mu_flat, min=-10.0, max=10.0)
+        logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
         logvar_flat = torch.clamp(logvar_flat, min=-32.0, max=32.0)
-        std_flat = (0.5 * logvar_flat).exp()                        # [B,T,K,D]
+        std        = (0.5 * logvar_flat).exp()
 
-        # Sample noise for fusion: either shared or per-component
-        eps_shared = torch.randn(B, T, D, device=ssm.device)  # [B,T,D]
-        eps_shared = eps_shared.unsqueeze(2)  # → [B,T,1,D]
-        z_components = mu_flat + std_flat * eps_shared  # broadcast to [B,T,K,D]
+        # 3) draw a component index per time step
+        comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
+        idx = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
+        
+        # 4) gather and reparameterize
+        chosen_mu  = torch.gather(mu_flat, 2, idx).squeeze(2)    # [B,T,latent_dim]
+        chosen_std = torch.gather(std,   2, idx).squeeze(2)     # [B,T,latent_dim]
+        eps        = torch.randn_like(chosen_std)
+        z          = chosen_mu + chosen_std * eps
 
-        # Soft fused latent using pi
-        pi_exp = pi.unsqueeze(-1)  # [B,T,K,1]
-        z_fused = (pi_exp * z_components).sum(dim=2)  # [B,T,D]
+        return z, pi, mu_flat, logvar_flat, idx
 
-        # refine via fusion head
-        z_fused = self.fusion_head(z_fused)  # [B,T,D]
 
-        # Hard sample path (optional, for gating or discrete usage)
-        comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)  # [B,T]
-        idx = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, D)      # [B,T,1,D]
-        chosen_mu = torch.gather(mu_flat, 2, idx).squeeze(2)             # [B,T,D]
-        chosen_std = torch.gather(std_flat, 2, idx).squeeze(2)           # [B,T,D]
-        eps_hard = torch.randn_like(chosen_std)
-        z_hard = chosen_mu + chosen_std * eps_hard  # [B,T,D]
+    def discriminate(self, raw_seq, t, features=None, detach_trunk: bool = True):
+        """
+        raw_seq: either real input or reconstructed sequence [B, T, C]
+        Returns logit for real/fake.
+        detach_trunk=True should be used during discriminator update so the backbone is frozen.
+        """
+        # Encode SSM summary
+        ssm = self.main_backbone(raw_seq, t, features)  # [B, T, D]
+        # Concatenate and classify
+        logit = self.disc_head(ssm)
+        return logit
 
-        # gating between soft and hard
-        gate_input = torch.cat([z_fused, z_hard], dim=-1)  # [B,T,2D]
-        gate = self.gate_net(gate_input)  # [B,T,D] in (0,1)
-        z_final = gate * z_fused + (1 - gate) * z_hard  # [B,T,D]
-        return z_final, pi, mu_flat, logvar_flat, comp_idx
+
+
+# This is the current version of dpvaeencoder, performance 0.5 to 0.6
+# class DPVAEEncoder(nn.Module):
+#     def __init__(self,
+#                  input_dim, hidden_dim, output_dim, step_emb,
+#                  num_residual_blocks, num_features,  residual_block="s4",dropout=0.0,  init_skip=True, num_components=5,
+#                  stick_alpha=1.0):
+#         super().__init__()
+#         self.K = num_components #truncation_K
+#         self.alpha = stick_alpha
+
+#         # 1) SSM backbone as before
+#         self.main_backbone = BackboneModel(
+#             input_dim, hidden_dim, output_dim,
+#             step_emb, num_residual_blocks, num_features,
+#             residual_block, dropout, init_skip=init_skip)
+
+#         # 2) Instead of pi_linear, we predict Kumaraswamy parameters (a,b) for each stick:
+#         #    shape: [B,T,K]
+#         # self.v_a = nn.Linear(output_dim, self.K)
+#         # self.v_b = nn.Linear(output_dim, self.K)
+
+#         # 3) The Gaussian heads remain as before:
+#         # self.mu_linear     = nn.Linear(output_dim, self.K * output_dim)
+#         # self.logvar_linear = nn.Linear(output_dim, self.K * output_dim)
+#         hidden = max(output_dim, 4*self.K)  # or some small multiple
+#         self.v_a = nn.Sequential(
+#             nn.Linear(output_dim, hidden),
+#             nn.LayerNorm(hidden),
+#             nn.LeakyReLU(0.2, inplace=True),
+#             nn.Linear(hidden, self.K),
+#         )
+#         self.v_b = nn.Sequential(
+#             nn.Linear(output_dim, hidden),
+#             nn.LayerNorm(hidden),
+#             nn.LeakyReLU(0.2, inplace=True),
+#             nn.Linear(hidden, self.K),
+#         )
+
+#         # for mu and logvar, we produce K*latent_dim scalars,
+#         # so we normalize the hidden activations of size `hidden` the same way
+#         self.mu_linear = nn.Sequential(
+#             nn.Linear(output_dim, hidden),
+#             nn.LayerNorm(hidden),
+#             nn.LeakyReLU(0.2, inplace=True),
+#             nn.Linear(hidden, self.K * output_dim),
+#         )
+#         self.logvar_linear = nn.Sequential(
+#             nn.Linear(output_dim, hidden),
+#             nn.LayerNorm(hidden),
+#             nn.LeakyReLU(0.2, inplace=True),
+#             nn.Linear(hidden, self.K * output_dim),
+#         )
+        
+#         self.fusion_head = nn.Sequential(
+#             nn.Linear(output_dim, output_dim),
+#             nn.ReLU(inplace=True),
+#             nn.Linear(output_dim, output_dim),
+#         )
+#         # optional gating between soft and hard
+#         self.gate_net = nn.Sequential(
+#             nn.Linear(2 * output_dim, output_dim),
+#             nn.LeakyReLU(0.2, inplace=True),
+#             nn.Linear(output_dim, output_dim),
+#             nn.Sigmoid(),
+#         )
+
+#     # def forward(self, x, t, features=None):
+#     #     B, T, _ = x.shape
+#     #     # print(f"x dtype:        {x.dtype}")
+#     #     # print(f"t dtype:        {t.dtype}")
+#     #     # print(f"features dtype: {features.dtype if features is not None else 'None'}")
+#     #     ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
+#     #     #ssm = torch.clamp(ssm, -10.0, +10.0)
+#     #     # --- 1) sample stick-breaking weights via Kumaraswamy ---
+#     #     a = F.softplus(self.v_a(ssm))#.clamp(min=EPS, max=MAX_AB)
+#     #     b = F.softplus(self.v_b(ssm))#.clamp(min=EPS, max=MAX_AB)
+#     #     # reparam sampling: u ~ Uniform(0,1)
+#     #     u = torch.rand_like(a)
+#     #     u = u#.clamp(min=1e-3, max=1.0 - 1e-3)  
+#     #     v = (1 - u.pow(1.0 / b)).pow(1.0 / a)      # draws from Kumar(a,b)
+#     #     #v = v.clamp(min=EPS, max=MAX_V)
+#     #     one_minus_v = 1 - v
+#     #     # cumulative product of (1−v) along K axis:
+#     #     cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)  # [B,T,K]
+#     #     # shift cumprod to right and insert ones for π₁ denominator:
+#     #     pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
+#     #     denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
+#     #     pi = (v * denom)#.clamp(min=1e-5, max=1.0)  # [B,T,K], sums approximately to 1
+#     #     # pi = torch.nan_to_num(pi,
+#     #     #               nan=1.0/self.K,      # if nan, fall back to uniform
+#     #     #               posinf=1.0,          # if +inf
+#     #     #               neginf=1e-6)         # if -inf                  # no zeros or negatives
+#     #     sum_pi = pi.sum(dim=-1, keepdim=True)#.clamp(min=1e-5)
+#     #     pi = pi / sum_pi
+#     #     #pi = pi / pi.sum(dim=-1, keepdim=True)   
+#     #     # --- 2) the Gaussian parameters as before ---
+#     #     latent_dim = ssm.size(-1)
+#     #     mu_flat    = self.mu_linear(ssm).view(B, T, self.K, latent_dim)        
+#     #     #mu_flat = torch.clamp(mu_flat, min=-10.0, max=10.0)
+#     #     logvar_flat= self.logvar_linear(ssm).view(B, T, self.K, latent_dim)
+#     #     logvar_flat = torch.clamp(logvar_flat, min=-32.0, max=32.0)
+#     #     std        = (0.5 * logvar_flat).exp()
+
+#     #     # 3) draw a component index per time step
+#     #     comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
+#     #     idx = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, latent_dim)
+        
+#     #     # 4) gather and reparameterize
+#     #     chosen_mu  = torch.gather(mu_flat, 2, idx).squeeze(2)    # [B,T,latent_dim]
+#     #     chosen_std = torch.gather(std,   2, idx).squeeze(2)     # [B,T,latent_dim]
+#     #     eps        = torch.randn_like(chosen_std)
+#     #     z          = chosen_mu + chosen_std * eps
+
+#     #     return z, pi, mu_flat, logvar_flat, idx
+
+#     def forward(self, x, t, features=None):
+#         B, T, _ = x.shape
+#         ssm = self.main_backbone(x, t, features)  # [B,T,D]
+#         D = ssm.size(-1)
+
+#         # Kumaraswamy stick-breaking → pi as before
+#         a = F.softplus(self.v_a(ssm))
+#         b = F.softplus(self.v_b(ssm))
+#         u = torch.rand_like(a)
+#         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)
+#         one_minus_v = 1 - v
+#         cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)
+#         pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
+#         denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
+#         pi = v * denom
+#         pi = pi / (pi.sum(dim=-1, keepdim=True) + 1e-12)  # normalize
+
+#         # Gaussian params
+#         mu_flat = self.mu_linear(ssm).view(B, T, self.K, D)          # [B,T,K,D]
+#         logvar_flat = self.logvar_linear(ssm).view(B, T, self.K, D)  # [B,T,K,D]
+#         logvar_flat = torch.clamp(logvar_flat, min=-32.0, max=32.0)
+#         std_flat = (0.5 * logvar_flat).exp()                        # [B,T,K,D]
+
+#         # Sample noise for fusion: either shared or per-component
+#         eps_shared = torch.randn(B, T, D, device=ssm.device)  # [B,T,D]
+#         eps_shared = eps_shared.unsqueeze(2)  # → [B,T,1,D]
+#         z_components = mu_flat + std_flat * eps_shared  # broadcast to [B,T,K,D]
+
+#         # Soft fused latent using pi
+#         pi_exp = pi.unsqueeze(-1)  # [B,T,K,1]
+#         z_fused = (pi_exp * z_components).sum(dim=2)  # [B,T,D]
+
+#         # refine via fusion head
+#         z_fused = self.fusion_head(z_fused)  # [B,T,D]
+
+#         # Hard sample path (optional, for gating or discrete usage)
+#         comp_idx = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)  # [B,T]
+#         idx = comp_idx.unsqueeze(2).unsqueeze(3).expand(B, T, 1, D)      # [B,T,1,D]
+#         chosen_mu = torch.gather(mu_flat, 2, idx).squeeze(2)             # [B,T,D]
+#         chosen_std = torch.gather(std_flat, 2, idx).squeeze(2)           # [B,T,D]
+#         eps_hard = torch.randn_like(chosen_std)
+#         z_hard = chosen_mu + chosen_std * eps_hard  # [B,T,D]
+
+#         # gating between soft and hard
+#         gate_input = torch.cat([z_fused, z_hard], dim=-1)  # [B,T,2D]
+#         gate = self.gate_net(gate_input)  # [B,T,D] in (0,1)
+#         z_final = gate * z_fused + (1 - gate) * z_hard  # [B,T,D]
+#         return z_final, pi, mu_flat, logvar_flat, comp_idx
 
 
 

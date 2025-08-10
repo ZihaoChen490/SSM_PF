@@ -15,7 +15,8 @@ import torch.nn.functional as F
 import pytorch_lightning as pl
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 from src.utils.tools import lagged_sequence_values, FeatureEmbedder, time_features_from_frequency_str
-from src.arch.discriminator import DynamightDisciminator,TransformerDiscriminator
+from src.arch.discriminator import DynamightDisciminator, TransformerDiscriminator, LightweightDiscriminatorHead
+from src.arch.normalization import ReversibleInstanceNormalization
 from src.arch.encoder import DynamightEncoder , DPVAEEncoder, DynamightGaussianEncoder, TransformerEncoder
 from src.arch.denoiser import DynamightDenoiser
 from src.arch.decoder import TimeSeriesTransformer
@@ -74,10 +75,10 @@ def kl_divergence_mixture(pi, mu_all, logvar_all, eps=1e-8):
     ).sum(dim=-1)
 
     # 2) Cat(pi) -> Uniform(K) KL → [B,T]
-    kl_pi = (pi * (torch.log(pi + eps) + math.log(K))).sum(dim=-1)
+    # kl_pi = (pi * (torch.log(pi + eps) + math.log(K))).sum(dim=-1)
 
     # 3) mean over everything
-    return kl_gauss.mean() + kl_pi.mean()
+    return kl_gauss.mean() #+ kl_pi.mean()
 
 
 
@@ -198,12 +199,12 @@ class god_dynamight(pl.LightningModule):
             self.encoder = Enc(
                 **backbone_parameters,
                 num_features=num_features,
-                init_skip=True,
                 num_components = num_components,)
         else:  # transformer
             Enc = TransformerEncoder
             self.encoder = Enc(**enc_kwargs)
-        self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=True,    )
+        # Use strong state space model discriminator for joint distribution analysis
+        self.discriminator = DynamightDisciminator(**backbone_parameters,num_features=num_features,init_skip=True)
         # self.discriminator = TransformerDiscriminator(
         #     input_size=self.num_channels,                   # Dimension of the input
         #     context_length=self.context_length,    # Length of the past context
@@ -219,18 +220,27 @@ class god_dynamight(pl.LightningModule):
         # data_input_dim = self.encoder.input_dim
         # backbone_parameters["input_dim"] = self.encoder.output_dim
         print('self.encoder is',encoder_type)
+        # Lightweight decoder parameters - can be overridden by environment variables
+        import os
+        # Restore more complex decoder for better performance
+        decoder_latent_dim = int(os.getenv('DECODER_LATENT_DIM', 32))  # Default: 32 (was 16)
+        decoder_depth = int(os.getenv('DECODER_DEPTH', 3))             # Default: 3 (was 1)
+        decoder_heads = int(os.getenv('DECODER_HEADS', 4))             # Default: 4 (was 2)
+        decoder_mlp_dim = int(os.getenv('DECODER_MLP_DIM', 64))        # Default: 64 (was 32)
+        decoder_dropout = float(os.getenv('DECODER_DROPOUT', 0.2))     # Default: 0.2 (was 0.1)
+        
         self.decoder = TimeSeriesTransformer(
             input_size=self.num_channels,                   # Dimension of the input
             output_size=self.num_channels,                 # Dimension of the output
             context_length=self.context_length,    # Length of the past context
             prediction_length=self.prediction_length,  # Length of the prediction horizon
-            latent_dim=32,                   # Embedding dimension
-            depth=3,                         # Transformer depth
-            heads=4,                         # Number of attention heads
-            mlp_dim=64,                     # MLP hidden dimension
+            latent_dim=decoder_latent_dim,           # Embedding dimension (lighter)
+            depth=decoder_depth,                     # Transformer depth (lighter)
+            heads=decoder_heads,                     # Number of attention heads (lighter)
+            mlp_dim=decoder_mlp_dim,                 # MLP hidden dimension (lighter)
             freq=freq,
-            dropout=0.2,                     # Dropout rate
-            emb_dropout=0.2,                 # Embedding dropout
+            dropout=decoder_dropout,                  # Dropout rate (lighter)
+            emb_dropout=decoder_dropout,              # Embedding dropout (lighter)
             num_feat_dynamic_real=self.num_feat_dynamic_real,
             num_feat_static_cat=self.num_feat_static_cat,
             num_feat_static_real=self.num_feat_static_real,
@@ -238,10 +248,20 @@ class god_dynamight(pl.LightningModule):
         )
 
 
-        self.denoiser = DynamightDenoiser(**backbone_parameters, num_features=num_features,init_skip=init_skip,)        
+        # Comment out denoiser and ema_denoiser for pretrain mode - they're not used
+        # self.denoiser = DynamightDenoiser(**backbone_parameters, num_features=num_features)        
+        # self.ema_rate = [0.9999]
+        # self.ema_state_dicts = [copy.deepcopy(self.denoiser.state_dict())
+        #     for _ in range(len(self.ema_rate))]
+        
+        # Initialize as None for pretrain mode
+        self.denoiser = None
         self.ema_rate = [0.9999]
-        self.ema_state_dicts = [copy.deepcopy(self.denoiser.state_dict())
-            for _ in range(len(self.ema_rate))]
+        self.ema_state_dicts = []
+        
+        # Add RIN normalization for better training stability
+        self.input_norm = ReversibleInstanceNormalization(self.num_channels, affine=True)
+        self.output_norm = ReversibleInstanceNormalization(self.num_channels, affine=True)
         self.full_series_dict = {}
         self.full_series_dict_test = {}
         self.save_dir=None
@@ -267,7 +287,7 @@ class god_dynamight(pl.LightningModule):
         )
 
     def mask_by_t(self,z,t):
-        device = next(self.denoiser.parameters()).device
+        device = z.device  # Use z's device instead of denoiser
         mask = torch.zeros_like(z, device=device)
         future_mask = torch.zeros_like(z, device=device)
         B= mask.shape[0]
@@ -357,18 +377,12 @@ class god_dynamight(pl.LightningModule):
             # 1) optimizer over encoder/decoder/discriminator
             stage1_params = (list(self.encoder.parameters()) + list(self.decoder.parameters())+ list(self.discriminator.parameters())  )
             #    estimated_stepping_batches is num_train_batches * max_epochs
-            optimizer = torch.optim.Adam(stage1_params, lr=self.lr)
+            optimizer = torch.optim.Adam(stage1_params, lr=self.lr, weight_decay=1e-2)
             # return [optimizer]
-            total_steps = int(32) * int(self.trainer.max_epochs) //2
+            # total_steps = int(32) * int(self.trainer.max_epochs) //2
             #total_steps = self.trainer.estimated_stepping_batches
-            scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=0.5 * self.lr, total_steps=total_steps)
-            return [optimizer], [
-                {
-                    "scheduler": scheduler,
-                    "interval": "epoch",       # step every batch
-                    "monitor": "val_pretrain_loss",
-                }
-            ]
+            # scheduler = torch.optim.lr_scheduler.OneCycleLR( optimizer, max_lr=self.lr, total_steps=total_steps)
+            return [optimizer]
 
         # ===== Finetune or Diffusion mode =====
         monitor = "val_finetune_loss" if self.joint_finetune_mode else "diffusion_loss"
@@ -779,19 +793,19 @@ class god_dynamight(pl.LightningModule):
         T = float(self.trainer.max_epochs)  # e.g. 200
 
         # parameters
-        no_mask_end   = 0.2 * T   #  0–30: no mask
-        ramp_end      = 0.45 * T   # 30–90: ramp 0→end_mask
+        no_mask_end   = 0.15 * T   #  0–30: no mask
+        ramp_end      = 0.7 * T   # 30–90: ramp 0→end_mask
         plateau_end   = 0.95 * T   # 90–180: hold at end_mask
-        end_mask      = 0.66
+        end_mask      = 0.8
         warmdown_end  = T          # 180–200: ramp end_mask→0.3
-        warmdown_min  = 0.7
+        warmdown_min  = 0.6
 
         if E < no_mask_end:
             return 0.3
         elif E < ramp_end:
             return min(0.3,(E - no_mask_end) / (ramp_end - no_mask_end) * end_mask)
         elif E < plateau_end:
-            return end_mask
+            return end_mask +  (warmdown_min - end_mask) * ((E - plateau_end) / (warmdown_end - ramp_end))
         else:
             return end_mask #+ (warmdown_min - end_mask) * ((E - plateau_end) / (warmdown_end - plateau_end))
 
@@ -835,7 +849,7 @@ class god_dynamight(pl.LightningModule):
         # 4. Compute losses
         # reconstruction on final decoded
         recon_loss = torch.nn.functional.l1_loss(x_recon, x_unmasked, reduction='mean')
-        # adversarial
+        # adversarial - using strong state space model discriminator
         eps = 1e-10
         real_logits, D_real = self.discriminator(x_unmasked, t)
         fake_logits, D_fake = self.discriminator(x_recon.detach(), t)
@@ -891,6 +905,10 @@ class god_dynamight(pl.LightningModule):
             if self._pre_losses:
                 avg = torch.stack(self._pre_losses).mean()
                 self.log("pretrain_loss_epoch", avg, prog_bar=True)
+            opt = self.trainer.optimizers[0]
+            lr = opt.param_groups[0]["lr"]
+            print(f"==> End of epoch {self.current_epoch}, LR = {lr:.2e}")
+            self.log("epoch_lr", lr, prog_bar=True)
 
         elif not self.pretrain_mode and not self.joint_finetune_mode:
             # diffusion epoch loss
@@ -1019,6 +1037,11 @@ class god_dynamight(pl.LightningModule):
             x = x.squeeze(2)
         #print('x', x.shape)
         x_unmasked = x.clone()
+        
+        # Apply RIN normalization to input
+        x = self.input_norm(x, reverse=False)
+        x_unmasked = self.input_norm(x_unmasked, reverse=False)
+        
         safe_check(x, "input_x")
         t = torch.zeros(x.shape[0], device=device, dtype=torch.long)  # t=0
         # Encode, decode, etc.
@@ -1036,12 +1059,18 @@ class god_dynamight(pl.LightningModule):
         # safe_check(mu, "mu")
         # safe_check(log_var, "log_var")
         x_recon = self.decoder(z, features)
+        
+        # Denormalize the output for loss computation
+        x_recon = self.output_norm(x_recon, reverse=True)
+        x_unmasked = self.output_norm(x_unmasked, reverse=True)
+        
         # safe_check(x_recon, "x_recon")
         recon_loss = torch.nn.functional.mse_loss(x_recon, x_unmasked, reduction='mean')
         #recon_loss = mse_loss_sample.mean()
         # weight_mask = compute_sample_weights(x, window=x.shape[1] // 2, power=1.5)
         # self.weighted_loss = (mse_loss_sample * weight_mask).mean()
         # recon_loss = self.weighted_loss
+        # Use strong state space model discriminator
         real_logits, D_real = self.discriminator(x_unmasked, t)
         fake_logits, D_fake = self.discriminator(x_recon.detach(), t)
         adv_loss = -torch.mean(torch.log(D_real) + torch.log((1 - D_fake)))

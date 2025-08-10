@@ -7,9 +7,8 @@ import torch.nn as nn
 import torch.optim as optim
 import wandb
 import pytorch_lightning as pl
-from lightning.pytorch.callbacks import ModelCheckpoint
+from pytorch_lightning.callbacks import ModelCheckpoint
 from pytorch_lightning.callbacks.early_stopping import EarlyStopping as PLEarlyStopping
-import lightning
 
 from src.exp.exp_basic import Exp_Basic  # adjust import if path differs
 from src.utils.data_utils import data_provider  # ensure this is the correct import
@@ -45,8 +44,7 @@ from typing import Any, Dict, Tuple
 class Exp_Classification(Exp_Basic):
     def __init__(self, args):
         self.precision_mode = args.train.precision_mode
-        super(Exp_Classification, self).__init__(args)
-        #super().__init__(args)
+        self.args = args
         self.precision_map = {
             "float32": 32,     # plain fp32
             "float64": 64,     # full fp64
@@ -57,6 +55,30 @@ class Exp_Classification(Exp_Basic):
             project=self.args.wandb.project,
             mode="offline" if not self.args.wandb.enable else "online",
             name=f"{self.args.wandb.name}-{self.args.model.type}")
+        
+        # Initialize basic attributes without building model yet
+        print('Path:', Path.cwd())
+        self.save_dir = Path.cwd() / self.args.log_dir
+        print('Save dir:', self.save_dir)
+        self.device = self._acquire_device()
+        self.model = None  # Will be built after loading data
+
+    def _acquire_device(self):
+        if self.args.device_config.use_gpu and self.args.device_config.gpu_type == 'cuda':
+            devices = self.args.device_config.devices
+            if self.args.device_config.use_multi_gpu:              
+                local_rank = int(os.environ.get("LOCAL_RANK", 0))
+                device = torch.device(f'cuda:{local_rank}')
+            else:
+                device = torch.device('cuda:{}'.format(self.args.device_config.gpu))
+            print('Use GPU: {}'.format(device))
+        elif self.args.device_config.use_gpu and self.args.device_config.gpu_type == 'mps':
+            device = torch.device('mps')
+            print('Use GPU: mps')
+        else:
+            device = torch.device('cpu')
+            print('Use CPU')
+        return device
 
     # def _build_model(self):
     #     # model input depends on data
@@ -235,9 +257,32 @@ class Exp_Classification(Exp_Basic):
         # build god_dynamight or fallback model
         base = getattr(diff_configs, self.args.diffusion_config).copy()
         bp = base["backbone_parameters"].copy()
+        # For classification, input_dim should match the feature dimension from the dataset
+        if self.args.data.setup == "classification" and hasattr(self, 'train_data'):
+            # Get the feature dimension from the dataset
+            if hasattr(self.train_data, 'feature_df'):
+                input_dim = self.train_data.feature_df.shape[1]
+            else:
+                input_dim = self.args.model.params.enc_in
+        else:
+            input_dim = self.args.model.params.enc_in
+            
+        # For classification, use same dimension as input for skip connection stability
+        if self.args.data.setup == "classification":
+            output_dim = input_dim  # Use same dimension as input for skip connection
+        else:
+            output_dim = self.args.model.params.c_out
+            
+        # For classification, keep skip connection for stability
+        if self.args.data.setup == "classification":
+            init_skip = True  # Keep skip connection for numerical stability
+        else:
+            init_skip = self.args.model.params.init_skip
+            
         bp.update({
-            "input_dim":  self.args.model.params.enc_in,
-            "output_dim": self.args.model.params.c_out,
+            "input_dim":  input_dim,
+            "output_dim": output_dim,
+            "init_skip":  init_skip,
         })
         base["backbone_parameters"] = bp
         common = dict(
@@ -246,7 +291,6 @@ class Exp_Classification(Exp_Basic):
             context_length     = self.args.data.context_length,
             prediction_length  = self.args.data.prediction_length,
             lr                 = self.args.train.learning_rate,
-            init_skip          = self.args.model.params.init_skip,
             num_components     = self.args.model.params.num_components,
             num_channels       = self.args.num_channels,
             diffusion_mode     = self.args.model.params.diffusion_mode,
@@ -263,6 +307,15 @@ class Exp_Classification(Exp_Basic):
             )
         else:
             ModelClass = ExpDynamightClassification
+            # Get number of classes from dataset if available
+            num_classes = getattr(self.args.data, 'num_classes', None)
+            if num_classes is None and hasattr(self, 'train_data'):
+                # Try to get from train_data if it has class_names
+                if hasattr(self.train_data, 'class_names'):
+                    num_classes = len(self.train_data.class_names)
+                else:
+                    num_classes = 2  # Default fallback
+            
             extras = dict(
                 model_type   = "exp_dynamight",
                 num_features = self.args.num_features,
@@ -270,12 +323,21 @@ class Exp_Classification(Exp_Basic):
                 task_feat    = self.args.data.features,
                 use_warmup_padding= self.args.model.params.use_warmup_padding,
                 warmup_padding_epochs=self.args.model.params.warmup_padding_epochs,
- 
+                num_classes  = num_classes,
             )
         # 5) instantiate and send to device
         model = ModelClass(**common, **extras).to(self.device)
-        model.save_dir = self.save_dir            
-        return  model.double() if self.precision_mode == "float64" else model.float()
+        model.save_dir = self.save_dir
+        
+        # Convert to appropriate precision
+        if self.precision_mode == "float64":
+            model = model.double()
+        elif self.precision_mode == "float32":
+            model = model.float()
+        else:
+            model = model.float()
+            
+        return model
 
 
     def _get_data(self, flag: str):
@@ -402,19 +464,27 @@ class Exp_Classification(Exp_Basic):
         Unified training for pretrain, diffusion, and finetune modes
         """
         # ─── 1) Data ────────────────────────────────────────────────────────────────
-        _, train_loader = self._get_data("TRAIN")
+        train_dataset, train_loader = self._get_data("TRAIN")
         val_dataset, val_loader = self._get_data("TEST")
         if self.args.train.use_validation_set:
             test_dataset, test_loader = self._get_data("TEST")
         else:
             test_loader = None
         val_loader   = val_loader if self.args.train.use_validation_set else None
+        
+        # Store train_dataset to access class information for model building
+        self.train_data = train_dataset
+        
+        # Build model after loading data to get correct number of classes
+        if self.model is None:
+            self.model = self._build_model().to(self.device)
+        
         # set model modes
         self.model.pretrain_mode = (mode=='pretrain')
         self.model.joint_finetune_mode = (mode=='finetune') or getattr(self.args.diffusion, 'joint_finetune_mode', False)
         # callbacks & epochs
         if mode == "pretrain":
-            monitor = "val_pretrain_loss"
+            monitor = "val/classif_loss_epoch"
             max_epochs = self.args.pretrain.get("epochs", 1000)
             ckpt_pattern = self.save_dir / "pretrain" / "pretrain-epoch={:02d}.ckpt"
             load_epoch = self.args.pretrain.get("load_pretrain_epochs")
@@ -477,13 +547,12 @@ class Exp_Classification(Exp_Basic):
                                 save_dir=self.save_dir,
                                 mode=mode,
                                 test_data=val_dataset,))
-        # ckpt_cb = ModelCheckpoint(
-        #     dirpath=self.save_dir,
-        #     filename=f"{mode}-best",
-        #     monitor=monitor, mode='min', save_top_k=1,
-        #     verbose=True, )
-        # #cbs += [ckpt_cb, RichProgressBar()]
-        # cbs += [ckpt_cb]
+        ckpt_cb = ModelCheckpoint(
+            dirpath=self.save_dir,
+            filename=f"{mode}-best",
+            monitor=monitor, mode='min', save_top_k=1,
+            verbose=True, )
+        cbs += [ckpt_cb]
         if self.args.train.use_amp:
             early_cb = PLEarlyStopping(
                 monitor=monitor,
@@ -494,7 +563,7 @@ class Exp_Classification(Exp_Basic):
 
         wandb_logger = None
         if self.args.wandb.enable:
-            wandb_logger = lightning.pytorch.loggers.WandbLogger(
+            wandb_logger = pl.loggers.WandbLogger(
                 entity=self.args.wandb.entity,
                 project=self.args.wandb.project,
                 name=f"{self.args.wandb.name}-{mode}",
@@ -516,9 +585,12 @@ class Exp_Classification(Exp_Basic):
         use_native = (precision_value == 16)
         plugins = []
         if precision_value == 16:
-            # plugins = [ CustomNativeMixedPrecisionPlugin(precision="16-mixed", device="cuda") ]
+            # For Lightning 2.5.2, use "16-mixed" for mixed precision
             plugins = []
             precision = "16-mixed"
+        else:
+            # For Lightning 2.5.2, use "32-true" for full precision
+            precision = "32-true"
         trainer = pl.Trainer(
             logger=wandb_logger,
             default_root_dir=self.save_dir,

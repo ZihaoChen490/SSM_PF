@@ -84,7 +84,7 @@ optimizer:
 
 scheduler:
   name:       OneCycleLR
-  max_lr:     5e-4
+  max_lr:     ${train.learning_rate}
   total_steps:  (auto)      # Trainer will infer from steps_per_epoch * max_epochs
 
 # === Callbacks ===
