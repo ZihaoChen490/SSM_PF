@@ -51,7 +51,7 @@ train:
   use_validation_set:     true
   seasonal_patterns:      hourly
   fast_dev_run:           false
-  patience:               7         # early‐stop patience
+  patience:               15         # early‐stop patience
   use_amp:                true
   lradj:                  type1
   inverse:                false

@@ -20,7 +20,7 @@ model:
     c_out:             1         # output channels
     diffusion_mode:    traditional  # traditional vs autoregressive
     num_components:    5         # mixture components in encoder
-    use_features:      false     # whether to condition on extra features
+    use_features:      true     # whether to condition on extra features
     use_lags:          false     # whether to append lagged inputs
     normalization:     none      # “none” | “mean” | “zscore”
     init_skip:         false     # whether to add skip‐connection at decoder init
@@ -62,8 +62,8 @@ train:
   inverse:                false
   use_dtw:                false
   precision_mode:         float32
-  check_val_every_n_epoch: 2
-  eval_every: 5
+  check_val_every_n_epoch: 1
+  eval_every: 1
 
 pretrain:
   epochs:  100
