@@ -441,6 +441,7 @@ class ExpDynamight(god_dynamight):
             pred_tail = x_forecast_k[:, -P:, :]
             fore_mse = F.mse_loss(pred_tail, true_tail, reduction="sum")
             fore_mse = fore_mse / true_tail.size(1)
+            fore_l1 = F.l1_loss(pred_tail, true_tail, reduction="sum") / true_tail.size(1)
 
             # 3) combine, giving more weight to forecasting
             α = 0.9  # forecasting weight; (1-α)=0.3 goes to reconstruction
@@ -450,6 +451,12 @@ class ExpDynamight(god_dynamight):
             self.log("val_recon_loss", recon_mse, prog_bar=False, on_epoch=True)
             self.log("val_forecast_loss", fore_mse, prog_bar=False, on_epoch=True)
             self.log("val_pretrain_loss", val_loss, prog_bar=True, on_epoch=True)
+            self.log("val_forecast_loss", fore_mse,  prog_bar=False, on_epoch=True)
+            self.log("val_forecast_l1",  fore_l1,    prog_bar=False, on_epoch=True)   # NEW
+            err = pred_tail - true_tail
+            self.val_sse_fore += (err ** 2).sum()
+            self.val_sae_fore += err.abs().sum()
+            self.val_cnt_fore += torch.tensor(err.numel(), device=err.device, dtype=self.val_cnt_fore.dtype)
             # # b) Create a fully masked version by zeroing out the last P timesteps
             # x_masked = x.clone()
             # x_masked[:, -P:, :] = 0.0
@@ -461,13 +468,13 @@ class ExpDynamight(god_dynamight):
             # #loss = F.mse_loss(x_recon_k[:, -P:,:], x[:, -P:,:]) + F.l1_loss(x_recon_k[:, -P:,:], x[:, -P:,:])
             # loss = F.mse_loss(x_recon_k, x) #+ F.l1_loss(x_recon_k, x)
             if batch_idx == self._selected_val_batch:            
-                #    mse_map: (B, P, C)
-                mse_map        = (x_forecast_k - x)**2
-                #    flatten P×C and average → (B,)
-                mse_per_sample = mse_map.view(B, -1).mean(dim=1)
-                # 2) Pick the top‐K worst samples in this batch
-                K = 3
-                worst_vals, worst_idxs = torch.topk(mse_per_sample, min(K, B))
+            #     #    mse_map: (B, P, C)
+            #     mse_map        = (x_forecast_k - x)**2
+            #     #    flatten P×C and average → (B,)
+            #     mse_per_sample = mse_map.view(B, -1).mean(dim=1)
+            #     # 2) Pick the top‐K worst samples in this batch
+            #     K = 3
+            #     worst_vals, worst_idxs = torch.topk(mse_per_sample, min(K, B))
                 print(
                      "[DEBUG] x_recon_k stats:",
                      {
@@ -476,44 +483,44 @@ class ExpDynamight(god_dynamight):
                         #  "min": x_recon_k.min().item(),
                         #  "std": x_recon_k.std().item(),
                          "mask_prob": self.mask_prob(),
-                         "epoch_improve": self._epochs_since_improve,
+                         #"epoch_improve": self._epochs_since_improve,
                      },
                  )
                 # 3) For each “worst” sample, log stats + run your existing helpers
-                for rank, idx in enumerate(worst_idxs):
-                    sample_idx = idx.item()
+            #     for rank, idx in enumerate(worst_idxs):
+            #         sample_idx = idx.item()
 
-                    # a) optional debug print
-                    print(
-                        f"[DEBUG] Worst#{rank} in batch {batch_idx}: "
-                        f"sample {sample_idx} → MSE={worst_vals[rank]:.4f}"
-                    )
+            #         # a) optional debug print
+            #         print(
+            #             f"[DEBUG] Worst#{rank} in batch {batch_idx}: "
+            #             f"sample {sample_idx} → MSE={worst_vals[rank]:.4f}"
+            #         )
 
-                    # b) prepare a single‐example “batch” for your helpers
-                    x_s   = x[sample_idx : sample_idx+1]           # (1, T, C)
-                    xr_s  = x_forecast_k[sample_idx : sample_idx+1]   # (1, T, C)
-                    feats_s = (
-                        feats[sample_idx : sample_idx+1]
-                        if (feats is not None and self.num_channels==1)
-                        else None
-                    )
-                    # t_s   = torch.zeros(1, dtype=torch.long, device=x.device)
+            #         # b) prepare a single‐example “batch” for your helpers
+            #         x_s   = x[sample_idx : sample_idx+1]           # (1, T, C)
+            #         xr_s  = x_forecast_k[sample_idx : sample_idx+1]   # (1, T, C)
+            #         feats_s = (
+            #             feats[sample_idx : sample_idx+1]
+            #             if (feats is not None and self.num_channels==1)
+            #             else None
+            #         )
+            #         # t_s   = torch.zeros(1, dtype=torch.long, device=x.device)
 
-                    # c) log with your usual utilities
-                    # meta_pretrain(
-                    #     self,
-                    #     x_s,
-                    #     xr_s,
-                    #     F.mse_loss(xr_s[:, -P:, :], x_s[:, -P:, :]),
-                    #     batch,          # you can pass the full batch or drop it here
-                    #     batch_idx,      # still know which batch it came from
-                    #     t_s,
-                    #     features=feats_s,
-                    #     num=rank + 1,  # pass the rank as num
-                    # )
-                    Figure_2_plot_pretrain(self, x_s, xr_s, feats_s,worst_idx=rank + 1)
+            #         # c) log with your usual utilities
+            #         # meta_pretrain(
+            #         #     self,
+            #         #     x_s,
+            #         #     xr_s,
+            #         #     F.mse_loss(xr_s[:, -P:, :], x_s[:, -P:, :]),
+            #         #     batch,          # you can pass the full batch or drop it here
+            #         #     batch_idx,      # still know which batch it came from
+            #         #     t_s,
+            #         #     features=feats_s,
+            #         #     num=rank + 1,  # pass the rank as num
+            #         # )
+            #         Figure_2_plot_pretrain(self, x_s, xr_s, feats_s,worst_idx=rank + 1)
 
-            # self.log("val_pretrain_loss", val_loss)
+            # # self.log("val_pretrain_loss", val_loss)
             return #{"val_pretrain_loss": loss}
         # build full input x
         x = torch.cat([bx, torch.zeros_like(by)], dim=1)
@@ -1356,6 +1363,9 @@ class ExpDynamight(god_dynamight):
         # reset any lists you used to aggregate in validation_epoch_end
         self._val_gen_losses = []
         self._val_disc_losses = []
+        self.val_sse_fore.zero_()
+        self.val_sae_fore.zero_()
+        self.val_cnt_fore.zero_()
 
     def on_validation_end(self) -> None:
         """Lightning hook: after each validation, update our patience counters."""
@@ -1417,6 +1427,15 @@ class ExpDynamight(god_dynamight):
         # --- Pretrain logging & transition ---
         self.diffusion_patience=5
         self.pretrain_patience =7
+        if self.val_cnt_fore.item() > 0:
+            mse_epoch = self.val_sse_fore / self.val_cnt_fore
+            mae_epoch = self.val_sae_fore / self.val_cnt_fore
+            self.log("val/mse_forecast_epoch", mse_epoch, prog_bar=True, on_epoch=True)
+            self.log("val/mae_forecast_epoch", mae_epoch, prog_bar=True, on_epoch=True)
+            print(f"[VAL][epoch {int(self.current_epoch)}] forecast MSE={mse_epoch.item():.6f}  MAE={mae_epoch.item():.6f}")
+            # reset for next epoch
+            self.val_sse_fore.zero_(); self.val_sae_fore.zero_(); self.val_cnt_fore.zero_()
+
         if (self.pretrain_mode or self.mode == "pretrain") and self._val_pretrain_losses:
             avg_pre = torch.stack(self._val_pretrain_losses).mean()
             self.log("val_pretrain_loss_epoch", avg_pre, prog_bar=True)
