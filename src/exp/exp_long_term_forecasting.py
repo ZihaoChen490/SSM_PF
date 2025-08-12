@@ -36,6 +36,7 @@ torch.serialization.add_safe_globals([pathlib.PosixPath])
 import shutil
 from datetime import datetime
 
+from lightning_utilities.core.rank_zero import rank_zero_only
 
 
 class CustomNativeMixedPrecisionPlugin(MixedPrecisionPlugin):
@@ -345,7 +346,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # ─── 5) Devices & Strategy ─────────────────────────────────────────────────
         if self.args.device_config.use_multi_gpu:
             devices = len(self.args.device_config.devices.split(","))
-            strategy = "ddp"
+            strategy = "ddp_find_unused_parameters_true"
         else:
             devices = [int(self.args.device_config.device.split(":")[-1])]
             # strategy = None
@@ -594,7 +595,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             devices=(len(self.args.device_config.devices.split(',')) 
                      if self.args.device_config.use_multi_gpu 
                      else 1),
-            strategy="ddp" if self.args.device_config.use_multi_gpu else None,
+            strategy="ddp_find_unused_parameters_true" if self.args.device_config.use_multi_gpu else None,
             precision=self.precision_map[self.precision_mode],
             logger=False,
         )
@@ -602,7 +603,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         raw = trainer.test(self.model, dataloaders=test_loader, verbose=False)
         # strip the 'test/' prefix
         return {k.replace('test/', ''): v for k, v in raw[0].items()}
-
+    
+    @rank_zero_only
     def _archive_pretrain_dir(self):
         pretrain_dir = self.save_dir / "pretrain"
         if not pretrain_dir.exists():
@@ -628,6 +630,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 return str(candidate)
         return None
 
+    @rank_zero_only
     def _archive_loaded_pretrain_ckpt_and_metrics(self, resume_ckpt: str, mode: str):
         if not resume_ckpt:
             return
