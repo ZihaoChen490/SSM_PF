@@ -197,15 +197,6 @@ class ExpDynamight(god_dynamight):
         # Loss weights for joint training
         self.latent_consistency_weight = 0.1  # Weight for latent consistency loss
 
-    def teacher_forcing_ratio(self, current_epoch):
-        """Compute teacher forcing ratio with linear decay from 1.0 to 0.2 over 30 epochs."""
-        e0, e1 = 0, 30
-        if current_epoch <= e0: 
-            return 1.0
-        if current_epoch >= e1: 
-            return 0.2
-        # Linear decay
-        return 1.0 - (current_epoch - e0) * (0.8 / (e1 - e0))
 
     def _extract_features(self, batch, mask: bool = False) -> Tuple[
         TensorType["bs", "ctx_len", "chan"],

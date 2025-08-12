@@ -40,6 +40,14 @@ PREDICTION_INPUT_NAMES = [
     "future_time_feat",
 ]
 
+# import os
+# # Restore more complex decoder for better performance
+# decoder_latent_dim = int(os.getenv('DECODER_LATENT_DIM', 32))  # Default: 32 (was 16)
+# decoder_depth = int(os.getenv('DECODER_DEPTH', 3))             # Default: 3 (was 1)
+# decoder_heads = int(os.getenv('DECODER_HEADS', 4))             # Default: 4 (was 2)
+# decoder_mlp_dim = int(os.getenv('DECODER_MLP_DIM', 64))        # Default: 64 (was 32)
+# decoder_dropout = float(os.getenv('DECODER_DROPOUT', 0.2))     # Default: 0.2 (was 0.1)
+
 # def kl_divergence_mixture(chosen_mu: torch.Tensor,   chosen_log_var: torch.Tensor,  pi: torch.Tensor,     eps: float = 1e-32) -> torch.Tensor:
 #     """
 #     Compute, per time-step and per batch:
@@ -221,26 +229,18 @@ class god_dynamight(pl.LightningModule):
         # backbone_parameters["input_dim"] = self.encoder.output_dim
         print('self.encoder is',encoder_type)
         # Lightweight decoder parameters - can be overridden by environment variables
-        import os
-        # Restore more complex decoder for better performance
-        decoder_latent_dim = int(os.getenv('DECODER_LATENT_DIM', 32))  # Default: 32 (was 16)
-        decoder_depth = int(os.getenv('DECODER_DEPTH', 3))             # Default: 3 (was 1)
-        decoder_heads = int(os.getenv('DECODER_HEADS', 4))             # Default: 4 (was 2)
-        decoder_mlp_dim = int(os.getenv('DECODER_MLP_DIM', 64))        # Default: 64 (was 32)
-        decoder_dropout = float(os.getenv('DECODER_DROPOUT', 0.2))     # Default: 0.2 (was 0.1)
-        
         self.decoder = TimeSeriesTransformer(
             input_size=self.num_channels,                   # Dimension of the input
             output_size=self.num_channels,                 # Dimension of the output
             context_length=self.context_length,    # Length of the past context
             prediction_length=self.prediction_length,  # Length of the prediction horizon
-            latent_dim=decoder_latent_dim,           # Embedding dimension (lighter)
-            depth=decoder_depth,                     # Transformer depth (lighter)
-            heads=decoder_heads,                     # Number of attention heads (lighter)
-            mlp_dim=decoder_mlp_dim,                 # MLP hidden dimension (lighter)
+            latent_dim=32,                   # Embedding dimension
+            depth=3,                         # Transformer depth
+            heads=4,                         # Number of attention heads
+            mlp_dim=64,                     # MLP hidden dimension
             freq=freq,
-            dropout=decoder_dropout,                  # Dropout rate (lighter)
-            emb_dropout=decoder_dropout,              # Embedding dropout (lighter)
+            dropout=0.2,                     # Dropout rate
+            emb_dropout=0.2,                 # Embedding dropout
             num_feat_dynamic_real=self.num_feat_dynamic_real,
             num_feat_static_cat=self.num_feat_static_cat,
             num_feat_static_real=self.num_feat_static_real,
