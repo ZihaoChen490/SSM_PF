@@ -5,8 +5,8 @@ import torch
 import argparse
 # import sys
 # sys.path.append("..")
-from src.arc.layers.MCD import MCD
-from src.arc.layers.SEBlock import SEBlock
+from src.arch.layers.MCD import MCD
+from src.arch.layers.SEBlock import SEBlock
 from src.utils.gumbel_softmax import gumbel_softmax
 
 

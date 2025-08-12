@@ -19,7 +19,7 @@ from torch.distributions import Categorical
 from src.arch.layers.MCD import MCD
 from src.arch.layers.SEBlock import SEBlock
 from src.arch.layers.Attention import MultiHeadSelfAttention
-from src.arch.D_PAD_SEBlock import TreeeBlock
+from src.arch.D_PAD_SEBlock import TreeBlock
 MAX_V = 1.0 - 1e-3
 MAX_AB = 10  # or some reasonable upper‐bound for a,b
 EPS = 1e-3

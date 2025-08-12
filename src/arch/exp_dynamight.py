@@ -600,7 +600,8 @@ class ExpDynamight(god_dynamight):
         all_feats = feats
         if torch.rand(1).item() < self.mask_prob():
             x_masked[:, -P:, :] = 0.0
-            feats[:, -P:, -1] = 0  # pad (future) steps → mask=0
+            if feats is not None:
+                feats[:, -P:, -1] = 0  # pad (future) steps → mask=0
         tk = torch.zeros(x_masked.size(0), dtype=torch.long, device=x.device)
         z_k, *enc_k = self.encoder(x_masked, t=tk, features=feats)
         x_recon_k = self.decoder(z_k, feats)
@@ -1177,19 +1178,6 @@ class ExpDynamight(god_dynamight):
 
         return loss
 
-    # def _kl_loss(self, enc, mu, log_var):
-    #     if not self.regularization == "kl":
-    #         return torch.tensor(0.0, device=self.device)
-
-    #     if self.encoder_type == "gaussian":
-    #         l = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp()) / mu.size(0)
-    #         return l
-
-    #     pi, mu_all, log_var_all, comp_idx = enc
-
-    #     # chosen_mu = torch.gather(mu_all, 1, comp_idx)
-    #     # chosen_lv = torch.gather(log_var_all, 1, comp_idx)
-    #     return kl_per_component(mu_all, log_var_all) #kl_divergence_mixture(pi, mu_all, log_var_all)# #
 
     def _kl_loss(self, enc, mu, log_var):
         if not self.regularization == "kl":
@@ -1283,9 +1271,6 @@ class ExpDynamight(god_dynamight):
         # reset any lists you used to aggregate in validation_epoch_end
         self._val_gen_losses = []
         self._val_disc_losses = []
-        self.val_sse_fore.zero_()
-        self.val_sae_fore.zero_()
-        self.val_cnt_fore.zero_()
 
     def on_validation_end(self) -> None:
         """Lightning hook: after each validation, update our patience counters."""
@@ -1347,15 +1332,6 @@ class ExpDynamight(god_dynamight):
         # --- Pretrain logging & transition ---
         self.diffusion_patience=5
         self.pretrain_patience =7
-        if self.val_cnt_fore.item() > 0:
-            mse_epoch = self.val_sse_fore / self.val_cnt_fore
-            mae_epoch = self.val_sae_fore / self.val_cnt_fore
-            self.log("val/mse_forecast_epoch", mse_epoch, prog_bar=True, on_epoch=True)
-            self.log("val/mae_forecast_epoch", mae_epoch, prog_bar=True, on_epoch=True)
-            print(f"[VAL][epoch {int(self.current_epoch)}] forecast MSE={mse_epoch.item():.6f}  MAE={mae_epoch.item():.6f}")
-            # reset for next epoch
-            self.val_sse_fore.zero_(); self.val_sae_fore.zero_(); self.val_cnt_fore.zero_()
-
         if (self.pretrain_mode or self.mode == "pretrain") and self._val_pretrain_losses:
             avg_pre = torch.stack(self._val_pretrain_losses).mean()
             self.log("val_pretrain_loss_epoch", avg_pre, prog_bar=True)
