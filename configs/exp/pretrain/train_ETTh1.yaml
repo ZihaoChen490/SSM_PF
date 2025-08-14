@@ -4,7 +4,7 @@ diffusion_config: diffusion_small_config
 
 # === Model ===
 model:
-  type: exp_dynamight
+  type: dpad_imf_tree  # Use the new D-PAD IMF tree model
   encoder_type: dpvae      # “mixture”, “dpvae” or “transformer”
   encoder_kwargs:
     # only the ones that encoder needs:
@@ -13,19 +13,31 @@ model:
     hidden_size:       128       # number of hidden units in SSM blocks
     num_layers:        4         # number of residual/S4 blocks
     dropout:           0.1       # dropout within backbone
-    enc_in:            1         # input channels (here 1 univariate)
-    c_out:             1         # output channels
+    enc_in:            7         # input channels (multivariate)
+    c_out:             7         # output channels
     diffusion_mode:    conditional  # traditional vs autoregressive
     num_components:    7         # mixture components in encoder
-    use_features:      true     # whether to condition on extra features
+    use_features:      false    # whether to condition on extra features
     use_lags:          false     # whether to append lagged inputs
     normalization:     none      # “none” | “mean” | “zscore”
     init_skip:         false     # whether to add skip‐connection at decoder init
     use_warmup_padding: false      # toggle on/off the warm-up pad behavior
     warmup_padding_epochs: 3      # number of epochs to apply padding
+    # D-PAD IMF tree specific parameters
+    d_model:           512       # latent dimension for the tree
+    K_IMF:             6         # number of IMFs for D-PAD IMF tree
+    depth:             2         # tree depth for D-PAD modes
+    blocks:            4         # number of backbone blocks
+    leaf_kind:         ar        # "ar" or "diffusion" for D-PAD IMF tree leaves
+    
+    # Loss weights
+    w_fore:            1.0       # weight for forecast loss
+    w_leaf:            0.1       # weight for leaf diffusion loss
+    w_recon:           0.0       # weight for reconstruction loss
+    w_kl:              0.0       # weight for KL divergence loss
 
 num_features: 5
-num_channels: 1
+num_channels: 7
 # === Data ===
 data:
   root_path:              ./temp/datasets/ETT-small
@@ -44,6 +56,7 @@ data:
   embed: timeF
   augmentation_ratio:     0
   channel_group_size: 1
+  cols: None
 # === Training ===
 train:
   max_epochs:             5000
@@ -52,7 +65,7 @@ train:
   use_validation_set:     true
   seasonal_patterns:      hourly
   fast_dev_run:           false
-  patience:               3000         # early‐stop patience
+  patience:               5         # early‐stop patience
   use_amp:                true
   lradj:                  type1
   inverse:                false
@@ -91,12 +104,12 @@ scheduler:
 callbacks:
   early_stopping:
     enabled:     true
-    monitor:     val_pretrain_mse   # must match one of your logged metrics
+    monitor:     val_forecast_loss   # monitor forecast loss for D-PAD tree
     mode:        min
     patience:    ${train.patience}
   model_checkpoint:
     enabled:     true
-    monitor:     val_pretrain_mse
+    monitor:     val_forecast_loss
     mode:        min
     save_top_k:  1
   rich_progress_bar:
@@ -110,9 +123,9 @@ device_config:
   precision:    32
   device:   cuda:0
   gpu_type: cuda
-  use_multi_gpu: false
+  use_multi_gpu: true
   devices: None
-
+rank: 0
 # === Logging / WandB ===
 wandb:
   enable:       true

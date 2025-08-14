@@ -17,6 +17,7 @@ from src.utils.plot_utils import (
     meta_pretrain,
 )
 from src.utils.tools import extract
+from src.arch.dpad_lightning_module import DPADLightning
 
 def check_nan(name, tensor):
     torch.cuda.synchronize()  # Make sure CUDA has finished
@@ -76,37 +77,6 @@ def kl_per_component(mu_all, logvar_all):
     return loss_kl #kl.mean()
 
 
-# def kl_per_component(mu_all, logvar_all, mean_bound=30.0, var_target=10.0, lambda_mean=1e-2, lambda_var=1e-2):
-#     """
-#     KL divergence from N(mu, sigma^2) to N(0, I) + codebook-style regularization.
-
-#     Args:
-#         mu_all:     [B, T, K, D] - learned means
-#         logvar_all: [B, T, K, D] - learned log-variances
-#         mean_bound: float - bound for mean values (e.g., [-10, 10])
-#         var_target: float - target variance for regularization
-#         lambda_mean: float - weight for mean penalty
-#         lambda_var: float - weight for variance penalty
-
-#     Returns:
-#         scalar loss: average KL + bounded mean + weak variance penalty
-#     """
-#     var_all = logvar_all.exp()
-
-#     # === KL Divergence ===
-#     kl = 0.5 * torch.sum(var_all + mu_all ** 2 - 1 - logvar_all, dim=-1)  # [B, T, K]
-#     kl_mean = kl.mean()
-
-#     # === Regularize Mean to Stay in [-mean_bound, mean_bound] ===
-#     mean_penalty = torch.abs(mu_all) - mean_bound
-#     mean_loss = lambda_mean * mean_penalty.pow(2).mean()  # squared overflow
-
-#     # === Regularize Variance to Stay Near 1 ===
-#     var_loss = lambda_var * ((var_all - var_target) ** 2).mean()
-
-#     # === Total Loss ===
-#     loss = kl_mean + mean_loss + var_loss
-#     return loss
 
 class ExpDynamight(god_dynamight):
     def __init__(
@@ -1436,11 +1406,70 @@ class ExpDynamight(god_dynamight):
         }
         # log under "test/…_avg"
         self.log_dict({f"test/{k}_avg": v for k, v in avg.items()}, prog_bar=True)
-    # def test_epoch_end(self, outputs):
-    #     if not outputs:
-    #         return
-    #     # stack them; now they're all Tensors
-    #     avg = {
-    #         k: torch.stack([o[k] for o in outputs]).mean() for k in outputs[0].keys()
-    #     }
-    #     self.log_dict({f"test/{k}_avg": v for k, v in avg.items()}, prog_bar=True)
+    
+    @staticmethod
+    def build_dpad_imf_tree_model(
+        backbone_parameters,
+        context_length,
+        prediction_length,
+        num_channels=1,
+        use_features=False,
+        lr=1e-3,
+        w_fore=1.0,
+        w_leaf=0.1,
+        w_recon=0.0,
+        w_kl=0.0,
+        inverse=False,
+        task_feat="M",
+        **tree_kwargs
+    ):
+        """
+        Build a D-PAD IMF tree model using the dedicated Lightning module.
+        
+        Args:
+            backbone_parameters: Model configuration parameters
+            context_length: Length of context sequence
+            prediction_length: Length of prediction sequence
+            num_channels: Number of channels (1 for univariate)
+            use_features: Whether to use additional features
+            lr: Learning rate
+            w_fore: Weight for forecast loss
+            w_leaf: Weight for leaf diffusion loss
+            w_recon: Weight for reconstruction loss
+            w_kl: Weight for KL divergence loss
+            inverse: Whether to inverse transform predictions
+            task_feat: Task feature type
+            **tree_kwargs: Additional arguments for DPADIMFTree
+            
+        Returns:
+            DPADLightning: Configured D-PAD IMF tree model
+        """
+        from src.arch.dpad_imf_tree import DPADIMFTree
+        
+        # Extract tree parameters from backbone_parameters
+        input_dim = backbone_parameters.get('enc_in', 1)
+        latent_dim = backbone_parameters.get('d_model', 512)
+        K_IMF = tree_kwargs.get('K_IMF', 6)
+        depth = tree_kwargs.get('depth', 2)
+        blocks = tree_kwargs.get('blocks', 4)
+        dropout = tree_kwargs.get('dropout', 0.1)
+        leaf_kind = tree_kwargs.get('leaf_kind', 'ar')
+        diffusion_sampler = tree_kwargs.get('diffusion_sampler', None)
+        
+        # Wrap in Lightning module
+        model = DPADLightning(
+            context_length=context_length,
+            prediction_length=prediction_length,
+            lr=lr,
+            w_fore=w_fore,
+            w_dp_kl=w_kl,
+            use_features=use_features,
+            # Tree configuration parameters
+            input_dim=input_dim,
+            latent_dim=latent_dim,
+            K_IMF=K_IMF,
+            depth=depth,
+            dropout=dropout,
+        )
+        
+        return model

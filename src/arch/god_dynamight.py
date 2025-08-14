@@ -17,7 +17,7 @@ from torch.optim.lr_scheduler import ReduceLROnPlateau
 from src.utils.tools import lagged_sequence_values, FeatureEmbedder, time_features_from_frequency_str
 from src.arch.discriminator import DynamightDisciminator, TransformerDiscriminator, LightweightDiscriminatorHead
 from src.arch.normalization import ReversibleInstanceNormalization
-from src.arch.encoder import DynamightEncoder , DPVAEEncoder, DynamightGaussianEncoder, TransformerEncoder
+from src.arch.encoder import DynamightEncoder , DPVAEEncoder, DynamightGaussianEncoder, TransformerEncoder, EnhancedDPVAEEncoder
 from src.arch.denoiser import DynamightDenoiser
 from src.arch.decoder import TimeSeriesTransformer
 
@@ -939,64 +939,6 @@ class god_dynamight(pl.LightningModule):
                     "joint_diff_epoch":    stats["joint_diff"],
                 }, prog_bar=True)
 
-    # def training_epoch_end(self, outputs):
-    #     """
-    #     outputs is a list with one entry per optimizer:
-    #     outputs[0] = list of outputs from optimizer_idx==0 (pretrain/diffusion/gen steps)
-    #     outputs[1] = list of outputs from optimizer_idx==1 (discriminator steps)
-    #     """
-
-    #     if self.pretrain_mode:
-    #         gen_outs = outputs
-    #         disc_outs = []
-    #         # pretrain mode: expect each gen_out to be a dict with "pretrain_loss"
-    #         if gen_outs and isinstance(gen_outs[0], dict) and "pretrain_loss" in gen_outs[0]:
-    #             epoch_pre = torch.stack([o["pretrain_loss"] for o in gen_outs]).mean()
-    #             self.log("pretrain_loss_epoch", epoch_pre, prog_bar=True)
-
-    #     elif not self.pretrain_mode and not self.joint_finetune_mode:
-    #         gen_outs = outputs[0]
-
-    #         # pure diffusion mode: look for "diffusion_loss" or fallback to "loss"
-    #         diffs = []
-    #         for o in gen_outs:
-    #             if isinstance(o, dict):
-    #                 diffs.append(o.get("diffusion_loss", o.get("loss")))
-    #             else:
-    #                 diffs.append(o)
-    #         if diffs:
-    #             epoch_diff = torch.stack(diffs).mean()
-    #             self.log("diffusion_loss_epoch", epoch_diff, prog_bar=True)
-
-    #         # ── 2) Discriminator side ────────────────────────────────────────
-    #         if len(outputs) > 1:
-    #             disc_outs = outputs[1]
-    #             d_losses = []
-    #             for o in disc_outs:
-    #                 # either you returned a scalar, or a dict with "d_loss" / "loss"
-    #                 if isinstance(o, dict):
-    #                     d_losses.append(o.get("d_loss", o.get("loss")))
-    #                 else:
-    #                     d_losses.append(o)
-    #             if d_losses:
-    #                 epoch_d = torch.stack(d_losses).mean()
-    #                 self.log("d_loss_epoch", epoch_d, prog_bar=True)
-    #     else:  # joint finetune mode
-    #         # each gen_out should be a dict with keys "loss","joint_recon","joint_adv","joint_kl","joint_diff"
-    #         if gen_outs and isinstance(gen_outs[0], dict) and "finetune_loss" in gen_outs[0]:
-    #             losses    = torch.stack([o["finetune_loss"] for o in gen_outs]).mean()
-    #             recon     = torch.stack([o["joint_recon"]    for o in gen_outs]).mean()
-    #             adv       = torch.stack([o["joint_adv"]      for o in gen_outs]).mean()
-    #             kl        = torch.stack([o["joint_kl"]       for o in gen_outs]).mean()
-    #             diff      = torch.stack([o["joint_diff"]     for o in gen_outs]).mean()
-
-    #             self.log_dict({
-    #                 "finetune_loss_epoch": losses,
-    #                 "joint_recon_epoch":   recon,
-    #                 "joint_adv_epoch":     adv,
-    #                 "joint_kl_epoch":      kl,
-    #                 "joint_diff_epoch":    diff,
-    #             }, prog_bar=True)
 
 
 

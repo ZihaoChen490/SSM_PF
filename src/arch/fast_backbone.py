@@ -12,17 +12,40 @@ class FiLM(nn.Module):
     """Feature-wise Linear Modulation from time + optional side features."""
     def __init__(self, hidden_dim, time_dim, feat_dim=0):
         super().__init__()
+        self.hidden_dim = hidden_dim
+        self.time_dim = time_dim
+        self.feat_dim = feat_dim
         in_dim = time_dim + (feat_dim if feat_dim > 0 else 0)
         self.net = nn.Sequential(
             nn.Linear(in_dim, hidden_dim*2),
             nn.SiLU(),
             nn.Linear(hidden_dim*2, hidden_dim*2)  # gamma, beta
         )
+        # Initialize projection layers as None, will be created when needed
+        self.t_proj = None
+        self.f_proj = None
     def forward(self, t_emb, f_emb=None):
+        # Handle dimension mismatch by projecting to expected dimension
+        expected_dim = self.net[0].in_features
+        
+        if t_emb.size(-1) != expected_dim:
+            # Project t_emb to expected dimension
+            if self.t_proj is None:
+                self.t_proj = nn.Linear(t_emb.size(-1), expected_dim).to(t_emb.device)
+            t_emb = self.t_proj(t_emb)
+        
         if f_emb is None: 
             cond = t_emb
         else: 
+            # Handle f_emb dimension mismatch as well
+            if f_emb.size(-1) != 0:  # if f_emb is not empty
+                feat_dim = expected_dim - t_emb.size(-1)
+                if f_emb.size(-1) != feat_dim:
+                    if self.f_proj is None:
+                        self.f_proj = nn.Linear(f_emb.size(-1), feat_dim).to(f_emb.device)
+                    f_emb = self.f_proj(f_emb)
             cond = torch.cat([t_emb, f_emb], dim=-1)
+        
         gb = self.net(cond)
         gamma, beta = gb.chunk(2, dim=-1)
         return gamma, beta
@@ -44,8 +67,6 @@ class DWConvGLUBlock(nn.Module):
         self.pw_out = nn.Conv1d(hidden_dim, hidden_dim, 1)
         self.norm = nn.LayerNorm(hidden_dim)
         self.dropout = nn.Dropout(dropout)
-        if time_dim is None:
-            time_dim = hidden_dim
         self.film = FiLM(hidden_dim, time_dim, feat_dim)
         
     def forward(self, x_bcl, t_emb, f_emb=None):
@@ -89,8 +110,6 @@ class TCNBlock(nn.Module):
         self.pw2 = nn.Conv1d(hidden_dim, hidden_dim, 1)
         self.norm = nn.LayerNorm(hidden_dim)
         self.dropout = nn.Dropout(dropout)
-        if time_dim is None:
-            time_dim = hidden_dim
         self.film = FiLM(hidden_dim, time_dim, feat_dim)
         
     def forward(self, x_bcl, t_emb, f_emb=None):

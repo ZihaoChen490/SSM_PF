@@ -287,3 +287,233 @@ class BackboneModel(nn.Module):
         #     d_conv=20,    # Local convolution width
         #     expand=4,    # Block expansion factor
         # ).to("cuda")
+
+# Channel-separated utilities
+class SE1D(nn.Module):
+    """Squeeze-and-Excitation over channels [B,C,T]"""
+    def __init__(self, C, r=8):
+        super().__init__()
+        m = max(1, C // r)
+        self.fc = nn.Sequential(
+            nn.Linear(C, m, bias=False), 
+            nn.ReLU(inplace=True),
+            nn.Linear(m, C, bias=False), 
+            nn.Sigmoid()
+        )
+    
+    def forward(self, x):           # x: [B, C, T]
+        w = x.mean(dim=-1)          # [B, C]
+        w = self.fc(w).unsqueeze(-1)
+        return x * w
+
+class DWTemporal(nn.Module):
+    """Depthwise temporal block (per-channel), optional pointwise mix"""
+    def __init__(self, C, k=5, dropout=0.0, pointwise=False):
+        super().__init__()
+        pad = (k - 1) // 2
+        self.dw = nn.Sequential(
+            nn.Conv1d(C, C, k, padding=pad, groups=C),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Conv1d(C, C, k, padding=pad, groups=C),
+        )
+        self.pw = nn.Conv1d(C, C, 1) if pointwise else nn.Identity()
+        self.norm = nn.BatchNorm1d(C)
+    
+    def forward(self, x, t=None, features=None):           # [B, C, T]
+        y = self.dw(x)
+        y = self.pw(y)
+        out = self.norm(x + y)
+        return out, out  # Return both main and skip output like S4Block
+
+class FiLM(nn.Module):
+    """Feature-wise Linear Modulation that adapts to actual cond dim"""
+    def __init__(self, in_dim: int, out_dim: int, hidden: int = 128):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, hidden), 
+            nn.SiLU(), 
+            nn.Linear(hidden, 2*out_dim)
+        )
+        self.out_dim = out_dim
+    
+    def forward(self, t_emb, f_emb=None):
+        cond = t_emb if f_emb is None else torch.cat([t_emb, f_emb], dim=-1)  # [B, in_dim]
+        gamma, beta = self.net(cond).chunk(2, dim=-1)                         # [B, C], [B, C]
+        return gamma, beta
+
+class ChannelSeparatedS4Block(nn.Module):
+    """Channel-separated wrapper for S4Block - runs S4 per channel"""
+    def __init__(self, d_model, dropout=0.0, expand=2, num_features=0):
+        super().__init__()
+        self.d_model = d_model
+        # Create S4 blocks for each channel (or use a single one if d_model is small)
+        if d_model <= 64:  # For small dimensions, use one S4 block
+            self.s4_blocks = nn.ModuleList([S4Block(d_model, dropout, expand, num_features)])
+            self.channel_groups = 1
+        else:  # For larger dimensions, split into groups
+            self.channel_groups = min(8, d_model // 8)  # Max 8 groups
+            channels_per_group = d_model // self.channel_groups
+            self.s4_blocks = nn.ModuleList([
+                S4Block(channels_per_group, dropout, expand, num_features) 
+                for _ in range(self.channel_groups)
+            ])
+        
+        # Time embedding for FiLM
+        self.time_linear = nn.Linear(d_model, d_model)
+        self.tanh = nn.Tanh()
+        self.sigm = nn.Sigmoid()
+        
+        # Output projections
+        self.out_linear1 = nn.Conv1d(d_model, d_model, kernel_size=1)
+        self.out_linear2 = nn.Conv1d(d_model, d_model, kernel_size=1)
+        self.feature_encoder = nn.Conv1d(num_features, d_model, kernel_size=1) if num_features > 0 else None
+
+    def forward(self, x, t, features=None):
+        B, C, T = x.shape
+        
+        # Apply FiLM conditioning
+        t_cond = self.time_linear(t)[:, None, :].repeat(1, T, 1)  # [B, T, d_model]
+        t_cond = t_cond.transpose(-1, -2)  # [B, d_model, T]
+        
+        # Add time conditioning
+        x = x + t_cond
+        
+        # Process each channel group separately
+        if self.channel_groups == 1:
+            # Single S4 block for all channels
+            out, skip_out = self.s4_blocks[0](x, t, features)
+        else:
+            # Split into groups and process separately
+            channels_per_group = C // self.channel_groups
+            out_parts = []
+            skip_parts = []
+            
+            for i, s4_block in enumerate(self.s4_blocks):
+                start_idx = i * channels_per_group
+                end_idx = start_idx + channels_per_group
+                x_group = x[:, start_idx:end_idx, :]
+                
+                # Process this group
+                out_group, skip_group = s4_block(x_group, t, features)
+                out_parts.append(out_group)
+                skip_parts.append(skip_group)
+            
+            out = torch.cat(out_parts, dim=1)  # Concatenate back along channel dimension
+            skip_out = torch.cat(skip_parts, dim=1)  # Concatenate skip outputs
+        
+        # Apply non-linearities
+        out = self.tanh(out) * self.sigm(out)
+        
+        # Add features if provided
+        if features is not None and self.feature_encoder is not None:
+            out = out + self.feature_encoder(features)
+        
+        # Output projections
+        out1 = self.out_linear1(out)
+        out2 = self.out_linear2(out)
+        
+        return out1 + x, out2
+
+class ChannelSeparatedBackboneModel(nn.Module):
+    """
+    Channel-separated backbone:
+      - per-channel temporal blocks (depthwise convs or S4)
+      - optional channel attention (SE)
+      - optional late channel compression C -> D via 1x1 conv
+    """
+    def __init__(
+        self,
+        input_dim: int,          # C_in
+        hidden_dim: int,         # width per variable (use C_out == C_in if you want same)
+        output_dim: int,         # D (latent/features for head)
+        step_emb: int,
+        num_residual_blocks: int,
+        num_features: int = 0,
+        residual_block="s4",
+        dropout: float = 0.0,
+        init_skip: bool = True,
+        add_se: bool = True,
+        compress_channels: bool = True,   # if True: mix channels at the end
+        ksize: int = 5
+    ):
+        super().__init__()
+        C = input_dim
+        
+        # (1) input: keep channels, light proj (per-channel 1x1)
+        self.inp = nn.Conv1d(C, C, kernel_size=1, groups=C)
+        
+        # (2) time embedding -> FiLM per channel
+        self.step_embedding = SinusoidalPositionEmbeddings(step_emb)
+        self.tok = nn.Sequential(nn.Linear(step_emb, step_emb), nn.SiLU())
+        film_in = step_emb + (0 if num_features == 0 else step_emb)  # adjust if you embed features
+        self.film = FiLM(in_dim=film_in, out_dim=C, hidden=max(128, C))
+        
+        # (3) per-channel residual stack (no mixing across channels)
+        if residual_block == "s4":
+            residual_block = ChannelSeparatedS4Block
+        elif residual_block == "dwconv":
+            residual_block = lambda d_model, dropout, expand, num_features: DWTemporal(
+                d_model, k=ksize, dropout=dropout, pointwise=False
+            )
+        else:
+            raise ValueError(f"Unknown residual block {residual_block}")
+        
+        self.blocks = nn.ModuleList([
+            residual_block(C, dropout=dropout, expand=2, num_features=num_features)
+            for _ in range(num_residual_blocks)
+        ])
+        
+        # (4) optional channel attention (over C)
+        self.se = SE1D(C, r=8) if add_se else nn.Identity()
+        
+        # (5) late compression: mix channels once at the end to get latent D
+        self.compress = nn.Conv1d(C, output_dim, kernel_size=1) if compress_channels else nn.Identity()
+        
+        # (6) small output head in time (stays in channel-separated space if no compress)
+        self.out = nn.Sequential(
+            nn.Conv1d(output_dim if compress_channels else C, output_dim, 1),
+            nn.GELU(),
+        )
+        
+        self.init_skip = init_skip
+        
+        print(f"[ChannelSeparatedBackbone] sep-channels=True, compress={compress_channels}, SE={add_se}")
+
+    def forward(self, x, t, features=None):    # x: [B, T, C]
+        original_input = x  # Store original input for residual connection
+        x = rearrange(x, "B T C -> B C T")
+        x = self.inp(x)
+        
+        t_emb = self.step_embedding(t)
+        t_emb = self.tok(t_emb)                # [B, step_emb]
+        f_emb = None                           # plug your feature embed here if needed
+        gamma, beta = self.film(t_emb, f_emb)  # [B, C]
+        x = x * (1 + gamma.unsqueeze(-1)) + beta.unsqueeze(-1)
+        
+        skips = []
+        for blk in self.blocks:
+            x, skip = blk(x, t, features)      # [B, C, T] (per-channel)
+            skips.append(skip)
+        
+        # Sum skips like original backbone
+        if skips:
+            skip = torch.stack(skips).sum(0)
+            x = x + skip
+        
+        x = self.se(x)                         # SE over channels (optional)
+        x = self.compress(x)                   # C -> D (mix once at the end if enabled)
+        x = self.out(x)                        # [B, D, T]
+        
+        out = rearrange(x, "B D T -> B T D")
+        
+        if self.init_skip:
+            # Add residual connection (need to project input to output_dim if different)
+            if out.shape[-1] != original_input.shape[-1]:  # if we compressed channels
+                # Project original input to output_dim for residual
+                input_proj = nn.Linear(original_input.shape[-1], out.shape[-1]).to(out.device)(original_input)
+                out = out + input_proj
+            else:
+                out = out + original_input
+        
+        return out

@@ -14,7 +14,9 @@ try:
 except ImportError:
     causal_conv1d_fn = None
 from src.arch.s4 import S4
-from src.arch.StateSpaceModel import BackboneModel
+from src.arch.StateSpaceModel import BackboneModel, ChannelSeparatedBackboneModel
+from src.arch.channel_separated_backbone import ChannelSeparatedBackbone, DPADChannelTree
+from src.arch.dpad_imf_tree import DPADIMFTree
 from src.arch.fast_backbone import FastBackbone
 from torch.distributions import Categorical
 from src.arch.layers.MCD import MCD
@@ -487,26 +489,81 @@ def safe(t: torch.Tensor, name: str) -> torch.Tensor:
 
 #         return z, pi, mu_flat, logvar, idx
 
-
+        # 1) Fast backbone for better performance
+        # self.main_backbone = FastBackbone(
+        #     input_dim, hidden_dim, output_dim,
+        #     step_emb, num_residual_blocks, num_features,
+        #     residual_block="dwglu",  # Use fast conv blocks
+        #     dropout=dropout, 
+        #     init_skip=init_skip,
+        #     kernel_size=5,
+        #     causal=False)
 
 class DPVAEEncoder(nn.Module):
     def __init__(self,
                  input_dim, hidden_dim, output_dim, step_emb,
                  num_residual_blocks, num_features,  residual_block="s4",dropout=0.0,  init_skip=True, num_components=5,
-                 stick_alpha=1.0):
+                 stick_alpha=1.0,
+                 channel_mode="mixed",  # "mixed", "separated", "dpad_tree", or "dpad_imf_tree"
+                 tree_depth=2,  # For D-PAD tree mode
+                 K_IMF=6,  # Number of IMFs for D-PAD IMF tree
+                 pred_len=96,  # Prediction length for D-PAD IMF tree
+                 leaf_kind="ar",  # "ar" or "diffusion" for D-PAD IMF tree leaves
+                 diffusion_sampler=None):  # Diffusion sampler for D-PAD IMF tree
         super().__init__()
         self.K = num_components #truncation_K
         self.alpha = stick_alpha
+        self.mode = channel_mode
 
-        # 1) Fast backbone for better performance
-        self.main_backbone = FastBackbone(
-            input_dim, hidden_dim, output_dim,
-            step_emb, num_residual_blocks, num_features,
-            residual_block="dwglu",  # Use fast conv blocks
-            dropout=dropout, 
-            init_skip=init_skip,
-            kernel_size=5,
-            causal=False)
+        # 1) Backbone selection based on channel mode
+        if channel_mode == "dpad_imf_tree":
+            # D-PAD IMF tree structure with channel separation, IMF decomposition, and tree routing
+            self.treear = DPADIMFTree(
+                input_dim=input_dim,
+                latent_dim=output_dim,
+                pred_len=pred_len,
+                K_IMF=K_IMF,
+                depth=tree_depth,
+                blocks=num_residual_blocks,
+                dropout=dropout,
+                leaf_kind=leaf_kind,
+                diffusion_sampler=diffusion_sampler,
+            )
+            # no separate backbone; tree will return latent and pred later
+            backbone_out_dim = output_dim
+        elif channel_mode == "separated":
+            # Channel-separated backbone: processes each variable independently
+            self.main_backbone = ChannelSeparatedBackbone(
+                input_dim=input_dim,
+                output_dim=output_dim,
+                step_emb=step_emb,
+                num_blocks=num_residual_blocks,
+                ksize=5,
+                dropout=dropout,
+                add_se=True,
+                compress_channels=True  # Compress to output_dim at the end
+            )
+            backbone_out_dim = input_dim
+        elif channel_mode == "dpad_tree":
+            # D-PAD tree structure with channel routing
+            self.main_backbone = DPADChannelTree(
+                input_dim=input_dim,
+                latent_dim=output_dim,
+                step_emb=step_emb,
+                depth=tree_depth,
+                num_blocks=num_residual_blocks,
+                ksize=5,
+                dropout=dropout,
+                compress_to_latent=True
+            )
+            backbone_out_dim = input_dim
+        else:
+            # Original mixed-channel backbone
+            self.main_backbone = BackboneModel(
+                input_dim, hidden_dim, input_dim,
+                step_emb, num_residual_blocks, num_features,
+                residual_block, dropout, init_skip=init_skip)
+            backbone_out_dim = input_dim
 
         # 2) Instead of pi_linear, we predict Kumaraswamy parameters (a,b) for each stick:
         #    shape: [B,T,K]
@@ -557,7 +614,21 @@ class DPVAEEncoder(nn.Module):
         # print(f"x dtype:        {x.dtype}")
         # print(f"t dtype:        {t.dtype}")
         # print(f"features dtype: {features.dtype if features is not None else 'None'}")
-        ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
+        
+        if self.mode == "dpad_imf_tree":
+            # latent: [B,T,D], pred: [B,P,C]
+            ssm, pred, _, _ = self.treear(x)
+        else:
+            ssm = self.main_backbone(x, t, features)  # [B,T,latent_dim]
+            pred = None
+            # compress to output_dim if needed
+            if ssm.size(-1) != self.mu_linear[0].in_features:
+                # compact projection to match output_dim for the heads
+                proj = getattr(self, "_proj_out", None)
+                if proj is None:
+                    self._proj_out = nn.Linear(ssm.size(-1), self.mu_linear[0].in_features).to(ssm.device)
+                    proj = self._proj_out
+                ssm = proj(ssm)
         #ssm = torch.clamp(ssm, -10.0, +10.0)
         # --- 1) sample stick-breaking weights via Kumaraswamy ---
         a = F.softplus(self.v_a(ssm))#.clamp(min=EPS, max=MAX_AB)
@@ -599,7 +670,8 @@ class DPVAEEncoder(nn.Module):
         eps        = torch.randn_like(chosen_std)
         z          = chosen_mu + chosen_std * eps
 
-        return z, pi, mu_flat, logvar_flat, idx
+        # Return z (latent per time step), mixture params, and optional pred
+        return z, pi, mu_flat, logvar_flat, idx, pred
 
 
     def discriminate(self, raw_seq, t, features=None, detach_trunk: bool = True):

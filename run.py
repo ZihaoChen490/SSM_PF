@@ -1,6 +1,7 @@
 import os, random
 import numpy as np
 import torch
+torch.set_float32_matmul_precision("medium")  # or "medium"
 import hydra
 from pathlib import Path
 from omegaconf import DictConfig
@@ -13,7 +14,18 @@ from pytorch_lightning.callbacks.early_stopping import EarlyStopping as PLEarlyS
 from pytorch_lightning.callbacks import ModelCheckpoint, RichProgressBar
 from src.exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
 from src.exp.exp_classification import Exp_Classification  # add at top of file
+from src.exp.exp_ETT import Exp_ETT  # add ETT experiment
+from pytorch_lightning.utilities import rank_zero_info
 
+def _is_global_rank0_env():
+    # torchrun: RANK is set; PL spawn also sets LOCAL_RANK; SLURM uses SLURM_PROCID
+    r = int(os.environ.get("RANK", os.environ.get("SLURM_PROCID", "0")))
+    return r == 0
+
+if not _is_global_rank0_env():
+    os.environ["WANDB_MODE"] = "disabled"
+    os.environ["WANDB_SILENT"] = "true"
+    os.environ["WANDB_DISABLED"] = "true"   # strongest switch
 
 def seed_all(seed: int):
     random.seed(seed)
@@ -138,6 +150,20 @@ def train_pipeline(cfg: DictConfig, mode: str):
         exp = Exp_Long_Term_Forecast(cfg)
         exp.train( mode=mode)
 
+    elif cfg.model.type == 'dpad_imf_tree':
+        # use D-PAD IMF tree model
+        rank_zero_info('Using D-PAD IMF tree model')
+        exp = Exp_Long_Term_Forecast(cfg)
+        exp.train(mode=mode)
+
+    elif cfg.model.type == 'exp_ETT':
+        # use ETT experiment
+        rank_zero_info('Using ETT experiment')
+        exp = Exp_ETT(cfg)
+        setting = f'{cfg.data.dataset}_{cfg.model.type}_sl{cfg.data.context_length}_pl{cfg.data.prediction_length}_ll{cfg.data.prediction_length}_bs{cfg.data.batch_size}_hd{cfg.model.params.d_model}_lv{cfg.model.params.depth}_dr{cfg.model.params.dropout}_ki{cfg.model.params.K_IMF}_rin0_s{cfg.seed}'
+        exp.train(setting)
+        return
+
     else:
         raise ValueError(f"Unknown model type: {cfg.model.type}")
 
@@ -176,6 +202,21 @@ def test_pipeline(cfg: DictConfig, mode: str):
             return exp.test( mode=mode.split('_')[-1])
         exp = Exp_Long_Term_Forecast(cfg)
         return exp.test( mode=mode.split('_')[-1])
+
+    elif cfg.model.type == 'dpad_imf_tree':
+        # use D-PAD IMF tree model for testing
+        rank_zero_info('Using D-PAD IMF tree model for testing')
+        exp = Exp_Long_Term_Forecast(cfg)
+        return exp.test(mode=mode.split('_')[-1])
+
+    elif cfg.model.type == 'exp_ETT':
+        # use ETT experiment for testing
+        rank_zero_info('Using ETT experiment for testing')
+        exp = Exp_ETT(cfg)
+        setting = f'{cfg.data.dataset}_{cfg.model.type}_sl{cfg.data.context_length}_pl{cfg.data.prediction_length}_ll{cfg.data.prediction_length}_bs{cfg.data.batch_size}_hd{cfg.model.params.d_model}_lv{cfg.model.params.depth}_dr{cfg.model.params.dropout}_ki{cfg.model.params.K_IMF}_rin0_s{cfg.seed}'
+        mse, mae = exp.test(setting, evaluate=1)
+        print(f'ETT Test completed. MSE: {mse:.4f}, MAE: {mae:.4f}')
+        return {'mse': mse, 'mae': mae}
 
     else:
         raise ValueError(f"Unknown model type: {cfg.model.type}")
