@@ -56,7 +56,48 @@ class LightweightDiscriminatorHead(nn.Module):
 
 
 
-class DynamightDisciminator(BackboneModel):
+# class DynamightDisciminator(BackboneModel):
+#     def __init__(
+#         self,
+#         input_dim,
+#         hidden_dim,
+#         output_dim,
+#         step_emb,
+#         num_residual_blocks,
+#         num_features,
+#         residual_block="s4",  # Use S4 for best performance
+#         dropout=0.0,
+#         init_skip=True,
+#         # kernel_size=5,
+#         # causal=False,
+#     ):
+#         super().__init__(
+#             input_dim,
+#             hidden_dim,
+#             output_dim,
+#             step_emb,
+#             num_residual_blocks,
+#             num_features,
+#             residual_block,  # Force use of TCN for best performance
+#             dropout,
+#             init_skip,
+#             # kernel_size,
+#             # causal
+#         )
+#         self.class_linear = nn.Linear(output_dim, 2)
+#         self.class_activation = nn.Softmax(dim=-1)
+        
+#     def forward(self, input, t, features=None):
+#         # Use FastBackbone's efficient forward pass
+#         out = super().forward(input, t, features)
+        
+#         # Classification layers
+#         class_logits = self.class_linear(out)
+#         class_probs = self.class_activation(class_logits)
+
+#         return class_logits, class_probs
+
+class DynamightDisciminator(FastBackbone):
     def __init__(
         self,
         input_dim,
@@ -65,11 +106,9 @@ class DynamightDisciminator(BackboneModel):
         step_emb,
         num_residual_blocks,
         num_features,
-        residual_block="s4",  # Use S4 for best performance
+        residual_block="s4",
         dropout=0.0,
         init_skip=True,
-        # kernel_size=5,
-        # causal=False,
     ):
         super().__init__(
             input_dim,
@@ -78,26 +117,41 @@ class DynamightDisciminator(BackboneModel):
             step_emb,
             num_residual_blocks,
             num_features,
-            residual_block,  # Force use of TCN for best performance
+            residual_block,
             dropout,
             init_skip,
-            # kernel_size,
-            # causal
         )
         self.class_linear = nn.Linear(output_dim, 2)
         self.class_activation = nn.Softmax(dim=-1)
-        
-    def forward(self, input, t, features=None):
-        # Use FastBackbone's efficient forward pass
-        out = super().forward(input, t, features)
-        
-        # Classification layers
-        class_logits = self.class_linear(out)
-        class_probs = self.class_activation(class_logits)
 
-        return class_logits, class_probs
+    def forward(self, inputs, t, features=None):
+        """
+        inputs: can be a single tensor [B, C, L] or a tuple/list of tensors
+                e.g., (real, fake) → we concat along batch dimension.
+        """
+        # --- Handle multiple inputs ---
+        if isinstance(inputs, (tuple, list)):
+            sizes = [x.size(0) for x in inputs]   # track batch sizes
+            x = torch.cat(inputs, dim=0)          # merge along batch
+            t = torch.cat([t] * len(inputs), dim=0) if t is not None else None
+        else:
+            sizes = [inputs.size(0)]
+            x = inputs
 
+        # Backbone
+        out = super().forward(x, t, features)
 
+        # Classification
+        logits = self.class_linear(out)
+        probs = self.class_activation(logits)
+
+        # --- Split back to match original inputs ---
+        if len(sizes) > 1:
+            splits = list(torch.split(logits, sizes, dim=0))
+            probs_split = list(torch.split(probs, sizes, dim=0))
+            return splits, probs_split   # list of logits, list of probs
+        else:
+            return logits, probs
 
 
 

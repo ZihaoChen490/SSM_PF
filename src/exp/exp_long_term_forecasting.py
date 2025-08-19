@@ -153,7 +153,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         backbone_params = dict(residual_block_s4_backbone)
         backbone_params["input_dim"]  = int(self.args.model.params.enc_in)
         backbone_params["output_dim"] = int(self.args.model.params.c_out)
-
         model = god_dynamight(
             input_dim=backbone_params["input_dim"],
             hidden_dim=backbone_params["hidden_dim"],
@@ -205,9 +204,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             if flag == 'test':
                 shuffle_flag = False; drop_last = True; batch_size = args.data.batch_size*4
             else:
-                shuffle_flag = True; drop_last = True; batch_size = args.data.batch_size 
+                shuffle_flag = True; drop_last = True; batch_size = 512 #args.data.batch_size 
             if flag == "val":
-                batch_size = args.data.batch_size*4
+                batch_size = 512
             data_set = Data(
                 root_path=args.data.root_path,
                 data_path=args.data.data_path,
@@ -246,22 +245,21 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         mses =[]
         maes = []
         with torch.no_grad():
-            for i, (bx,by,bxm,bym) in enumerate(loader):
+            for i, (bx,by) in enumerate(loader):
                 # Move batch to device and convert to float
                 bx = bx.float().to(self.args.rank)
                 by = by.float().to(self.args.rank)
-                C= bx.size(2)
-                t0 = tic()
-                bxm = bxm.float().to(self.args.rank) if bxm is not None else None
-                bym = bym.float().to(self.args.rank) if bym is not None else None
+                # t0 = tic()
+                # bxm = bxm.float().to(self.args.rank) if bxm is not None else None
+                # bym = bym.float().to(self.args.rank) if bym is not None else None
                 bx = rearrange(bx, "B L C -> (B C) L 1")
                 by = rearrange(by, "B L C -> (B C) L 1")
-                bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
-                bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
+                # bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
+                # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
                 # Concatenate input
                 # Encode & decode
                 tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
-                preds = self.model.module.forecast(bx, tk, bxm,bym)  # Forecast future
+                preds = self.model.module.forecast(bx, tk)  # Forecast future
                 #recon_x = self.model.module.reconstruct(bx, tk, bxm)  # Forecast future
                 #recon_y = self.model.module.reconstruct(by, tk, bym)  # Forecast future
                 #recon_mse = F.mse_loss(recon_x, bx, reduction="mean") + F.mse_loss(recon_y, by, reduction="mean")
@@ -289,8 +287,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # Data
         train_loader = self._get_data("train")
         val_loader = self._get_data("val")
+        test_loader = self._get_data('test')
         batch = next(iter(train_loader))[0]
-        self.model.module.B, self.model.module.C = batch.size(0), batch.size(2)  # Get C from first batch
+        C = batch.size(2)
+        self.model.module.C = C  # Get C from first batch
         optimizer = torch.optim.Adam(self.model.parameters(), lr=self.args.train.learning_rate)
         # amp_enabled = use_fp16 or use_bf16
         if self.args.train.use_amp:
@@ -302,19 +302,16 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             self.model.train()
             epoch_time = time.time()
             train_loss = []
-            for step, (bx,by,bxm,bym) in enumerate(train_loader):
+            for step, (bx,by) in enumerate(train_loader):
                 optimizer.zero_grad()
                 bx = bx.float().to(self.args.rank); by = by.float().to(self.args.rank)
-                bxm = bxm.float().to(self.args.rank) if bxm is not None else None
-                bym = bym.float().to(self.args.rank) if bym is not None else None
-                C = bx.size(2)
+                # bxm = bxm.float().to(self.args.rank) if bxm is not None else None
+                # bym = bym.float().to(self.args.rank) if bym is not None else None
                 bx = rearrange(bx, "B L C -> (B C) L 1")  # Flatten for reconstruction
                 by = rearrange(by, "B L C -> (B C) L 1")
-                bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
-                bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
-                t0 = toc(t0, "H2D")
-                loss, loss_dict = self.model(bx,by,bxm,bym)
-                t0 = toc(t0, "forward")
+                # bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
+                # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
+                loss, loss_dict = self.model(bx,by)
                 loss = loss if torch.is_tensor(loss) else loss_dict.get("total_loss", loss)
                 # backward
                 if self.args.train.use_amp:
@@ -335,6 +332,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             # Validation
             avg_val = self.vali(val_loader, mode=mode)
             print(f"[epoch {epoch}] val_loss={avg_val:.4f}")
+            test_mse,test_mae = self.test(test_loader, mode=mode)
+            print(f"[epoch {epoch}] test_mse={test_mse:.4f}, test_mae={test_mae:.4f}")
             t0 = toc(t0, "validation_time")
         best = self.save_dir / f"best_model.pth"
         torch.save({
@@ -347,12 +346,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         }, best)
         print(f"🏆 saved best {best} (val {best_val:.4f})")
     
-    def test(self, mode: str = MODES['pretrain']) -> List[Dict[str, float]]:
+    def test(self,test_loader = None, mode: str = MODES['pretrain']) -> List[Dict[str, float]]:
         """Test method - based on original exp_dynamight implementation."""
         self.model.eval()
-        test_loader = self._get_data('test')
-        batch = next(iter(test_loader))[0]
-        self.model.module.B, self.model.module.C = batch.size(0), batch.size(2)  # Get C from first batch
+        if test_loader is None:
+            test_loader = self._get_data('test')
         mse_loss = 0.0
         mae_loss = 0.0
         num_batches = 0
@@ -363,15 +361,15 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # Move batch to device and convert to float
                 batch = [b.cuda().float() if torch.is_tensor(b) else b for b in batch]
                 bx, by = batch[0], batch[1]
-                bxm, bym = batch[2], batch[3] if len(batch) > 2 else (None, None)
-                C = bx.size(2)
+                # bxm, bym = batch[2], batch[3] if len(batch) > 2 else (None, None)
+                # C = bx.size(2)
                 bx = rearrange(bx, "B L C -> (B C) L 1")  # Flatten for reconstruction
                 by = rearrange(by, "B L C -> (B C) L 1")
-                bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
-                bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
+                # bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
+                # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
                 # Handle optional features
                 tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
-                preds = self.model.module.forecast(bx, tk, bxm,bym)  # Forecast future
+                preds = self.model.module.forecast(bx, tk,None)  # Forecast future
                 # Compute metrics
                 mse = F.mse_loss(preds.detach().cpu(), by.detach().cpu(), reduction="mean")
                 mae = F.l1_loss(preds.detach().cpu(), by.detach().cpu(), reduction="mean")

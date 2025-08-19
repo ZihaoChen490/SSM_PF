@@ -7,10 +7,9 @@ from src.arch.StateSpaceModel import BackboneModel#,ChannelSeparatedBackboneMode
 # from src.arch.decoder import TimeSeriesTransformer
 from src.arch.discriminator import DynamightDisciminator
 from src.arch.denoiser import DynamightDenoiser
-from einops import rearrange, repeat
-import torch
-from src.arch.StateSpaceModel import BackboneModel
 from src.arch.transformer import Transformer
+from src.arch.fast_backbone import FastBackbone
+
 
 class TimeSeriesTransformer(nn.Module):
     def __init__(self,
@@ -106,12 +105,10 @@ class god_dynamight(nn.Module):
         self.K = num_components
         self.alpha = stick_alpha
         self.pretrain_mode = pretrain_mode
-        # Import proper components
-
-        
-        # Simplified backbone for speed (remove complex SSM)
+        # Import proper components        
         # 1) Backbone: the core SSM feature extractor
-        self.backbone = BackboneModel(
+        self.residual_block = "dwglu"
+        self.backbone = FastBackbone(
             input_dim=self.input_dim,
             hidden_dim=self.hidden_dim,
             output_dim=self.input_dim,
@@ -124,7 +121,7 @@ class god_dynamight(nn.Module):
         )
         
         # Kumaraswamy stick-breaking parameters
-        hidden = max(hidden_dim, 4 * self.K)
+        hidden_dim = max(hidden_dim, 4 * self.K)
         self.v_a = nn.Sequential(
                 nn.Linear(input_dim, hidden_dim),
                 nn.ReLU(),
@@ -161,9 +158,9 @@ class god_dynamight(nn.Module):
             context_length=self.seq_len,
             prediction_length=self.pred_len,
             latent_dim=self.latent_dim,
-            depth=3,
-            heads=4,
-            mlp_dim=64,
+            depth=2,
+            heads=3,
+            mlp_dim=32,
             dropout=0.2,
             num_time_features=self.num_features,
         )
@@ -179,17 +176,17 @@ class god_dynamight(nn.Module):
             init_skip=self.init_skip,
         )
         # 4) Denoiser SSM: the critic/denoiser on SSM features
-        self.denoiser = DynamightDenoiser(
-            input_dim=self.input_dim,
-            hidden_dim=self.hidden_dim,
-            output_dim=self.input_dim,
-            step_emb=self.step_emb,
-            num_residual_blocks=self.num_residual_blocks,
-            num_features=self.num_features,
-            residual_block=self.residual_block,
-            dropout=self.dropout,
-            init_skip=self.init_skip,
-        )
+        # self.denoiser = DynamightDenoiser(
+        #     input_dim=self.input_dim,
+        #     hidden_dim=self.hidden_dim,
+        #     output_dim=self.input_dim,
+        #     step_emb=self.step_emb,
+        #     num_residual_blocks=self.num_residual_blocks,
+        #     num_features=self.num_features,
+        #     residual_block=self.residual_block,
+        #     dropout=self.dropout,
+        #     init_skip=self.init_skip,
+        # )
         # masking schedule (hide future)
         # self.mask_p_start = 0.0     # start with no masking
         # self.mask_p_end   = 0.4     # end at 80% masked (tune 0.6~0.9)
@@ -238,11 +235,7 @@ class god_dynamight(nn.Module):
         Convert SSM features to latent space.
         This is a simplified version for compatibility with the original DPVAE.
         """
-        if ssm.dim() == 2:
-            B, T = ssm.shape
-            ssm = ssm.unsqueeze(-1)  # [B, T, output_dim]
-        else:
-            B, T, _ = ssm.shape
+        B, T, _ = ssm.shape
         pi = self._compute_stick_breaking_weights(ssm)  # → [B, T, K]
 
         # 3) Gaussian heads: get μ and log σ² for each component
@@ -311,11 +304,12 @@ class god_dynamight(nn.Module):
         forecast_loss = F.mse_loss(forecast, batch_y, reduction='mean')  # MSE loss for reconstruction
         recon = self.reconstruct(batch_x, tk, bxm)  # Forecast future
         recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
-        # recon_y = self.reconstruct(batch_y, tk, bym)  # Forecast future
-        # recon_y_loss = F.mse_loss(recon_y, batch_y, reduction='mean')
+        recon_y = self.reconstruct(batch_y, tk, bym)  # Forecast future
+        recon_y_loss = F.mse_loss(recon_y, batch_y, reduction='mean')
         # real_logits, D_real = self.discriminator(batch_y, tk, bym)
         # fake_logits, D_fake = self.discriminator(forecast.detach(), tk, bym)
-        # adv_loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
+        (logits_real, logits_fake), (D_real, D_fake) = self.discriminator([batch_y, forecast.detach()], tk, bym)
+        adv_loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
         # Extract mu and logvar from the encoder output
         # enc_k contains: z, pi, mu_flat, logvar_flat, comp_idx        
         # Compute KL loss using the flat tensors
@@ -323,11 +317,11 @@ class god_dynamight(nn.Module):
         # Sum over the output_dim dimension first, then average over batch and time
         # kl = -0.5 * torch.sum(1 + logvar_flat - mu_flat.pow(2) - logvar_flat.exp(), dim=-1)  # [B, T, K]
         # kl = torch.mean(kl)  # Average over all dimensions
-        loss = forecast_loss+ 0.2*recon_x_loss# 0.1* adv_loss + #+ 0.002 * kl  0.3*(recon_x_loss+recon_y_loss) +
+        loss = forecast_loss+ recon_x_loss+recon_y_loss + adv_loss  #+ 0.002 * kl  0.3*(recon_x_loss+recon_y_loss) +
         
         loss_dict = {
             'total_loss': loss,
-            'recon_x_loss': recon_x_loss,
+            # 'recon_x_loss': recon_x_loss,
               # 'recon_y_loss': recon_y_loss,
             # 'adv_loss': adv_loss,
             #'kl_loss': kl
