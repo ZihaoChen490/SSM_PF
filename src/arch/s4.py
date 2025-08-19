@@ -1616,30 +1616,6 @@ class S4(nn.Module):
         # SSM Kernel arguments
         **kernel_args,
     ):
-        """
-        d_state: the dimension of the state, also denoted by N
-        l_max: the maximum kernel length, also denoted by L. Set l_max=None to always use a global kernel
-        channels: can be interpreted as a number of "heads"; the SSM is a map from a 1-dim to C-dim sequence. It's not recommended to change this unless desperate for things to tune; instead, increase d_model for larger models
-        bidirectional: if True, convolution kernel will be two-sided
-
-        Position-wise feedforward components:
-        --------------------
-        activation: activation in between SS and FF
-        postact: activation after FF
-        hyper_act: use a "hypernetwork" multiplication (experimental)
-        dropout: standard dropout argument. tie_dropout=True ties the dropout mask across the sequence length, emulating nn.Dropout1d
-
-        Other arguments:
-        --------------------
-        transposed: choose backbone axis ordering of (B, L, H) (if False) or (B, H, L) (if True) [B=batch size, L=sequence length, H=hidden dimension]
-        gate: add gated activation (GSS)
-        bottleneck: reduce SSM dimension (GSS)
-
-        See the class SSKernel for the kernel constructor which accepts kernel_args. Relevant options that are worth considering and tuning include "mode" + "measure", "dt_min", "dt_max", "lr"
-
-        Other options are all experimental and should not need to be configured
-        """
-
         super().__init__()
         if verbose:
             log.info(

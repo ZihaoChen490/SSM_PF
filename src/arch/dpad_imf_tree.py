@@ -5,6 +5,7 @@ from einops import rearrange
 from torch.distributions.gumbel import Gumbel
 from src.arch.layers.MCD import MCD
 from src.utils.gumbel_softmax import gumbel_softmax
+from src.arch.tree_diffusion import TreeDiffusionMixin, TreeEdit
 
 
 
@@ -34,32 +35,34 @@ class TreeBlockDPAD(nn.Module):
         # D-PAD: MCD at each node (use exact settings)
         self.MCD = MCD(K_IMP=K_IMP, kernel_size=(1,3), soft_max=False)
 
+        if current_level == 0 and 0 != total_level:
+            pass
         # --- mid-level logic & child nodes ---
-        if self.level != 0 and self.level != self.total_level:
+        elif current_level != 0 and current_level != total_level:
             # middle node
             self.branch_select = nn.Sequential(
-                nn.Linear(self.T, 64),
+                nn.Linear(input_len, 64),
                 nn.BatchNorm2d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
+                nn.LeakyReLU(),
                 nn.Linear(64, 2),
             )
             self.reconstruct_left = nn.Sequential(
                 nn.Linear(self.T, self.hidden),
                 nn.BatchNorm1d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
+                nn.LeakyReLU(),
                 nn.Dropout(self.dropout),
                 nn.Linear(self.hidden, self.T),
                 nn.BatchNorm1d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
+                nn.LeakyReLU(),
             )
             self.reconstruct_right = nn.Sequential(
                 nn.Linear(self.T, self.hidden),
                 nn.BatchNorm1d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
+                nn.LeakyReLU(),
                 nn.Dropout(self.dropout),
                 nn.Linear(self.hidden, self.T),
                 nn.BatchNorm1d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
+                nn.LeakyReLU(),
             )
             self.left  = TreeBlockDPAD(input_dim, input_len, total_level, current_level-1,
                                        dropout, enc_hidden, output_len, K_IMP)
@@ -67,39 +70,40 @@ class TreeBlockDPAD(nn.Module):
                                        dropout, enc_hidden, output_len, K_IMP)
 
         # --- root logic (also has branch/reconstruct if total>0) ---
-        if self.level == self.total_level:
-            K_total = (2 ** self.total_level) * self.K_IMP
-            self.activate = nn.LeakyReLU(inplace=True)
+        else:
+            K_total =2**total_level*self.K_IMP
+            self.activate = nn.LeakyReLU()
             # per-IMF forecast heads (ModuleList, like D-PAD)
             self.forecast_proj1 = nn.ModuleList([nn.Linear(self.T, self.hidden) for _ in range(K_total)])
             self.forecast_proj2 = nn.ModuleList([nn.Linear(self.hidden, self.T) for _ in range(K_total)])
             self.SE = SEBlock(mode="avg", K_IMP=K_total)
             self.forecast_fc = nn.Linear(self.T, self.P)
-
-            if self.total_level != 0:
+            if 0 == total_level:  # only one level
+                pass
+            else:
                 self.branch_select = nn.Sequential(
                     nn.Linear(self.T, 64),
                     nn.BatchNorm2d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
+                    nn.LeakyReLU(),
                     nn.Linear(64, 2),
                 )
                 self.reconstruct_left = nn.Sequential(
                     nn.Linear(self.T, self.hidden),
                     nn.BatchNorm1d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
+                    nn.LeakyReLU(),
                     nn.Dropout(self.dropout),
                     nn.Linear(self.hidden, self.T),
                     nn.BatchNorm1d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
+                    nn.LeakyReLU(),
                 )
                 self.reconstruct_right = nn.Sequential(
                     nn.Linear(self.T, self.hidden),
                     nn.BatchNorm1d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
+                    nn.LeakyReLU(),
                     nn.Dropout(self.dropout),
                     nn.Linear(self.hidden, self.T),
                     nn.BatchNorm1d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
+                    nn.LeakyReLU(),
                 )
                 self.left  = TreeBlockDPAD(input_dim, input_len, total_level, current_level-1,
                                            dropout, enc_hidden, output_len, K_IMP)
@@ -115,437 +119,51 @@ class TreeBlockDPAD(nn.Module):
         # (B, N, K, 2) one_hot if hard = True
         hard_class = gumbel_softmax(select_feature, hard=False)
 
-        x = x_imf.permute(0,1,3,2)              # [B,N,T,K]
-        x_summed = torch.matmul(x, hard_class)      # [B,N,T,2]
-        x_left  = self.reconstruct_left (x_summed[..., 0])  # [B,N,T]
-        x_right = self.reconstruct_right(x_summed[..., 1])  # [B,N,T]
+        x_imf = x_imf.permute(0,1,3,2)              # [B,N,T,K]
+        x_summed = torch.matmul(x_imf, hard_class)      # [B,N,T,2]
+        x_left  = self.reconstruct_left(x_summed[:, :, :, 0])  # [B,N,T]
+        x_right = self.reconstruct_right(x_summed[:, :, :, 1])  # [B,N,T]
         return x_left, x_right
 
     def forecast(self, total_imf):
-
-        for i in range(2**self.total_level*self.K_IMP):
-            y_current_imf = self.forecast_proj2[i](
-                self.activate(
-                    self.forecast_proj1[i](total_imf[:, :, i, :])
-                )
-            )
-            y_current_imf = y_current_imf.unsqueeze(2)
-            if i == 0:
-                y_imf = y_current_imf
-            else:
-                y_imf = torch.cat((y_imf, y_current_imf), axis=2)
-
-        y_imf = self.SE(y_imf)  # (B, N, K, T) --> (B, N, K, T)
-        y = torch.sum(y_imf, 2)  # (B, N, T)
-        y = self.forecast_fc(y)
-        # y = y.unsqueeze(2) # (B, N, T) -->  (B, N, 1, T)
-
-        return y  # (B, N, 1, T)
-
-    # ============== recursion ==============
-
-    def forward(self, x):
-        # returns the prediction when leaf-level
-        if self.level == 0:
-            x_imf = self.decompose_MCD(x)
-            if 0 == self.total_level:  # only one level
-                y = self.forecast(x_imf)
-                return y
-            else:
-                return x_imf  # (B,N,K,T)
-        else:
-            x_imf = self.decompose_MCD(x)
-            x_left, x_right = self.reconstruct(x_imf)
-            imf_left = self.left(x_left)
-            imf_right = self.right(x_right)
-            # 2*(B,N,2^(level-1)*K,T) --> (B,N,2^level*K,T)
-            total_imf = torch.cat([imf_left, imf_right], dim=2)
-
-            if self.level == self.total_level:  # root-level
-                y = self.forecast(total_imf)
-                return y
-            else:  # mid-level, only return, not predict。
-                return total_imf
-
-
-class TreeBlockDP(nn.Module):
-    """
-    One-class tree like D-PAD:
-      - input series x: [B,N,T]
-      - MCD at every node -> x_imf: [B,N,K,T]
-      - mid/root: branch_select + gumbel_softmax -> 2 streams; reconstruct to [B,N,T] and recurse
-      - leaf: return IMFs (or forecast if depth==1)
-      - root: concat IMFs along K, forecast via per-IMF T->H->T + SE + sum + Linear(T->P)
-    """
-    def __init__(self, input_dim, input_len, total_level, current_level,
-                 dropout, enc_hidden, output_len, K_IMP):
-        super().__init__()
-        self.N = input_dim         # channels
-        self.T = input_len         # context length
-        self.P = output_len        # prediction length
-        self.K_IMP = K_IMP             # IMFs per decomp
-        self.level = current_level
-        self.total_level = total_level
-        self.hidden = enc_hidden
-        self.dropout = dropout
-
-        # D-PAD: MCD at each node (use exact settings)
-        self.MCD = MCD(K_IMP=K_IMP, kernel_size=(1,3), soft_max=False)
-
-        # --- mid-level logic & child nodes ---
-        if self.level != 0 and self.level != self.total_level:
-            # middle node
-            self.branch_select = nn.Sequential(
-                nn.Linear(self.T, 64),
-                nn.BatchNorm2d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
-                nn.Linear(64, 2),
-            )
-            self.reconstruct_left = nn.Sequential(
-                nn.Linear(self.T, self.hidden),
-                nn.BatchNorm1d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
-                nn.Dropout(self.dropout),
-                nn.Linear(self.hidden, self.T),
-                nn.BatchNorm1d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
-            )
-            self.reconstruct_right = nn.Sequential(
-                nn.Linear(self.T, self.hidden),
-                nn.BatchNorm1d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
-                nn.Dropout(self.dropout),
-                nn.Linear(self.hidden, self.T),
-                nn.BatchNorm1d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
-            )
-            self.left  = TreeBlockDP(input_dim, input_len, total_level, current_level-1,
-                                       dropout, enc_hidden, output_len, K_IMP)
-            self.right = TreeBlockDP(input_dim, input_len, total_level, current_level-1,
-                                       dropout, enc_hidden, output_len, K_IMP)
-
-        # --- root logic (also has branch/reconstruct if total>0) ---
-        if self.level == self.total_level:
-            K_total = (2 ** self.total_level) * self.K_IMP
-            self.activate = nn.LeakyReLU(inplace=True)
-            # per-IMF forecast heads (ModuleList, like D-PAD)
-            self.forecast_proj1 = nn.ModuleList([nn.Linear(self.T, self.hidden) for _ in range(K_total)])
-            self.forecast_proj2 = nn.ModuleList([nn.Linear(self.hidden, self.T) for _ in range(K_total)])
-            self.SE = SEBlock(mode="avg", K_IMP=K_total)
-            self.forecast_fc = nn.Linear(self.T, self.P)
-
-            if self.total_level != 0:
-                self.branch_select = nn.Sequential(
-                    nn.Linear(self.T, 64),
-                    nn.BatchNorm2d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
-                    nn.Linear(64, 2),
-                )
-                self.reconstruct_left = nn.Sequential(
-                    nn.Linear(self.T, self.hidden),
-                    nn.BatchNorm1d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
-                    nn.Dropout(self.dropout),
-                    nn.Linear(self.hidden, self.T),
-                    nn.BatchNorm1d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
-                )
-                self.reconstruct_right = nn.Sequential(
-                    nn.Linear(self.T, self.hidden),
-                    nn.BatchNorm1d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
-                    nn.Dropout(self.dropout),
-                    nn.Linear(self.hidden, self.T),
-                    nn.BatchNorm1d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
-                )
-                self.left  = TreeBlockDPAD(input_dim, input_len, total_level, current_level-1,
-                                           dropout, enc_hidden, output_len, K_IMP)
-                self.right = TreeBlockDPAD(input_dim, input_len, total_level, current_level-1,
-                                           dropout, enc_hidden, output_len, K_IMP)
-
-    # ============== helpers ==============
-    def decompose_MCD(self, x):                 # x: [B,N,T]
-        return self.MCD(x)                      # -> [B,N,K,T]
-
-    def reconstruct(self, x_imf):               # x_imf: [B,N,K,T]
-        select_feature = self.branch_select(x_imf)  # (B, N, K, 2)
-        # (B, N, K, 2) one_hot if hard = True
-        hard_class = gumbel_softmax(select_feature, hard=False)
-
-        x = x_imf.permute(0,1,3,2)              # [B,N,T,K]
-        x_summed = torch.matmul(x, hard_class)      # [B,N,T,2]
-        x_left  = self.reconstruct_left (x_summed[..., 0])  # [B,N,T]
-        x_right = self.reconstruct_right(x_summed[..., 1])  # [B,N,T]
-        return x_left, x_right
-
-    def forecast(self, total_imf):
-
-        for i in range(2**self.total_level*self.K_IMP):
-            y_current_imf = self.forecast_proj2[i](
-                self.activate(
-                    self.forecast_proj1[i](total_imf[:, :, i, :])
-                )
-            )
-            y_current_imf = y_current_imf.unsqueeze(2)
-            if i == 0:
-                y_imf = y_current_imf
-            else:
-                y_imf = torch.cat((y_imf, y_current_imf), axis=2)
-
-        y_imf = self.SE(y_imf)  # (B, N, K, T) --> (B, N, K, T)
-        y = torch.sum(y_imf, 2)  # (B, N, T)
-        y = self.forecast_fc(y)
-        # y = y.unsqueeze(2) # (B, N, T) -->  (B, N, 1, T)
-
-        return y  # (B, N, 1, T)
-
-    # ============== recursion ==============
-
-    def forward(self, x):
-        # returns the prediction when leaf-level
-        if self.level == 0:
-            x_imf = self.decompose_MCD(x)
-            if 0 == self.total_level:  # only one level
-                y = self.forecast(x_imf)
-                return y
-            else:
-                return x_imf  # (B,N,K,T)
-        else:
-            x_imf = self.decompose_MCD(x)
-            x_left, x_right = self.reconstruct(x_imf)
-            imf_left = self.left(x_left)
-            imf_right = self.right(x_right)
-            # 2*(B,N,2^(level-1)*K,T) --> (B,N,2^level*K,T)
-            total_imf = torch.cat([imf_left, imf_right], dim=2)
-
-            if self.level == self.total_level:  # root-level
-                y = self.forecast(total_imf)
-                return y
-            else:  # mid-level, only return, not predict。
-                return total_imf
-
-class TreeBlockDP(nn.Module):
-    """
-    One-class tree like D-PAD:
-      - input series x: [B,N,T]
-      - MCD at every node -> x_imf: [B,N,K,T]
-      - mid/root: router (gumbel) with optional DP stick-breaking prior over IMFs
-      - leaf: return IMFs (or forecast if depth==1)
-      - root: concat IMFs along K, forecast via per-IMF T->H->T + SE + sum + Linear(T->P)
-    """
-    def __init__(
-        self,
-        input_dim, input_len, total_level, current_level,
-        dropout, enc_hidden, output_len, K_IMP,
-        use_dp_router: bool = True,     # NEW: enable DP Mixture on routing
-        dp_hidden: int = 128            # NEW: tiny MLP size for DP heads
-    ):
-        super().__init__()
-        self.N = input_dim         # channels
-        self.T = input_len         # context length
-        self.P = output_len        # prediction length
-        self.K_IMP = K_IMP         # IMFs per decomp
-        self.level = current_level
-        self.total_level = total_level
-        self.hidden = enc_hidden
-        self.dropout = dropout
-        self.use_dp_router = use_dp_router
-        self.dp_hidden = dp_hidden
-
-        # D-PAD: MCD at each node
-        self.MCD = MCD(K_IMP=K_IMP, kernel_size=(1, 3), soft_max=False)
-
-        # --- mid-level logic & child nodes ---
-        if self.level != 0 and self.level != self.total_level:
-            # router producing 2-way logits per IMF (last dim = 2)
-            self.branch_select = nn.Sequential(
-                nn.Linear(self.T, 64),
-                nn.BatchNorm2d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
-                nn.Linear(64, 2),
-            )
-            # light recon projectors back to [B,N,T]
-            self.reconstruct_left = nn.Sequential(
-                nn.Linear(self.T, self.hidden),
-                nn.BatchNorm1d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
-                nn.Dropout(self.dropout),
-                nn.Linear(self.hidden, self.T),
-                nn.BatchNorm1d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
-            )
-            self.reconstruct_right = nn.Sequential(
-                nn.Linear(self.T, self.hidden),
-                nn.BatchNorm1d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
-                nn.Dropout(self.dropout),
-                nn.Linear(self.hidden, self.T),
-                nn.BatchNorm1d(self.N, affine=False),
-                nn.LeakyReLU(inplace=True),
-            )
-
-            # children
-            self.left  = TreeBlockDP(
-                input_dim, input_len, total_level, current_level - 1,
-                dropout, enc_hidden, output_len, K_IMP,
-                use_dp_router=use_dp_router, dp_hidden=dp_hidden
-            )
-            self.right = TreeBlockDP(
-                input_dim, input_len, total_level, current_level - 1,
-                dropout, enc_hidden, output_len, K_IMP,
-                use_dp_router=use_dp_router, dp_hidden=dp_hidden
-            )
-
-        # --- root logic (also has branch/reconstruct if total>0) ---
-        if self.level == self.total_level:
-            K_total = (2 ** self.total_level) * self.K_IMP
-            self.activate = nn.LeakyReLU(inplace=True)
-            # per-IMF forecast heads
-            self.forecast_proj1 = nn.ModuleList([nn.Linear(self.T, self.hidden) for _ in range(K_total)])
-            self.forecast_proj2 = nn.ModuleList([nn.Linear(self.hidden, self.T) for _ in range(K_total)])
-            self.SE = SEBlock(mode="avg", K_IMP=K_total)
-            self.forecast_fc = nn.Linear(self.T, self.P)
-
-            if self.total_level != 0:
-                self.branch_select = nn.Sequential(
-                    nn.Linear(self.T, 64),
-                    nn.BatchNorm2d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
-                    nn.Linear(64, 2),
-                )
-                self.reconstruct_left = nn.Sequential(
-                    nn.Linear(self.T, self.hidden),
-                    nn.BatchNorm1d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
-                    nn.Dropout(self.dropout),
-                    nn.Linear(self.hidden, self.T),
-                    nn.BatchNorm1d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
-                )
-                self.reconstruct_right = nn.Sequential(
-                    nn.Linear(self.T, self.hidden),
-                    nn.BatchNorm1d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
-                    nn.Dropout(self.dropout),
-                    nn.Linear(self.hidden, self.T),
-                    nn.BatchNorm1d(self.N, affine=False),
-                    nn.LeakyReLU(inplace=True),
-                )
-                # FIX: instantiate this class (was TreeBlockDPAD)
-                self.left  = TreeBlockDP(
-                    input_dim, input_len, total_level, current_level - 1,
-                    dropout, enc_hidden, output_len, K_IMP,
-                    use_dp_router=use_dp_router, dp_hidden=dp_hidden
-                )
-                self.right = TreeBlockDP(
-                    input_dim, input_len, total_level, current_level - 1,
-                    dropout, enc_hidden, output_len, K_IMP,
-                    use_dp_router=use_dp_router, dp_hidden=dp_hidden
-                )
-
-        # --- lightweight DP heads (only on nodes that reconstruct) ---
-        if self.level != 0:  # root & mids use reconstruct()
-            if self.use_dp_router:
-                # per-channel 1x1 conv to keep channels separate, summarize over time
-                self.dp_feat = nn.Conv2d(self.N, self.N, kernel_size=1, groups=self.N, bias=True)
-                # tiny MLPs to predict (a,b) for Kumaraswamy over K
-                self.dp_a_head = nn.Sequential(
-                    nn.Linear(self.K_IMP, self.dp_hidden), nn.GELU(), nn.Linear(self.dp_hidden, self.K_IMP)
-                )
-                self.dp_b_head = nn.Sequential(
-                    nn.Linear(self.K_IMP, self.dp_hidden), nn.GELU(), nn.Linear(self.dp_hidden, self.K_IMP)
-                )
-
-    # ============== helpers ==============
-    def decompose_MCD(self, x):                 # x: [B,N,T]
-        return self.MCD(x)                      # -> [B,N,K,T]
-
-    def _dp_weights(self, x_imf):               # x_imf: [B,N,K,T] -> π: [B,N,K]
-        # summarize over time
-        s = self.dp_feat(x_imf).mean(dim=-1)                         # [B,N,K]
-        a = F.softplus(self.dp_a_head(s.view(s.size(0)*s.size(1), s.size(2)))).view_as(s) + 1e-3
-        b = F.softplus(self.dp_b_head(s.view(s.size(0)*s.size(1), s.size(2)))).view_as(s) + 1e-3
-        if self.training:
-            u = torch.rand_like(a)
-            v = (1 - u.pow(1.0 / b)).pow(1.0 / a)                    # [B,N,K]
-        else:
-            v = a / (a + b + 1e-8)
-        one_minus_v = 1 - v
-        cumprod = torch.cumprod(one_minus_v, dim=-1)                 # [B,N,K]
-        pad = torch.ones_like(v[..., :1])
-        denom = torch.cat([pad, cumprod[..., :-1]], dim=-1)          # [B,N,K]
-        pi = v * denom                                               # [B,N,K]
-        return pi / (pi.sum(dim=-1, keepdim=True) + 1e-8)
-
-    def reconstruct(self, x_imf):               # x_imf: [B,N,K,T]
-        """
-        Router: combine DP stick-breaking weights π (over IMFs) with
-        gumbel/softmax left-right probs per IMF, then aggregate IMFs
-        into two streams and project back to [B,N,T].
-        """
-        # logits for left/right per IMF
-        logits = self.branch_select(x_imf)                           # [B,N,K,2]
-
-        if self.use_dp_router:
-            # DP stick-breaking over K (per channel)
-            pi = self._dp_weights(x_imf)                             # [B,N,K]
-            # left prob per IMF from logits
-            qL = F.softmax(logits, dim=-1)[..., 0]                   # [B,N,K]
-            # combine: IMF weights for left/right
-            wL = (pi * qL).unsqueeze(-1)                             # [B,N,K,1]
-            wR = (pi * (1 - qL)).unsqueeze(-1)                       # [B,N,K,1]
-            # aggregate along K
-            x = x_imf.permute(0, 1, 3, 2)                            # [B,N,T,K]
-            x_summed_L = (x * wL).sum(-1)                            # [B,N,T]
-            x_summed_R = (x * wR).sum(-1)                            # [B,N,T]
-        else:
-            # original gumbel router (soft)
-            hard_class = F.gumbel_softmax(logits, hard=False)        # [B,N,K,2]
-            x = x_imf.permute(0, 1, 3, 2)                            # [B,N,T,K]
-            x_summed = torch.matmul(x, hard_class)                   # [B,N,T,2]
-            x_summed_L = x_summed[..., 0]                            # [B,N,T]
-            x_summed_R = x_summed[..., 1]                            # [B,N,T]
-
-        # light reconstruction to [B,N,T]
-        x_left  = self.reconstruct_left (x_summed_L)                 # [B,N,T]
-        x_right = self.reconstruct_right(x_summed_R)                 # [B,N,T]
-        return x_left, x_right
-
-    def forecast(self, total_imf):                                   # total_imf: [B,N,K_total,T]
-        # per-IMF 2-layer head, SE, sum, then Linear(T->P)
-        K_total = (2 ** self.total_level) * self.K_IMP
-        y_imf = None
+        # Optimized forecast loop (remove O(K²) concat)
+        K_total = 2**self.total_level*self.K_IMP
         for i in range(K_total):
-            y_curr = self.forecast_proj2[i](
-                self.activate(self.forecast_proj1[i](total_imf[:, :, i, :]))
-            ).unsqueeze(2)                                           # [B,N,1,T]
-            y_imf = y_curr if y_imf is None else torch.cat([y_imf, y_curr], dim=2)
-
-        y_imf = self.SE(y_imf)                                       # [B,N,K_total,T]
-        y = torch.sum(y_imf, dim=2)                                  # [B,N,T]
-        y = self.forecast_fc(y)                                      # [B,N,P]
-        return y
+            z = self.activate(self.forecast_proj1[i](total_imf[:, :, i, :]))
+            y_current_imf = self.forecast_proj2[i](z).unsqueeze(2)
+            if i ==0:
+                y_imf = y_current_imf
+            else:
+                y_imf = torch.cat([y_imf, y_current_imf], dim=2)
+        y_imf = self.SE(y_imf)
+        y = torch.sum(y_imf, 2)  # (B, N, T)
+        return self.forecast_fc(y)
 
     # ============== recursion ==============
-    def forward(self, x):                                            # x: [B,T,N]
+
+    def forward(self, x):
         # returns the prediction when leaf-level
         if self.level == 0:
-            x_imf = self.decompose_MCD(x)                            # [B,N,K,T]
-            if self.total_level == 0:                                # single level
-                return self.forecast(x_imf)
+            x_imf = self.decompose_MCD(x)
+            if 0 == self.total_level:  # only one level
+                y = self.forecast(x_imf)
+                return y
             else:
-                return x_imf
+                return x_imf  # (B,N,K,T)
         else:
-            x_imf = self.decompose_MCD(x)                            # [B,N,K,T]
-            x_left, x_right = self.reconstruct(x_imf)                # [B,N,T], [B,N,T]
-            imf_left = self.left(x_left)                             # [B,N,*,T] or IMFs
+            x_imf = self.decompose_MCD(x)
+            x_left, x_right = self.reconstruct(x_imf)
+            imf_left = self.left(x_left)
             imf_right = self.right(x_right)
-            total_imf = torch.cat([imf_left, imf_right], dim=2)      # [B,N,2^l*K,T]
-            if self.level == self.total_level:                       # root-level
-                return self.forecast(total_imf)
-            else:
+            # 2*(B,N,2^(level-1)*K,T) --> (B,N,2^level*K,T)
+            total_imf = torch.cat([imf_left, imf_right], dim=2)
+
+            if self.level == self.total_level:  # root-level
+                y = self.forecast(total_imf)
+                return y
+            else:  # mid-level, only return, not predict。
                 return total_imf
+
 
 class DPAD(nn.Module):
     def __init__(self, input_dim, input_len, num_levels, dropout, enc_hidden, dec_hidden, output_len, K_IMP):
@@ -568,7 +186,7 @@ class DPAD(nn.Module):
 
         return x
     
-class DPADIMFTree(nn.Module):
+class DPADIMFTree(nn.Module, TreeDiffusionMixin):
     def __init__(self, output_len, input_len, input_dim=9, enc_hidden=1, dec_hidden=1, num_levels=3, dropout=0.5,
                  single_step_output_One=0, K_IMP=6, RIN=0):
         super(DPADIMFTree, self).__init__()
@@ -745,6 +363,232 @@ class Router(nn.Module):
         xL = (imfs * m.unsqueeze(-1)).sum(2) * wL      # [B,N,T]
         xR = (imfs * (1-m).unsqueeze(-1)).sum(2) * wR  # [B,N,T]
         return xL, xR, m
+
+
+
+
+class TreeBlockDP(nn.Module):
+    """
+    One-class tree like D-PAD:
+      - input series x: [B,N,T]
+      - MCD at every node -> x_imf: [B,N,K,T]
+      - mid/root: router (gumbel) with optional DP stick-breaking prior over IMFs
+      - leaf: return IMFs (or forecast if depth==1)
+      - root: concat IMFs along K, forecast via per-IMF T->H->T + SE + sum + Linear(T->P)
+    """
+    def __init__(
+        self,
+        input_dim, input_len, total_level, current_level,
+        dropout, enc_hidden, output_len, K_IMP,
+        use_dp_router: bool = True,     # NEW: enable DP Mixture on routing
+        dp_hidden: int = 128            # NEW: tiny MLP size for DP heads
+    ):
+        super().__init__()
+        self.N = input_dim         # channels
+        self.T = input_len         # context length
+        self.P = output_len        # prediction length
+        self.K_IMP = K_IMP         # IMFs per decomp
+        self.level = current_level
+        self.total_level = total_level
+        self.hidden = enc_hidden
+        self.dropout = dropout
+        self.use_dp_router = use_dp_router
+        self.dp_hidden = dp_hidden
+
+        # D-PAD: MCD at each node
+        self.MCD = MCD(K_IMP=K_IMP, kernel_size=(1, 3), soft_max=False)
+
+        # --- mid-level logic & child nodes ---
+        if self.level != 0 and self.level != self.total_level:
+            # router producing 2-way logits per IMF (last dim = 2)
+            self.branch_select = nn.Sequential(
+                nn.Linear(self.T, 64),
+                nn.BatchNorm2d(self.N, affine=False),
+                nn.LeakyReLU(),
+                nn.Linear(64, 2),
+            )
+            # light recon projectors back to [B,N,T]
+            self.reconstruct_left = nn.Sequential(
+                nn.Linear(self.T, self.hidden),
+                nn.BatchNorm1d(self.N, affine=False),
+                nn.LeakyReLU(),
+                nn.Dropout(self.dropout),
+                nn.Linear(self.hidden, self.T),
+                nn.BatchNorm1d(self.N, affine=False),
+                nn.LeakyReLU(),
+            )
+            self.reconstruct_right = nn.Sequential(
+                nn.Linear(self.T, self.hidden),
+                nn.BatchNorm1d(self.N, affine=False),
+                nn.LeakyReLU(),
+                nn.Dropout(self.dropout),
+                nn.Linear(self.hidden, self.T),
+                nn.BatchNorm1d(self.N, affine=False),
+                nn.LeakyReLU(),
+            )
+
+            # children
+            self.left  = TreeBlockDP(
+                input_dim, input_len, total_level, current_level - 1,
+                dropout, enc_hidden, output_len, K_IMP,
+                use_dp_router=use_dp_router, dp_hidden=dp_hidden
+            )
+            self.right = TreeBlockDP(
+                input_dim, input_len, total_level, current_level - 1,
+                dropout, enc_hidden, output_len, K_IMP,
+                use_dp_router=use_dp_router, dp_hidden=dp_hidden
+            )
+
+        # --- root logic (also has branch/reconstruct if total>0) ---
+        if self.level == self.total_level:
+            K_total = (2 ** self.total_level) * self.K_IMP
+            self.activate = nn.LeakyReLU()
+            # per-IMF forecast heads
+            self.forecast_proj1 = nn.ModuleList([nn.Linear(self.T, self.hidden) for _ in range(K_total)])
+            self.forecast_proj2 = nn.ModuleList([nn.Linear(self.hidden, self.T) for _ in range(K_total)])
+            self.SE = SEBlock(mode="avg", K_IMP=K_total)
+            self.forecast_fc = nn.Linear(self.T, self.P)
+
+            if self.total_level != 0:
+                self.branch_select = nn.Sequential(
+                    nn.Linear(self.T, 64),
+                    nn.BatchNorm2d(self.N, affine=False),
+                    nn.LeakyReLU(),
+                    nn.Linear(64, 2),
+                )
+                self.reconstruct_left = nn.Sequential(
+                    nn.Linear(self.T, self.hidden),
+                    nn.BatchNorm1d(self.N, affine=False),
+                    nn.LeakyReLU(),
+                    nn.Dropout(self.dropout),
+                    nn.Linear(self.hidden, self.T),
+                    nn.BatchNorm1d(self.N, affine=False),
+                    nn.LeakyReLU(),
+                )
+                self.reconstruct_right = nn.Sequential(
+                    nn.Linear(self.T, self.hidden),
+                    nn.BatchNorm1d(self.N, affine=False),
+                    nn.LeakyReLU(),
+                    nn.Dropout(self.dropout),
+                    nn.Linear(self.hidden, self.T),
+                    nn.BatchNorm1d(self.N, affine=False),
+                    nn.LeakyReLU(),
+                )
+                # FIX: instantiate this class (was TreeBlockDPAD)
+                self.left  = TreeBlockDP(
+                    input_dim, input_len, total_level, current_level - 1,
+                    dropout, enc_hidden, output_len, K_IMP,
+                    use_dp_router=use_dp_router, dp_hidden=dp_hidden
+                )
+                self.right = TreeBlockDP(
+                    input_dim, input_len, total_level, current_level - 1,
+                    dropout, enc_hidden, output_len, K_IMP,
+                    use_dp_router=use_dp_router, dp_hidden=dp_hidden
+                )
+
+        # --- lightweight DP heads (only on nodes that reconstruct) ---
+        if self.level != 0:  # root & mids use reconstruct()
+            if self.use_dp_router:
+                # per-channel 1x1 conv to keep channels separate, summarize over time
+                self.dp_feat = nn.Conv2d(self.N, self.N, kernel_size=1, groups=self.N, bias=True)
+                # tiny MLPs to predict (a,b) for Kumaraswamy over K
+                self.dp_a_head = nn.Sequential(
+                    nn.Linear(self.K_IMP, self.dp_hidden), nn.GELU(), nn.Linear(self.dp_hidden, self.K_IMP)
+                )
+                self.dp_b_head = nn.Sequential(
+                    nn.Linear(self.K_IMP, self.dp_hidden), nn.GELU(), nn.Linear(self.dp_hidden, self.K_IMP)
+                )
+
+    # ============== helpers ==============
+    def decompose_MCD(self, x):                 # x: [B,N,T]
+        return self.MCD(x)                      # -> [B,N,K,T]
+
+    def _dp_weights(self, x_imf):               # x_imf: [B,N,K,T] -> π: [B,N,K]
+        # summarize over time
+        s = self.dp_feat(x_imf).mean(dim=-1)                         # [B,N,K]
+        a = F.softplus(self.dp_a_head(s.view(s.size(0)*s.size(1), s.size(2)))).view_as(s) + 1e-3
+        b = F.softplus(self.dp_b_head(s.view(s.size(0)*s.size(1), s.size(2)))).view_as(s) + 1e-3
+        if self.training:
+            u = torch.rand_like(a)
+            v = (1 - u.pow(1.0 / b)).pow(1.0 / a)                    # [B,N,K]
+        else:
+            v = a / (a + b + 1e-8)
+        one_minus_v = 1 - v
+        cumprod = torch.cumprod(one_minus_v, dim=-1)                 # [B,N,K]
+        pad = torch.ones_like(v[..., :1])
+        denom = torch.cat([pad, cumprod[..., :-1]], dim=-1)          # [B,N,K]
+        pi = v * denom                                               # [B,N,K]
+        return pi / (pi.sum(dim=-1, keepdim=True) + 1e-8)
+
+    def reconstruct(self, x_imf):               # x_imf: [B,N,K,T]
+        """
+        Router: combine DP stick-breaking weights π (over IMFs) with
+        gumbel/softmax left-right probs per IMF, then aggregate IMFs
+        into two streams and project back to [B,N,T].
+        """
+        # logits for left/right per IMF
+        logits = self.branch_select(x_imf)                           # [B,N,K,2]
+
+        if self.use_dp_router:
+            # DP stick-breaking over K (per channel)
+            pi = self._dp_weights(x_imf)                             # [B,N,K]
+            # left prob per IMF from logits
+            qL = F.softmax(logits, dim=-1)[..., 0]                   # [B,N,K]
+            # combine: IMF weights for left/right
+            wL = (pi * qL).unsqueeze(-1)                             # [B,N,K,1]
+            wR = (pi * (1 - qL)).unsqueeze(-1)                       # [B,N,K,1]
+            # aggregate along K
+            x = x_imf.permute(0, 1, 3, 2)                            # [B,N,T,K]
+            x_summed_L = (x * wL).sum(-1)                            # [B,N,T]
+            x_summed_R = (x * wR).sum(-1)                            # [B,N,T]
+        else:
+            # original gumbel router (soft)
+            hard_class = F.gumbel_softmax(logits, hard=False)        # [B,N,K,2]
+            x = x_imf.permute(0, 1, 3, 2)                            # [B,N,T,K]
+            x_summed = torch.matmul(x, hard_class)                   # [B,N,T,2]
+            x_summed_L = x_summed[..., 0]                            # [B,N,T]
+            x_summed_R = x_summed[..., 1]                            # [B,N,T]
+
+        # light reconstruction to [B,N,T]
+        x_left  = self.reconstruct_left (x_summed_L)                 # [B,N,T]
+        x_right = self.reconstruct_right(x_summed_R)                 # [B,N,T]
+        return x_left, x_right
+
+    def forecast(self, total_imf):                                   # total_imf: [B,N,K_total,T]
+        # per-IMF 2-layer head, SE, sum, then Linear(T->P)
+        K_total = (2 ** self.total_level) * self.K_IMP
+        y_imf = None
+        for i in range(K_total):
+            y_curr = self.forecast_proj2[i](
+                self.activate(self.forecast_proj1[i](total_imf[:, :, i, :]))
+            ).unsqueeze(2)                                           # [B,N,1,T]
+            y_imf = y_curr if y_imf is None else torch.cat([y_imf, y_curr], dim=2)
+
+        y_imf = self.SE(y_imf)                                       # [B,N,K_total,T]
+        y = torch.sum(y_imf, dim=2)                                  # [B,N,T]
+        y = self.forecast_fc(y)                                      # [B,N,P]
+        return y
+
+    # ============== recursion ==============
+    def forward(self, x):                                            # x: [B,T,N]
+        # returns the prediction when leaf-level
+        if self.level == 0:
+            x_imf = self.decompose_MCD(x)                            # [B,N,K,T]
+            if self.total_level == 0:                                # single level
+                return self.forecast(x_imf)
+            else:
+                return x_imf
+        else:
+            x_imf = self.decompose_MCD(x)                            # [B,N,K,T]
+            x_left, x_right = self.reconstruct(x_imf)                # [B,N,T], [B,N,T]
+            imf_left = self.left(x_left)                             # [B,N,*,T] or IMFs
+            imf_right = self.right(x_right)
+            total_imf = torch.cat([imf_left, imf_right], dim=2)      # [B,N,2^l*K,T]
+            if self.level == self.total_level:                       # root-level
+                return self.forecast(total_imf)
+            else:
+                return total_imf
+
 
 
 if __name__ == '__main__':

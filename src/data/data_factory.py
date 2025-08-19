@@ -1,5 +1,4 @@
-from .data_loader import Dataset_ETT_hour, Dataset_ETT_minute, Dataset_Custom, Dataset_M4, PSMSegLoader, \
-    MSLSegLoader, SMAPSegLoader, SMDSegLoader, SWATSegLoader, UEAloader#, ChannelUnrolledDataset
+from .data_loader import Dataset_ETT_hour, Dataset_ETT_minute, Dataset_Custom#, Dataset_M4, PSMSegLoader, MSLSegLoader, SMAPSegLoader, SMDSegLoader, SWATSegLoader, UEAloader#, ChannelUnrolledDataset
 from .uea import collate_fn
 from torch.utils.data import DataLoader
 from functools import partial
@@ -11,13 +10,13 @@ data_dict = {
     'ETTm1': Dataset_ETT_minute,
     'ETTm2': Dataset_ETT_minute,
     'custom': Dataset_Custom,
-    'm4': Dataset_M4,
-    'PSM': PSMSegLoader,
-    'MSL': MSLSegLoader,
-    'SMAP': SMAPSegLoader,
-    'SMD': SMDSegLoader,
-    'SWAT': SWATSegLoader,
-    'UEA': UEAloader
+    # 'm4': Dataset_M4,
+    # 'PSM': PSMSegLoader,
+    # 'MSL': MSLSegLoader,
+    # 'SMAP': SMAPSegLoader,
+    # 'SMD': SMDSegLoader,
+    # 'SWAT': SWATSegLoader,
+    # 'UEA': UEAloader
 }
 
 
@@ -120,8 +119,8 @@ def data_provider(args, flag):
             batch_size=batch_size,
             shuffle=shuffle_flag,
             num_workers=args.data.num_workers,
-            pin_memory=False,
+            pin_memory=True,
             drop_last=drop_last)
-        data_loader = CachedIterable(data_loader)
+        # data_loader = CachedIterable(data_loader)
         return data_set, data_loader
 

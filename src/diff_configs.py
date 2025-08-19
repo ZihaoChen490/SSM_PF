@@ -1,13 +1,18 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-from src.utils.tools import linear_beta_schedule
+import torch
+
+def linear_beta_schedule(timesteps):
+    beta_start = 0.0001
+    beta_end = 0.1
+    return torch.linspace(beta_start, beta_end, timesteps)
 
 residual_block_s4_backbone = {
     "input_dim": 1,
     "hidden_dim": 128,
     "output_dim": 1,
     "step_emb": 128,
-    "num_residual_blocks": 6,
+    "num_residual_blocks": 3,
     "residual_block": "s4",
 }
 

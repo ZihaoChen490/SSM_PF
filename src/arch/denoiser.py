@@ -1,13 +1,13 @@
 
 import torch
 from src.arch.StateSpaceModel import BackboneModel
-from src.arch.fast_backbone import FastBackbone
+# from src.arch.fast_backbone import FastBackbone
 
 
 
 
 
-class DynamightDenoiser(FastBackbone):
+class DynamightDenoiser(BackboneModel):
     def __init__(
         self,
         input_dim,
@@ -16,12 +16,17 @@ class DynamightDenoiser(FastBackbone):
         step_emb,
         num_residual_blocks,
         num_features,
-        residual_block="tcn",  # Use TCN for best performance
+        residual_block="s4",  # Use s4 by default
         dropout=0.0,
         init_skip=True,
         kernel_size=5,
         causal=False,
     ):
+        # Store additional parameters for this class
+        self.kernel_size = kernel_size
+        self.causal = causal
+        
+        # Call parent constructor with only the parameters it accepts
         super().__init__(
             input_dim,
             hidden_dim,
@@ -29,11 +34,9 @@ class DynamightDenoiser(FastBackbone):
             step_emb,
             num_residual_blocks,
             num_features,
-            residual_block,  # Use TCN by default
+            residual_block,
             dropout,
-            init_skip,
-            kernel_size,
-            causal
+            init_skip
         )
 
 

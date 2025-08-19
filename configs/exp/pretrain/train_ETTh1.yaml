@@ -25,10 +25,12 @@ model:
     warmup_padding_epochs: 3      # number of epochs to apply padding
     # D-PAD IMF tree specific parameters
     d_model:           512       # latent dimension for the tree
+    enc_hidden:          512       # encoder hidden dimension
     K_IMF:             6         # number of IMFs for D-PAD IMF tree
     depth:             2         # tree depth for D-PAD modes
     blocks:            4         # number of backbone blocks
     leaf_kind:         ar        # "ar" or "diffusion" for D-PAD IMF tree leaves
+    RIN:               1         # RIN for D-PAD IMF tree
     
     # Loss weights
     w_fore:            1.0       # weight for forecast loss
@@ -67,7 +69,7 @@ train:
   fast_dev_run:           false
   patience:               5         # early‐stop patience
   use_amp:                true
-  lradj:                  type1
+  lradj:                  1
   inverse:                false
   use_dtw:                false
   precision_mode:         mixed16

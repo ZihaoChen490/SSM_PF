@@ -173,3 +173,5 @@ outputs/
 latent_exploration/
 latent_exploration*
 
+D-PAD/
+checkpints/

@@ -56,7 +56,7 @@ class LightweightDiscriminatorHead(nn.Module):
 
 
 
-class DynamightDisciminator(FastBackbone):
+class DynamightDisciminator(BackboneModel):
     def __init__(
         self,
         input_dim,
@@ -65,11 +65,11 @@ class DynamightDisciminator(FastBackbone):
         step_emb,
         num_residual_blocks,
         num_features,
-        residual_block="tcn",  # Use TCN for best performance
+        residual_block="s4",  # Use S4 for best performance
         dropout=0.0,
         init_skip=True,
-        kernel_size=5,
-        causal=False,
+        # kernel_size=5,
+        # causal=False,
     ):
         super().__init__(
             input_dim,
@@ -78,11 +78,11 @@ class DynamightDisciminator(FastBackbone):
             step_emb,
             num_residual_blocks,
             num_features,
-            "tcn",  # Force use of TCN for best performance
+            residual_block,  # Force use of TCN for best performance
             dropout,
             init_skip,
-            kernel_size,
-            causal
+            # kernel_size,
+            # causal
         )
         self.class_linear = nn.Linear(output_dim, 2)
         self.class_activation = nn.Softmax(dim=-1)

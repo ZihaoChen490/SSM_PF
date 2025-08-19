@@ -30,7 +30,9 @@ class Morphology(nn.Module):
 
 
     def fixed_padding(self, inputs):
-        padded_inputs = F.pad(inputs, (1, 1, 0, 0))
+        k = self.kernel_size[-1]
+        pad = (k - 1) // 2
+        padded_inputs = F.pad(inputs, (pad, pad, 0, 0))
         return padded_inputs
 
 

@@ -1,118 +1,149 @@
-# run_long_hydra.py
+from src.exp.exp_ETT import Exp_ETT
+import argparse
 import os
-import numpy as np
 import torch
+import numpy as np
 import torch.distributed as dist
-import torch.multiprocessing as mp
 from torch.nn.parallel import DistributedDataParallel as DDP
-
-import hydra
-from omegaconf import DictConfig
-from pathlib import Path
-
-from src.exp.exp_ETT import Exp_ETT  # your Hydra-based Exp class
-
-
-def _parse_devices(devs: str):
-    # e.g. "0,1,2,3" -> [0,1,2,3]
-    return [int(x) for x in str(devs).strip("'\"").split(",") if x != ""]
+import torch.multiprocessing as mp
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+os.environ['MASTER_ADDR'] = 'localhost'
+os.environ['MASTER_PORT'] = '12355'
+os.environ['TORCH_DISTRIBUTED_DEBUG'] = 'INFO'
 
 
-def _rank0_only():
-    r = int(os.environ.get("RANK", os.environ.get("SLURM_PROCID", "0")))
-    return r == 0
+parser = argparse.ArgumentParser(description='D-PAD on ETT dataset')
+
+parser.add_argument('--model', type=str, default='DPAD_AR',
+                    help='model of the experiment')
+# -------  dataset settings --------------
+parser.add_argument('--data', type=str, required=False, default='ETTh1', choices=[
+                    'ETTh1', 'ETTh2', 'ETTm1', 'ETTm2', 'ECL', 'traffic', 'weather', 'electricity'], help='name of dataset')
+parser.add_argument('--root_path', type=str,
+                    default='./datasets/long/', help='root path of the data file')
+parser.add_argument('--data_path', type=str,
+                    default='ETTh1.csv', help='location of the data file')
+parser.add_argument('--features', type=str, default='M',
+                    choices=['S', 'M'], help='features S is univariate, M is multivariate')
+parser.add_argument('--target', type=str, default='OT', help='target feature')
+parser.add_argument('--checkpoints', type=str,
+                    default='exp/run_ETT/', help='location of model checkpoints')
+
+# -------  model settings --------------
+parser.add_argument('--seq_len', type=int, default=336,
+                    help='look back window')
+parser.add_argument('--label_len', type=int, default=0,
+                    help='start token length of Informer decoder')
+parser.add_argument('--pred_len', type=int, default=336,
+                    help='prediction sequence length, horizon')
+parser.add_argument('--enc_hidden', default=336, type=int,
+                    help='hidden size of DRD module')
+parser.add_argument('--dec_hidden', default=336, type=int,
+                    help='hidden size of IF module')
+parser.add_argument('--dropout', type=float, default=0.5, help='dropout')
+parser.add_argument('--levels', type=int, default=2)
+parser.add_argument('--K_IMP', type=int, default=6)
+parser.add_argument('--num_heads', type=int, default=1)
+
+# -------  training settings --------------
+parser.add_argument('--cols', type=str, nargs='+', help='file list')
+parser.add_argument('--num_workers', type=int, default=1,
+                    help='data loader num workers')
+parser.add_argument('--itr', type=int, default=0, help='experiments times')
+parser.add_argument('--train_epochs', type=int,
+                    default=100, help='train epochs')
+parser.add_argument('--batch_size', type=int, default=512,
+                    help='batch size of train input data')
+parser.add_argument('--patience', type=int, default=5,
+                    help='early stopping patience')
+parser.add_argument('--lr', type=float, default=0.0001,
+                    help='optimizer learning rate')
+parser.add_argument('--loss', type=str, default='mae', help='loss function')
+parser.add_argument('--lradj', type=int, default=1,
+                    help='adjust learning rate')
+parser.add_argument('--use_amp', action='store_true',
+                    help='use automatic mixed precision training', default=False)
+parser.add_argument('--save', type=bool, default=False,
+                    help='save the output results')
+parser.add_argument('--model_name', type=str, default='DPAD_AR')
+parser.add_argument('--RIN', default=1, type=int, help='ReVIN')
+parser.add_argument('--evaluate', type=int, default=0)
+parser.add_argument('--rank', type=int, default=0)
 
 
-def _init_env_for_rank(rank, world_size, master_addr="127.0.0.1", master_port="12355"):
-    os.environ.setdefault("MASTER_ADDR", master_addr)
-    os.environ.setdefault("MASTER_PORT", master_port)
-    os.environ["RANK"] = str(rank)
-    os.environ["LOCAL_RANK"] = str(rank)
-    os.environ["WORLD_SIZE"] = str(world_size)
+args = parser.parse_args()
 
 
-def _main_worker(rank: int, world_size: int, devices, cfg: DictConfig):
-    # --- set CUDA for this rank ---
-    local_gpu = devices[rank]
-    torch.cuda.set_device(local_gpu)
-    _init_env_for_rank(rank, world_size)
+def main(rank, world_size):
 
-    # Optional: silence wandb on non-rank0
-    if rank != 0:
-        os.environ["WANDB_MODE"] = "disabled"
-        os.environ["WANDB_SILENT"] = "true"
-        os.environ["WANDB_DISABLED"] = "true"
+    dist.init_process_group("nccl", rank=rank, world_size=world_size)
+    torch.manual_seed(79*(rank+1))  # reproducible
+    torch.cuda.manual_seed_all(79*(rank+1))
+    torch.backends.cudnn.benchmark = False
+    # Can change it to False --> default: False
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.enabled = True
 
-    # --- DDP init ---
-    dist.init_process_group(backend="nccl", rank=rank, world_size=world_size)
+    mae_ = []
+    mse_ = []
 
-    # --- make sure Exp_ETT sees rank ---
-    cfg.rank = rank  # your Exp_ETT reads self.args.rank for device placement
+    Exp = Exp_ETT
 
-    # --- run ---
-    try:
-        Exp = Exp_ETT
-
-        # Compose a setting string (matches your previous style)
-        dataset = cfg.data.dataset
-        setting = f"{dataset}_{cfg.model.type}_sl{cfg.data.context_length}_pl{cfg.data.prediction_length}" \
-                  f"_ll{cfg.data.prediction_length}_bs{cfg.data.batch_size}_hd{cfg.model.params.d_model}" \
-                  f"_lv{cfg.model.params.depth}_dr{cfg.model.params.dropout}_ki{cfg.model.params.K_IMF}_rin0_s{cfg.seed}"
-
-        # Build experiment
-        exp = Exp(cfg)
-        # Put model on this rank's device BEFORE wrapping with DDP
-        exp.model = exp.model.to(local_gpu)
-        exp.model = DDP(exp.model, device_ids=[local_gpu], output_device=local_gpu, find_unused_parameters=False)
-
-        # Train or Evaluate (mirror your previous logic)
-        evaluate = getattr(cfg, "evaluate", False) or str(getattr(cfg, "run_mode", "")).startswith("test")
-        if evaluate:
-            if rank == 0:
-                print(f">>>>>>>testing : {setting}<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<")
-            mse, mae = exp.test(setting, evaluate=1)
-            if rank == 0:
-                print(f"Final mean normed mse:{mse:.4f}, mae:{mae:.4f}")
-        else:
-            if rank == 0:
-                print(f">>>>>>>start training : {setting}>>>>>>>>>>>>>>>>>>>>>>>>>>")
-            exp.train(setting)
-            if rank == 0:
-                print(f">>>>>>>testing : {setting}<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<")
-            mae, mse = exp.test(setting)
-            if rank == 0:
-                print(f"Final mean normed mse:{mse:.4f}, mae:{mae:.4f}")
-    finally:
-        dist.barrier()
-        dist.destroy_process_group()
-
-@hydra.main(version_base="1.3", config_path="configs", config_name="run")
-def main(cfg: DictConfig):
-    """
-    Launch exactly like your Hydra run.py, but this one uses mp.spawn DDP
-    with Exp_ETT.
-    """
-    # devices from Hydra config, e.g. cfg.device_config.devices: "0,1,2,3"
-    if getattr(cfg.device_config, "use_multi_gpu", True):
-        devices = _parse_devices(cfg.device_config.devices)
+    if args.evaluate:
+        setting = '{}_{}_ft{}_sl{}_pl{}_imp{}_lr{}_bs{}_eh{}_dh{}_l{}_dp{}_itr0_K{}'.format(
+            args.model, args.data, args.features, args.seq_len, args.pred_len, args.K_IMP, args.lr, args.batch_size, args.enc_hidden, args.dec_hidden, args.levels, args.dropout, args.K_IMP)
+        args.rank = rank
+        exp = Exp(args)  # set experiments
+        exp.model = DDP(exp.model, device_ids=[rank],find_unused_parameters=False)
+        print('>>>>>>>testing : {}<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<'.format(setting))
+        mse, mae = exp.test(setting, evaluate=1)
+        print('Final mean normed mse:{:.4f},mae:{:.4f}'.format(mse, mae))
     else:
-        # single device like "cuda:0"
-        devices = [int(str(cfg.device_config.device).split(":")[-1])]
+        if args.itr:
+            for ii in range(args.itr):
+                # setting record of experiments
+                setting = '{}_{}_ft{}_sl{}_pl{}_imp{}_lr{}_bs{}_eh{}_dh{}_l{}_dp{}_itr{}_K{}'.format(
+                    args.model, args.data, args.features, args.seq_len,  args.pred_len, args.K_IMP, args.lr, args.batch_size, args.enc_hidden, args.dec_hidden, args.levels, args.dropout, ii, args.K_IMP)
 
-    world_size = len(devices)
-    # Optional: create output dir (rank 0 will write)
-    save_dir = Path.cwd() / "temp" / cfg.log_dir / cfg.wandb.project / cfg.wandb.name
-    if _rank0_only():
-        save_dir.mkdir(parents=True, exist_ok=True)
+                args.rank = rank
+                exp = Exp(args)  # set experiments
+                exp.model = DDP(exp.model, device_ids=[
+                                rank], find_unused_parameters=False)
+                print(
+                    '>>>>>>>start training : {}>>>>>>>>>>>>>>>>>>>>>>>>>>'.format(setting))
+                exp.train(setting)
 
-    # spawn one process per GPU
-    mp.spawn(
-        _main_worker,
-        args=(world_size, devices, cfg),
-        nprocs=world_size,
-        join=True
-    )
+                print(
+                    '>>>>>>>testing : {}<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<'.format(setting))
+                mae, mse = exp.test(setting)
+                mae_.append(mae)
+                mse_.append(mse)
+
+                torch.cuda.empty_cache()
+
+            print('Final mean normed mse:{:.4f}, std mse:{:.4f}, mae:{:.4f}, std mae:{:.4f}'.format(
+                np.mean(mse_), np.std(mse_), np.mean(mae_), np.std(mae_)))
+            print('Final min normed mse:{:.4f}, mae:{:.4f}'.format(
+                min(mse_), min(mae_)))
+
+        else:
+            setting = '{}_{}_ft{}_sl{}_pl{}_imp{}_lr{}_bs{}_eh{}_dh{}_l{}_dp{}_itr0_K{}'.format(
+                args.model, args.data, args.features, args.seq_len, args.pred_len, args.K_IMP, args.lr, args.batch_size, args.enc_hidden, args.dec_hidden, args.levels, args.dropout, args.K_IMP)
+            args.rank = rank
+            exp = Exp(args)  # set experiments
+            exp.model = DDP(exp.model, device_ids=[rank],find_unused_parameters=False)
+            print('>>>>>>>start training : {}>>>>>>>>>>>>>>>>>>>>>>>>>>'.format(setting))
+            exp.train(setting)
+
+            print('>>>>>>>testing : {}<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<'.format(setting))
+            mae, mse = exp.test(setting)
+            print('Final mean normed mse:{:.4f},mae:{:.4f}'.format(mse, mae))
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+
+    world_size = 4
+    mp.spawn(main,
+             args=(world_size,),
+             nprocs=world_size,
+             join=True)

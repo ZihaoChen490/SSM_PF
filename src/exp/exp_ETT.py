@@ -21,8 +21,9 @@ warnings.filterwarnings('ignore')
 from src.data.ETT_data_loader import Dataset_Custom, Dataset_ETT_hour, Dataset_ETT_minute
 from src.exp.exp_basic import Exp_Basic
 from pathlib import Path
-from src.utils.tools import EarlyStopping, adjust_learning_rate#, save_model
+from src.utils.tools import EarlyStopping, adjust_learning_rate, save_model
 from src.utils.ETTh_metrics import metric, metric_
+import torch.distributed as dist
 
 
 class Exp_ETT(Exp_Basic):
@@ -86,8 +87,8 @@ class Exp_ETT(Exp_Basic):
 
     def _build_model(self):
         # Map configuration parameters to the expected format
-        features = self.args.data.features
-        dataset = self.args.data.dataset
+        features = self.args.features
+        dataset = self.args.data
         
         if features == 'S':
             self.input_dim = 1
@@ -110,19 +111,19 @@ class Exp_ETT(Exp_Basic):
             print('Error!')
 
         # Only support DPAD IMF Tree model for now
-        model_name = getattr(self.args.model.params, 'model_name', 'DPAD_IMF_Tree')
+        model_name = getattr(self.args, 'model_name', 'DPAD_IMF_Tree')
         if 'DPAD_IMF_Tree' in model_name or 'exp_ETT' in model_name:
             from src.arch.dpad_imf_tree import DPADIMFTree
             model = DPADIMFTree(
-                output_len=self.args.data.prediction_length,
-                input_len=self.args.data.context_length,
+                output_len=self.args.pred_len,
+                input_len=self.args.seq_len,
                 input_dim=self.input_dim,
-                enc_hidden=self.args.model.params.d_model,
-                dec_hidden=self.args.model.params.d_model,
-                num_levels=self.args.model.params.depth,
-                dropout=self.args.model.params.dropout,
-                K_IMP=self.args.model.params.K_IMF,
-                RIN=0
+                enc_hidden=self.args.enc_hidden,
+                dec_hidden=self.args.dec_hidden,
+                num_levels=self.args.levels,
+                dropout=self.args.dropout,
+                K_IMP=self.args.K_IMP,
+                RIN=self.args.RIN,
             )
         else:
             raise ValueError(f"Unsupported model: {model_name}. Only DPAD_IMF_Tree is supported.")
@@ -146,33 +147,34 @@ class Exp_ETT(Exp_Basic):
             'exchange':Dataset_Custom,
             'illness':Dataset_Custom
         }
-        Data = data_dict[self.args.data.dataset]
+        Data = data_dict[self.args.data]
 
         if flag == 'test':
-            shuffle_flag = False; drop_last = True; batch_size = args.data.batch_size
+            shuffle_flag = False; drop_last = True; batch_size = args.batch_size
         else:
-            shuffle_flag = True; drop_last = True; batch_size = args.data.batch_size 
+            shuffle_flag = True; drop_last = True; batch_size = args.batch_size
         data_set = Data(
-            root_path=args.data.root_path,
-            data_path=args.data.data_path,
+            root_path=args.root_path,
+            data_path=args.data_path,
             flag=flag, 
-            size=[args.data.context_length, args.data.label_length, args.data.prediction_length],
-            features=args.data.features,
-            target=args.data.target,
-            cols=args.data.cols
+            size=[args.seq_len, args.label_len, args.pred_len],
+            features=args.features,
+            target=args.target,
+            cols=args.cols
         )
+        print(flag, len(data_set))
         data_loader = DataLoader(
             data_set,
             batch_size=batch_size,
             shuffle=shuffle_flag,
-            num_workers=args.data.num_workers,
+            num_workers=args.num_workers,
             drop_last=drop_last
             )
 
         return data_loader
 
     def _select_optimizer(self):
-        model_optim = optim.Adam(self.model.parameters(), lr=self.args.optimizer.lr)
+        model_optim = optim.Adam(self.model.parameters(), lr=float(self.args.lr))
         return model_optim
 
     def _select_criterion(self, losstype):
@@ -188,26 +190,23 @@ class Exp_ETT(Exp_Basic):
         train_loader = self._get_data(flag = 'train')
         valid_loader = self._get_data(flag = 'val')
         self.test_loader = self._get_data(flag = 'test')
-        pre_dir = self._pretrain_dir(setting)
-        print(pre_dir)
-        if not os.path.exists(pre_dir):
-            os.makedirs(pre_dir)
+
 
         time_now = time.time()
         
         train_steps = len(train_loader)
-        early_stopping = EarlyStopping(patience=self.args.train.patience, verbose=True, delta=0.0002)
+        early_stopping = EarlyStopping(patience=self.args.patience, verbose=True, delta=0.0002)
         
         model_optim = self._select_optimizer()
         criterion =  self._select_criterion("mse")
 
-        if self.args.train.use_amp:
+        if self.args.use_amp:
             scaler = torch.cuda.amp.GradScaler()
 
         epoch_start = 0
         best_val = float('inf')
 
-        for epoch in range(epoch_start, self.args.pretrain.epochs):
+        for epoch in range(epoch_start, self.args.train_epochs):
             iter_count = 0
             train_loss = []
             
@@ -225,12 +224,12 @@ class Exp_ETT(Exp_Basic):
                 if (i+1) % 100==0:
                     print("\titers: {0}, epoch: {1} | loss: {2:.7f}".format(i + 1, epoch + 1, loss.item()))
                     speed = (time.time()-time_now)/iter_count
-                    left_time = speed*((self.args.pretrain.epochs - epoch)*train_steps - i)
+                    left_time = speed*((self.args.train_epochs - epoch)*train_steps - i)
                     print('\tspeed: {:.4f}s/iter; left time: {:.4f}s'.format(speed, left_time))
                     iter_count = 0
                     time_now = time.time()
 
-                if self.args.train.use_amp:
+                if self.args.use_amp:
                     scaler.scale(loss).backward()
                     scaler.step(model_optim)
                     scaler.update()
@@ -251,11 +250,6 @@ class Exp_ETT(Exp_Basic):
             print("Epoch: {0}, Steps: {1} | Train Loss: {2:.7f} | Test Loss: {3:.7f}".format(
                 epoch + 1, train_steps, train_loss, test_loss))
 
-            self._save_epoch_ckpt(setting, epoch, model_optim)
-            if valid_loss < best_val:
-                best_val = valid_loss
-                self._save_best_ckpt(setting, optimizer=model_optim)
-
             early_stopping(valid_loss, self.model, str(pre_dir))
             # early_stopping(test_loss, self.model, path)
             if early_stopping.early_stop:
@@ -264,8 +258,8 @@ class Exp_ETT(Exp_Basic):
 
             lr = adjust_learning_rate(model_optim, epoch+1, self.args)
 
-        # save_model(epoch, lr, self.model, path, model_name=self.args.data, horizon=self.args.pred_len)
         best_model_path = str(self._pretrain_dir(setting) / "pretrain-best.ckpt")
+        save_model(epoch, lr, self.model, best_model_path, model_name=self.args.data, horizon=self.args.pred_len)
         
         return best_model_path
 
@@ -311,10 +305,7 @@ class Exp_ETT(Exp_Basic):
 
 
         if evaluate:
-            path = os.path.join(self.args.checkpoints, setting)
-            best_model_path = path+'/'+'checkpoint.pth'
-            self.model.load_state_dict(torch.load(best_model_path))
-
+            self._load_pretrain_ckpt(setting, best=True, strict=True)
         for i, (batch_x, batch_y) in enumerate(self.test_loader):
             pred, true = self._process_one_batch_DPAD(batch_x, batch_y)
             pred = pred.detach().cpu().numpy()
@@ -335,13 +326,12 @@ class Exp_ETT(Exp_Basic):
         print('|  Normed  | mse:{:5.4f} | mae:{:5.4f} | rmse:{:5.4f} | mape:{:5.4f} | mspe:{:5.4f} | corr:{:5.4f} |'.format(mse, mae, rmse, mape, mspe, corr))
                 
         # result save
-        if self.args.save:
-            folder_path = 'exp/ETT_results/' + setting + '/'
-            if not os.path.exists(folder_path):
-                os.makedirs(folder_path)
+        folder_path = 'exp/ETT_results/' + setting + '/'
+        if not os.path.exists(folder_path):
+             os.makedirs(folder_path)
 
-            mae, mse, rmse, mape, mspe, corr = metric_(preds, trues)
-            print('Test:mse:{:.4f}, mae:{:.4f}, rmse:{:.4f}, mape:{:.4f}, mspe:{:.4f}, corr:{:.4f}'.format(mse, mae, rmse, mape, mspe, corr))
+        mae, mse, rmse, mape, mspe, corr = metric_(preds, trues)
+        print('Test:mse:{:.4f}, mae:{:.4f}, rmse:{:.4f}, mape:{:.4f}, mspe:{:.4f}, corr:{:.4f}'.format(mse, mae, rmse, mape, mspe, corr))
       
 
         return mse, mae 
@@ -353,9 +343,9 @@ class Exp_ETT(Exp_Basic):
 
         outputs = self.model(batch_x)
 
-        f_dim = -1 if self.args.data.features=='MS' else 0
+        f_dim = -1 if self.args.features=='MS' else 0
         # batch_y
-        batch_y = batch_y[:,-self.args.data.prediction_length:,f_dim:].to(self.args.rank)
+        batch_y = batch_y[:,-self.args.pred_len:,f_dim:].to(self.args.rank)
 
         return outputs, batch_y
 
