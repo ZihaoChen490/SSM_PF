@@ -6,6 +6,7 @@ from src.arch.fast_backbone import FastBackbone
 from torch.nn.utils import spectral_norm
 from einops import rearrange, repeat
 from src.arch.decoder import TimeSeriesTransformer
+# from src.arch.fast_backbone_DP import FastBackbone
 
 # Lightweight discriminator head that shares encoder backbone
 class LightweightDiscriminatorHead(nn.Module):
@@ -156,61 +157,61 @@ class DynamightDisciminator(FastBackbone):
 
 
 
-class TransformerDiscriminator(nn.Module):
-    def __init__(
-        self,
-        # match up with how you’d build your TimeSeriesTransformer:
-        input_size,
-        context_length,
-        prediction_length,
-        latent_dim,
-        depth,
-        heads,
-        mlp_dim,
-        num_time_features=0,
-        dropout=0.0,
-        emb_dropout=0.0,
-    ):
-        super().__init__()
-        # a Transformer backbone that produces one hidden vector per time‐step
-        self.backbone = TimeSeriesTransformer(
-            input_size=input_size,
-            output_size=latent_dim,       # hidden size of each position
-            context_length=context_length,
-            prediction_length=prediction_length,
-            latent_dim=latent_dim,
-            depth=depth,
-            heads=heads,
-            mlp_dim=mlp_dim,
-            num_time_features=num_time_features,
-            dropout=dropout,
-            emb_dropout=emb_dropout,
-        )
-        # classification head: from each time‐step’s latent to a single logit
-        self.classifier = nn.Linear(latent_dim, 1)
+# class TransformerDiscriminator(nn.Module):
+#     def __init__(
+#         self,
+#         # match up with how you’d build your TimeSeriesTransformer:
+#         input_size,
+#         context_length,
+#         prediction_length,
+#         latent_dim,
+#         depth,
+#         heads,
+#         mlp_dim,
+#         num_time_features=0,
+#         dropout=0.0,
+#         emb_dropout=0.0,
+#     ):
+#         super().__init__()
+#         # a Transformer backbone that produces one hidden vector per time‐step
+#         self.backbone = TimeSeriesTransformer(
+#             input_size=input_size,
+#             output_size=latent_dim,       # hidden size of each position
+#             context_length=context_length,
+#             prediction_length=prediction_length,
+#             latent_dim=latent_dim,
+#             depth=depth,
+#             heads=heads,
+#             mlp_dim=mlp_dim,
+#             num_time_features=num_time_features,
+#             dropout=dropout,
+#             emb_dropout=emb_dropout,
+#         )
+#         # classification head: from each time‐step’s latent to a single logit
+#         self.classifier = nn.Linear(latent_dim, 1)
 
-    def forward(self, x, past_time_features=None, past_observed_mask=None):
-        """
-        x:    [B, L, C]  (we’ll assume C=1 here, or you can reshape channels into batch)
-        past_time_features: optional time‐features of shape [B, L, F]
-        returns: logits of shape [B, L, 1]
-        """
-        # if you have multiple channels C>1 you can flatten like in your old code:
-        B, L, C = x.shape
-        if C > 1:
-            x = rearrange(x, 'b l c -> (b c) l')
-            # and convert to a single feature per time step
-            x = x.unsqueeze(-1)
-            if past_time_features is not None:
-                # no channel‐specific time features here; you might skip or tile
-                past_time_features = None
+#     def forward(self, x, past_time_features=None, past_observed_mask=None):
+#         """
+#         x:    [B, L, C]  (we’ll assume C=1 here, or you can reshape channels into batch)
+#         past_time_features: optional time‐features of shape [B, L, F]
+#         returns: logits of shape [B, L, 1]
+#         """
+#         # if you have multiple channels C>1 you can flatten like in your old code:
+#         B, L, C = x.shape
+#         if C > 1:
+#             x = rearrange(x, 'b l c -> (b c) l')
+#             # and convert to a single feature per time step
+#             x = x.unsqueeze(-1)
+#             if past_time_features is not None:
+#                 # no channel‐specific time features here; you might skip or tile
+#                 past_time_features = None
 
-        # pass through transformer: gives [B', L, latent_dim]
-        h = self.backbone(
-            past_values=x,
-            past_time_features=past_time_features,
-            past_observed_mask=past_observed_mask,
-        )
-        # now classify each time step
-        logits = self.classifier(h)        # [B', L, 1]
-        return logits, None  # mimic (logits, probs) API
+#         # pass through transformer: gives [B', L, latent_dim]
+#         h = self.backbone(
+#             past_values=x,
+#             past_time_features=past_time_features,
+#             past_observed_mask=past_observed_mask,
+#         )
+#         # now classify each time step
+#         logits = self.classifier(h)        # [B', L, 1]
+#         return logits, None  # mimic (logits, probs) API

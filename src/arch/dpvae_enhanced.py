@@ -3,14 +3,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from typing import Optional
-from src.arch.StateSpaceModel import BackboneModel#,ChannelSeparatedBackboneModel
+# from src.arch.StateSpaceModel import BackboneModel#,ChannelSeparatedBackboneModel
 # from src.arch.decoder import TimeSeriesTransformer
 from src.arch.discriminator import DynamightDisciminator
-from src.arch.denoiser import DynamightDenoiser
 from src.arch.transformer import Transformer
 from src.arch.fast_backbone import FastBackbone
-
-
+# from src.arch.fast_backbone_DP import FastBackbone
 class TimeSeriesTransformer(nn.Module):
     def __init__(self,
         input_size,  # Number of input features per time step
@@ -122,21 +120,24 @@ class god_dynamight(nn.Module):
         
         # Kumaraswamy stick-breaking parameters
         hidden_dim = max(hidden_dim, 4 * self.K)
-        self.v_a = nn.Sequential(
-                nn.Linear(input_dim, hidden_dim),
-                nn.ReLU(),
-                nn.Dropout(self.dropout),
-                nn.Linear(hidden_dim, self.K * input_dim),
-        )
-        self.v_b = nn.Sequential(
-                nn.Linear(input_dim, hidden_dim),
-                nn.ReLU(),
-                nn.Dropout(self.dropout),
-                nn.Linear(hidden_dim, self.K * input_dim),
-        )
-        
+        # self.v_a = nn.Sequential(
+        #         nn.Linear(input_dim, hidden_dim),
+        #         nn.ReLU(),
+        #         nn.Dropout(self.dropout),
+        #         nn.Linear(hidden_dim, self.K * input_dim),
+        # )
+        # self.v_b = nn.Sequential(
+        #         nn.Linear(input_dim, hidden_dim),
+        #         nn.ReLU(),
+        #         nn.Dropout(self.dropout),
+        #         nn.Linear(hidden_dim, self.K * input_dim),
+        # )
+        C = input_dim
+        self.v_a = nn.Conv1d(in_channels=C, out_channels=C*self.K, kernel_size=1, groups=C, bias=True)
+        self.v_b = nn.Conv1d(in_channels=C, out_channels=C*self.K, kernel_size=1, groups=C, bias=True)
+
         # # Projection from input_dim to latent_dim
-        # self.latent_projection = nn.Linear(input_dim, latent_dim)
+        self.latent_projection = nn.Linear(input_dim, latent_dim)
         
         # Gaussian parameter heads
         self.mu_head = nn.Sequential(
@@ -158,9 +159,9 @@ class god_dynamight(nn.Module):
             context_length=self.seq_len,
             prediction_length=self.pred_len,
             latent_dim=self.latent_dim,
-            depth=2,
-            heads=3,
-            mlp_dim=32,
+            depth=1,
+            heads=12,
+            mlp_dim=128,
             dropout=0.2,
             num_time_features=self.num_features,
         )
@@ -176,40 +177,32 @@ class god_dynamight(nn.Module):
             init_skip=self.init_skip,
         )
         # 4) Denoiser SSM: the critic/denoiser on SSM features
-        # self.denoiser = DynamightDenoiser(
-        #     input_dim=self.input_dim,
-        #     hidden_dim=self.hidden_dim,
-        #     output_dim=self.input_dim,
-        #     step_emb=self.step_emb,
-        #     num_residual_blocks=self.num_residual_blocks,
-        #     num_features=self.num_features,
-        #     residual_block=self.residual_block,
-        #     dropout=self.dropout,
-        #     init_skip=self.init_skip,
-        # )
-        # masking schedule (hide future)
-        # self.mask_p_start = 0.0     # start with no masking
-        # self.mask_p_end   = 0.4     # end at 80% masked (tune 0.6~0.9)
-        # self.mask_warmup_steps = 2000  # steps to reach end rate
-        # self.mask_period = 50      # out of 100 batches, mask ~mask_p*100
-        # self.mask_step = 0
+        self.denoiser = DynamightDenoiser(
+            input_dim=self.input_dim,
+            hidden_dim=self.hidden_dim,
+            output_dim=self.input_dim,
+            step_emb=self.step_emb,
+            num_residual_blocks=self.num_residual_blocks,
+            num_features=self.num_features,
+            residual_block=self.residual_block,
+            dropout=self.dropout,
+            init_skip=self.init_skip,
+        )
         self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
         self.C = None
 
 
-    # def mask_prob(self, step):
-    #     t = min(1.0, step / max(1, self.mask_warmup_steps))
-    #     return self.mask_p_start + t * (self.mask_p_end - self.mask_p_start)
-
-
     def _compute_stick_breaking_weights(self, ssm):
         """Compute mixture weights using Kumaraswamy stick-breaking."""
-        B, T, _ = ssm.shape
-        
+        B, T, C = ssm.shape
+        ssm = ssm.transpose(1, 2)  # [B, C, T]
         # Kumaraswamy parameters
         a = F.softplus(self.v_a(ssm))
         b = F.softplus(self.v_b(ssm))
-        
+        a = a.permute(0, 2, 1).contiguous().view(B, T, C, self.K)  # [B,T,C,K]
+        b = b.permute(0, 2, 1).contiguous().view(B, T, C, self.K)  # [B,T,C,K]
+
+
         # Sample from Kumaraswamy distribution
         u = torch.rand_like(a)
         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)
@@ -217,8 +210,10 @@ class god_dynamight(nn.Module):
         # Stick-breaking construction
         one_minus_v = 1 - v
         cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)
-        pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
-        denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
+        denom = torch.cat([torch.ones_like(cumprod_1mv[..., :1]), cumprod_1mv[..., :-1]], dim=-1)
+        
+        #pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
+        #denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
         pi = v * denom
         pi = pi / pi.sum(dim=-1, keepdim=True)
         
@@ -235,7 +230,7 @@ class god_dynamight(nn.Module):
         Convert SSM features to latent space.
         This is a simplified version for compatibility with the original DPVAE.
         """
-        B, T, _ = ssm.shape
+        B, T, C = ssm.shape
         pi = self._compute_stick_breaking_weights(ssm)  # → [B, T, K]
 
         # 3) Gaussian heads: get μ and log σ² for each component
@@ -245,16 +240,22 @@ class god_dynamight(nn.Module):
         logvar_flat= logvar_flat.view(B, T, self.K, self.input_dim)
         logvar_flat= torch.clamp(logvar_flat, min=-32.0, max=32.0)
         std_flat   = (0.5 * logvar_flat).exp()       # → [B, T, K, latent_dim]
-
+        # z = (pi.unsqueeze(-1) * mu_flat).sum(dim=2) 
+        
         # 4) Sample component index per timestep
-        comp_idx   = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
+        #comp_idx   = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
+        comp_idx = torch.multinomial(pi.reshape(-1, self.K), 1).view(B,T,C) 
         #    expand for gather:
-        idx_expanded = comp_idx.unsqueeze(-1).unsqueeze(-1).expand(B, T, 1, self.input_dim)
-        # 5) Gather chosen μ and σ, then reparameterize
-        chosen_mu   = torch.gather(mu_flat,    2, idx_expanded).squeeze(2)  # [B,T,latent_dim]
-        chosen_std  = torch.gather(std_flat,   2, idx_expanded).squeeze(2)  # [B,T,latent_dim]
-        eps         = torch.randn_like(chosen_std)
-        z           = chosen_mu + chosen_std * eps    
+        idx = comp_idx.unsqueeze(-1)#.expand(B, T, 1, self.input_dim)
+        # # 5) Gather chosen μ and σ, then reparameterize
+        # chosen_mu   = torch.gather(mu_flat,    2, idx_expanded).squeeze(2)  # [B,T,latent_dim]
+        # chosen_std  = torch.gather(std_flat,   2, idx_expanded).squeeze(2)  # [B,T,latent_dim]
+        # eps         = torch.randn_like(chosen_std)
+        # z           = chosen_mu + chosen_std * eps    
+
+        mu_c = torch.gather(mu_flat.permute(0,1,3,2), 3, idx).squeeze(-1)            # [B,T,C]
+        sd_c = torch.gather(std_flat.permute(0,1,3,2), 3, idx).squeeze(-1)           # [B,T,C]
+        z = mu_c + sd_c * torch.randn_like(sd_c)
         return z, pi, mu_flat, logvar_flat, comp_idx
     
     def reparameterize(self, mu, logvar):
@@ -268,7 +269,7 @@ class god_dynamight(nn.Module):
             self,
             x: torch.Tensor,
             tk: Optional[torch.Tensor],
-            bxm: Optional[torch.Tensor],
+            bxm: Optional[torch.Tensor]=None,
             bym: Optional[torch.Tensor] = None
         ) -> torch.Tensor:
             """
@@ -276,8 +277,6 @@ class god_dynamight(nn.Module):
             Returns x_fore: [B, pred_len, input_dim]
             """
             z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
-            #bym = bym.view(self.C, -1, self.pred_len, self.num_features) if bym is not None else None
-            # seq = self.decoder(z.view(-1,self.pred_len,self.C), bym[0,...])
             seq = self.decoder(z, bym)
             return seq#.reshape(B, self.pred_len, C)            # last P steps
 
@@ -306,17 +305,8 @@ class god_dynamight(nn.Module):
         recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
         recon_y = self.reconstruct(batch_y, tk, bym)  # Forecast future
         recon_y_loss = F.mse_loss(recon_y, batch_y, reduction='mean')
-        # real_logits, D_real = self.discriminator(batch_y, tk, bym)
-        # fake_logits, D_fake = self.discriminator(forecast.detach(), tk, bym)
         (logits_real, logits_fake), (D_real, D_fake) = self.discriminator([batch_y, forecast.detach()], tk, bym)
         adv_loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
-        # Extract mu and logvar from the encoder output
-        # enc_k contains: z, pi, mu_flat, logvar_flat, comp_idx        
-        # Compute KL loss using the flat tensors
-        # KL divergence for each component, then average
-        # Sum over the output_dim dimension first, then average over batch and time
-        # kl = -0.5 * torch.sum(1 + logvar_flat - mu_flat.pow(2) - logvar_flat.exp(), dim=-1)  # [B, T, K]
-        # kl = torch.mean(kl)  # Average over all dimensions
         loss = forecast_loss+ recon_x_loss+recon_y_loss + adv_loss  #+ 0.002 * kl  0.3*(recon_x_loss+recon_y_loss) +
         
         loss_dict = {
@@ -329,3 +319,59 @@ class god_dynamight(nn.Module):
         
         return loss, loss_dict
  
+
+class DynamightDenoiser(FastBackbone):
+    def __init__(
+        self,
+        input_dim,
+        hidden_dim,
+        output_dim,
+        step_emb,
+        num_residual_blocks,
+        num_features,
+        residual_block="s4", 
+        dropout=0.0,
+        init_skip=True,
+        kernel_size=5,
+        causal=False,
+    ):
+        # Store additional parameters for this class
+        self.kernel_size = kernel_size
+        self.causal = causal
+        
+        # Call parent constructor with only the parameters it accepts
+        super().__init__(
+            input_dim,
+            hidden_dim,
+            output_dim,
+            step_emb,
+            num_residual_blocks,
+            num_features,
+            residual_block,
+            dropout,
+            init_skip
+        )
+
+
+    def forward(self, input, t, features=None):
+        out = super().forward(x, t, features)
+        return out
+
+
+    @torch.no_grad()
+    def sample_latent(self, shape, feats=None):
+        z = torch.randn(shape, device=self.device)
+        for i in reversed(range(T)):
+            t = torch.full((shape[0],), i, device=z.device, dtype=torch.long)
+            # DDIM update (pick only one sampler implementation)
+            noise_pred = self.denoiser(z, t, feats)
+            a_bar_t    = extract(self.alphas_cumprod, t, z.shape)
+            sqrt_a     = a_bar_t.sqrt()
+            sqrt_1a    = (1 - a_bar_t).sqrt()
+            x0_hat     = (z - sqrt_1a * noise_pred) / (sqrt_a + 1e-8)
+            if i == 0: 
+                z = x0_hat
+            else:
+                a_bar_prev = extract(self.alphas_cumprod_prev, t, z.shape)
+                z = a_bar_prev.sqrt() * x0_hat + (1 - a_bar_prev).sqrt() * noise_pred
+        return z

@@ -8,6 +8,7 @@ def _same_pad(L, k, d=1):
     pad = (k - 1) * d // 2
     return pad
 
+
 class FiLM(nn.Module):
     """Feature-wise Linear Modulation from time + optional side features."""
     def __init__(self, hidden_dim, time_dim, feat_dim=0):

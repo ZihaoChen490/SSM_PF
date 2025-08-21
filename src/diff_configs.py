@@ -9,9 +9,9 @@ def linear_beta_schedule(timesteps):
 
 residual_block_s4_backbone = {
     "input_dim": 1,
-    "hidden_dim": 128,
+    "hidden_dim": 32,
     "output_dim": 1,
-    "step_emb": 128,
+    "step_emb": 32,
     "num_residual_blocks": 3,
     "residual_block": "s4",
 }

@@ -16,8 +16,6 @@ from torch.utils.data import DataLoader
 # from src.utils.metrics import metric
 # from src.data.data_factory import data_provider
 from src.exp.exp_basic import Exp_Basic
-#from src.arch.dpad_lightning_module import DPADLightning
-#from src.utils.tools import EarlyStopping
 from src.diff_configs import residual_block_s4_backbone
 #from src.arch.dpvae import god_dynamight
 from src.arch.dpvae_enhanced import god_dynamight
@@ -132,6 +130,26 @@ def MAE(pred, true):
 
 def MSE(pred, true):
     return np.mean((pred-true)**2)
+def adjust_learning_rate(optimizer, epoch, args):
+    if args.train.lradj==1:
+        lr_adjust = {epoch: args.train.learning_rate * (0.95 ** (epoch // 1))}
+
+    elif args.train.lradj==2:
+        lr_adjust = {
+            0: 0.0001, 5: 0.0005, 10:0.001, 20: 0.0001, 30: 0.00005, 40: 0.00001
+            , 70: 0.000001
+        }
+
+    if epoch in lr_adjust.keys():
+        lr = lr_adjust[epoch]
+        for param_group in optimizer.param_groups:
+            param_group['lr'] = lr
+        print('Updating learning rate to {}'.format(lr))
+    else:
+        for param_group in optimizer.param_groups:
+            lr = param_group['lr']
+    return lr
+
 class Exp_Long_Term_Forecast(Exp_Basic):
     """Optimized long-term forecasting experiment - no more monolithic mess."""
     
@@ -146,9 +164,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
     
     def _build_model(self) -> torch.nn.Module:
         """Build model - simplified for dpvae only."""
-        
-
-
         # Backbone params with I/O from args
         backbone_params = dict(residual_block_s4_backbone)
         backbone_params["input_dim"]  = int(self.args.model.params.enc_in)
@@ -168,7 +183,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             pred_len=self.args.data.prediction_length,
             pretrain_mode=True,
         )
-
         # Hook up save_dir if the base class set it
         model.save_dir = getattr(self, "save_dir", None)
 
@@ -202,9 +216,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             timeenc = 0 if args.data.embed != 'timeF' else 1
 
             if flag == 'test':
-                shuffle_flag = False; drop_last = True; batch_size = args.data.batch_size*4
+                shuffle_flag = False; drop_last = True; batch_size = 512
             else:
-                shuffle_flag = True; drop_last = True; batch_size = 512 #args.data.batch_size 
+                shuffle_flag = True; drop_last = True; batch_size = args.data.batch_size #args.data.batch_size 
             if flag == "val":
                 batch_size = 512
             data_set = Data(
@@ -224,7 +238,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 num_workers=args.data.num_workers,
                 drop_last=drop_last
                 )
-
             return data_loader
         #return #data_provider(self.args, flag)
     
@@ -304,7 +317,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             train_loss = []
             for step, (bx,by) in enumerate(train_loader):
                 optimizer.zero_grad()
-                bx = bx.float().to(self.args.rank); by = by.float().to(self.args.rank)
+                bx = bx.float().to(self.args.rank, non_blocking=True); by = by.float().to(self.args.rank, non_blocking=True)
                 # bxm = bxm.float().to(self.args.rank) if bxm is not None else None
                 # bym = bym.float().to(self.args.rank) if bym is not None else None
                 bx = rearrange(bx, "B L C -> (B C) L 1")  # Flatten for reconstruction
@@ -312,7 +325,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
                 # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
                 loss, loss_dict = self.model(bx,by)
-                loss = loss if torch.is_tensor(loss) else loss_dict.get("total_loss", loss)
                 # backward
                 if self.args.train.use_amp:
                     scaler.scale(loss).backward()
@@ -326,6 +338,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 train_loss.append(loss.item())
                 if step % 100 == 0:
                     print(f"epoch {epoch} step {step} loss {loss.item():.4f}")
+            #lr = adjust_learning_rate(optimizer, epoch+1, self.args)
             print("Epoch: {} cost time: {}".format(epoch+1, time.time()-epoch_time))
             avg_train = np.average(train_loss)
             print(f"[epoch {epoch}] train_loss={avg_train:.4f}")
@@ -369,7 +382,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
                 # Handle optional features
                 tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
-                preds = self.model.module.forecast(bx, tk,None)  # Forecast future
+                preds = self.model.module.forecast(bx, tk)  # Forecast future
                 # Compute metrics
                 mse = F.mse_loss(preds.detach().cpu(), by.detach().cpu(), reduction="mean")
                 mae = F.l1_loss(preds.detach().cpu(), by.detach().cpu(), reduction="mean")

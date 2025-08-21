@@ -8,8 +8,6 @@ import torch.multiprocessing as mp
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple
-
 import numpy as np
 import torch
 import hydra
