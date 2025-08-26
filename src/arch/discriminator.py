@@ -1,59 +1,11 @@
 
 import torch
 import torch.nn as nn
-from src.arch.StateSpaceModel import BackboneModel
 from src.arch.fast_backbone import FastBackbone
-from torch.nn.utils import spectral_norm
-from einops import rearrange, repeat
-from src.arch.decoder import TimeSeriesTransformer
+
 # from src.arch.fast_backbone_DP import FastBackbone
 
 # Lightweight discriminator head that shares encoder backbone
-class LightweightDiscriminatorHead(nn.Module):
-    """Ultra-lightweight discriminator head that can be attached to encoder outputs"""
-    def __init__(self, input_dim, hidden_dim=32, dropout=0.1):
-        super().__init__()
-        self.input_dim = input_dim
-        self.hidden_dim = hidden_dim
-        
-        # Very lightweight classification head
-        self.classifier = nn.Sequential(
-            nn.Linear(input_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim, 2),  # Binary classification: real vs fake
-        )
-        
-    def forward(self, encoder_output, t=None, features=None):
-        """
-        Args:
-            encoder_output: [B, L, D] from encoder
-            t: time embedding (ignored in lightweight version)
-            features: additional features (ignored in lightweight version)
-        Returns:
-            logits: [B, L, 2] classification logits
-            probs: [B, L, 2] probabilities
-        """
-        B, L, D = encoder_output.shape
-        
-        # Simple global pooling + classification
-        # Option 1: Mean pooling across time dimension
-        pooled = encoder_output.mean(dim=1)  # [B, D]
-        
-        # Option 2: Max pooling across time dimension  
-        # pooled = encoder_output.max(dim=1)[0]  # [B, D]
-        
-        # Option 3: Last timestep
-        # pooled = encoder_output[:, -1, :]  # [B, D]
-        
-        # Classify
-        logits = self.classifier(pooled)  # [B, 2]
-        
-        # Expand to match expected output shape [B, L, 2]
-        logits = logits.unsqueeze(1).expand(-1, L, -1)
-        probs = torch.softmax(logits, dim=-1)
-        
-        return logits, probs
 
 
 
