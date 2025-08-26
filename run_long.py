@@ -69,6 +69,7 @@ parser.add_argument('--model_name', type=str, default='DPAD_AR')
 parser.add_argument('--RIN', default=1, type=int, help='ReVIN')
 parser.add_argument('--evaluate', type=int, default=0)
 parser.add_argument('--rank', type=int, default=0)
+parser.add_argument('--log_dir', type=str, default='./logs')
 
 
 args = parser.parse_args()
