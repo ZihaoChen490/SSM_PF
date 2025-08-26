@@ -155,7 +155,13 @@ class FastBackbone(nn.Module):
         self.init_skip = init_skip
         self.hidden_dim = hidden_dim
         self.step_embedding = SinusoidalPositionEmbeddings(step_emb)
-
+        self.cs_init = nn.Conv1d(
+            in_channels=input_dim,
+            out_channels=input_dim * hidden_dim,
+            kernel_size=1,
+            groups=input_dim,
+            bias=True
+        )
         # in/out proj
         self.input_init = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),
@@ -196,8 +202,52 @@ class FastBackbone(nn.Module):
         self.out_linear = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
             nn.SiLU(),
-            nn.Linear(hidden_dim, output_dim),
+            nn.Linear(hidden_dim, 1),
         )
+        self.out_linear_sep = nn.Linear(hidden_dim, 1)
+        # self.out_head = nn.Sequential(
+        #     nn.Linear(hidden_dim, hidden_dim),
+        #     nn.SiLU(),
+        #     nn.Linear(hidden_dim, output_dim),
+        #     nn.Linear(output_dim, 1)   # collapse further
+        # )
+    # def forward(self, input, t, features=None):
+    #     """
+    #     input:    [B,L,C]
+    #     t:        [B] or scalar long/int
+    #     features: [B,L,F] or None
+    #     """
+    #     B, L, C = input.shape
+    #     x = self.input_init(input)          # [B,L,H]
+    #     # precompute time emb once per batch
+    #     if isinstance(t, int) or (isinstance(t, torch.Tensor) and t.ndim == 0):
+    #         t = torch.full((B,), int(t), dtype=torch.long, device=input.device)
+    #     t_emb = self.time_init(self.step_embedding(t))  # [B,H]
+
+    #     # Improved time-feature projection: add features directly to hidden states
+    #     if features is not None and self.num_features and self.num_features > 0:
+    #         if self.feat_proj is None:
+    #             # Lazy init: create projection layer when first needed
+    #             self.feat_proj = nn.Linear(features.size(-1), self.hidden_dim).to(features.device)
+    #         f_h = self.feat_proj(features)  # [B,L,H] - project each time step
+    #         x = x + f_h  # Add features directly to hidden states
+    #         # For FiLM layers, we need [B,H] features - use mean pooling
+    #         f_film = f_h.mean(dim=1)  # [B,H] - average over time dimension
+    #     else:
+    #         f_film = None
+
+    #     x = x.transpose(1,2)  # [B,H,L] for convs
+    #     skips = 0
+    #     for blk in self.blocks:
+    #         x, skip = blk(x, t_emb, f_film)  # both [B,H,L]
+    #         skips = skips + skip
+
+    #     h = skips.transpose(1,2)         # [B,L,H]
+    #     out = self.out_linear(h)         # [B,L,output_dim]
+    #     if self.init_skip and out.size(-1) == C:
+    #         out = out + input
+    #     return out
+
 
     def forward(self, input, t, features=None):
         """
@@ -206,8 +256,6 @@ class FastBackbone(nn.Module):
         features: [B,L,F] or None
         """
         B, L, C = input.shape
-        x = self.input_init(input)          # [B,L,H]
-        # precompute time emb once per batch
         if isinstance(t, int) or (isinstance(t, torch.Tensor) and t.ndim == 0):
             t = torch.full((B,), int(t), dtype=torch.long, device=input.device)
         t_emb = self.time_init(self.step_embedding(t))  # [B,H]
@@ -224,14 +272,26 @@ class FastBackbone(nn.Module):
         else:
             f_film = None
 
-        x = x.transpose(1,2)  # [B,H,L] for convs
+
+        # x = self.input_init(x)          # [B,L,H]
+        x = input.transpose(1, 2).contiguous()
+        x = self.cs_init(x)  # [B,H*inC,L]
+        x = x.view(B, self.hidden_dim, C, L)
+        x = x.reshape(B * C, self.hidden_dim, L)  # [(B*C), H, L]
+        # precompute time emb once per batch
+        t_emb = t_emb.repeat_interleave(C, dim=0)
+        f_film = f_film.repeat_interleave(C, dim=0) if f_film is not None else None
+        # x = x.transpose(1,2)  # [B,H,L] for convs
         skips = 0
         for blk in self.blocks:
             x, skip = blk(x, t_emb, f_film)  # both [B,H,L]
             skips = skips + skip
 
         h = skips.transpose(1,2)         # [B,L,H]
-        out = self.out_linear(h)         # [B,L,output_dim]
+        
+        h = h.reshape(B, C, L, self.hidden_dim).transpose(1, 2)     # [B, L, C, H]
+        out = self.out_linear(h).squeeze(-1)                 # [B, L, C]  per-channel
+        #out = self.out_linear(h)         # [B,L,output_dim]
         if self.init_skip and out.size(-1) == C:
             out = out + input
         return out

@@ -265,8 +265,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # t0 = tic()
                 # bxm = bxm.float().to(self.args.rank) if bxm is not None else None
                 # bym = bym.float().to(self.args.rank) if bym is not None else None
-                bx = rearrange(bx, "B L C -> (B C) L 1")
-                by = rearrange(by, "B L C -> (B C) L 1")
+                # bx = rearrange(bx, "B L C -> (B C) L 1")
+                # by = rearrange(by, "B L C -> (B C) L 1")
                 # bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
                 # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
                 # Concatenate input
@@ -315,26 +315,27 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             self.model.train()
             epoch_time = time.time()
             train_loss = []
+            t0 = toc(t0, "train_time")
             for step, (bx,by) in enumerate(train_loader):
                 optimizer.zero_grad()
                 bx = bx.float().to(self.args.rank, non_blocking=True); by = by.float().to(self.args.rank, non_blocking=True)
                 # bxm = bxm.float().to(self.args.rank) if bxm is not None else None
                 # bym = bym.float().to(self.args.rank) if bym is not None else None
-                bx = rearrange(bx, "B L C -> (B C) L 1")  # Flatten for reconstruction
-                by = rearrange(by, "B L C -> (B C) L 1")
+                # bx = rearrange(bx, "B L C -> (B C) L 1")  # Flatten for reconstruction
+                # by = rearrange(by, "B L C -> (B C) L 1")
                 # bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
                 # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
                 loss, loss_dict = self.model(bx,by)
                 # backward
                 if self.args.train.use_amp:
                     scaler.scale(loss).backward()
-                    t0 = toc(t0, "backward")
+                    # t0 = toc(t0, "backward")
                     scaler.step(optimizer)
                     scaler.update()
                 else:
                     loss.backward()
                     optimizer.step()
-                t0 = toc(t0, "opt.step")
+                # t0 = toc(t0, "opt.step")
                 train_loss.append(loss.item())
                 if step % 100 == 0:
                     print(f"epoch {epoch} step {step} loss {loss.item():.4f}")
@@ -376,8 +377,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 bx, by = batch[0], batch[1]
                 # bxm, bym = batch[2], batch[3] if len(batch) > 2 else (None, None)
                 # C = bx.size(2)
-                bx = rearrange(bx, "B L C -> (B C) L 1")  # Flatten for reconstruction
-                by = rearrange(by, "B L C -> (B C) L 1")
+                # bx = rearrange(bx, "B L C -> (B C) L 1")  # Flatten for reconstruction
+                # by = rearrange(by, "B L C -> (B C) L 1")
                 # bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
                 # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
                 # Handle optional features
