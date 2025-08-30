@@ -5,7 +5,7 @@ import torch.nn.functional as F
 from typing import Optional
 
 from src.arch.transformer import Transformer
-from src.arch.fast_backbone import FastBackbone
+# from src.arch.fast_backbone import FastBackbone
 from src.arch.layers.SEBlock import CBAMBlock
 from src.arch.fast_backbone_DP import FastBackbone, TimeSplitBackbone
 from typing import Union, List, Tuple
@@ -168,6 +168,7 @@ class TimeSeriesTransformer(nn.Module):
         self.cbam_pre  = CBAM1D(input_size, kernel_size=cbam_kernel, ratio=cbam_ratio) if use_cbam_pre  else nn.Identity()
 
 
+
     
     def forward(
         self,
@@ -211,6 +212,25 @@ class CBAM1D(nn.Module):
         x4 = x.view(B, L, D, 1)          # [B, N=L, K=D, T=1]
         y4 = self.cbam(x4)
         return y4.view(B, L, D)
+class CBAMoverK(nn.Module):
+    """CBAM-style attention across the mixture dimension K for each (B,T,C)."""
+    def __init__(self, K, ratio=2):
+        super().__init__()
+        # channel (K) attention via squeeze-excite on K
+        hidden = max(1, K // ratio)
+        self.mlp = nn.Sequential(
+            nn.Linear(K, hidden, bias=False),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, K, bias=False),
+            nn.Sigmoid()
+        )
+        # simple spatial (over C) not strictly needed; keep component-only focus
+    def forward(self, x_btkc):  # [B,T,K,C]
+        B,T,K,C = x_btkc.shape
+        # global avg over C to summarize each component
+        s = x_btkc.mean(dim=-1)                 # [B,T,K]
+        w = self.mlp(s)                         # [B,T,K] in [0,1]
+        return x_btkc * w.unsqueeze(-1)         # gate each component per (B,T)
 
 
 # class SSM2IMF(nn.Module):
@@ -233,6 +253,7 @@ class CBAM1D(nn.Module):
 #         imf_b = self.mcd(x_bnc)                         # [B, N, K, T]
 #         imf_b = imf_b.permute(0, 3, 1, 2).contiguous()  # [B, T, C, K]
 #         return imf_b
+
 
 
 
@@ -296,18 +317,8 @@ class god_dynamight(nn.Module):
         )
         # Kumaraswamy stick-breaking parameters
         hidden_dim = max(hidden_dim, 4 * self.K)
-        # self.v_a = nn.Sequential(
-        #         nn.Linear(input_dim, hidden_dim),
-        #         nn.ReLU(),
-        #         nn.Dropout(self.dropout),
-        #         nn.Linear(hidden_dim, self.K * input_dim),
-        # )
-        # self.v_b = nn.Sequential(
-        #         nn.Linear(input_dim, hidden_dim),
-        #         nn.ReLU(),
-        #         nn.Dropout(self.dropout),
-        #         nn.Linear(hidden_dim, self.K * input_dim),
-        # )
+        hidden_dim = 512
+
         C = input_dim
         self.v_a = nn.Conv1d(in_channels=C, out_channels=C*self.K, kernel_size=1, groups=C, bias=True)
         self.v_b = nn.Conv1d(in_channels=C, out_channels=C*self.K, kernel_size=1, groups=C, bias=True)
@@ -439,22 +450,17 @@ class god_dynamight(nn.Module):
         b = F.softplus(self.v_b(ssm))
         a = a.permute(0, 2, 1).contiguous().view(B, T, C, self.K)  # [B,T,C,K]
         b = b.permute(0, 2, 1).contiguous().view(B, T, C, self.K)  # [B,T,C,K]
-
-
         # Sample from Kumaraswamy distribution
         u = torch.rand_like(a)
         v = (1 - u.pow(1.0 / b)).pow(1.0 / a)
-        
         # Stick-breaking construction
         one_minus_v = 1 - v
         cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)
         denom = torch.cat([torch.ones_like(cumprod_1mv[..., :1]), cumprod_1mv[..., :-1]], dim=-1)
-        
         #pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
         #denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
         pi = v * denom
         pi = pi / pi.sum(dim=-1, keepdim=True)
-        
         return pi
         
     def encode(self, x, t=None, features=None):
@@ -516,7 +522,9 @@ class god_dynamight(nn.Module):
         logvar_flat= self.logvar_head(ssm)           # → [B, T, K * latent_dim]
         mu_flat    = mu_flat.view(B, T, self.K, self.input_dim)
         logvar_flat= logvar_flat.view(B, T, self.K, self.input_dim)
-        logvar_flat= torch.clamp(logvar_flat, min=-32.0, max=32.0)
+        mu_flat     = self.cbam_K_mu(mu_flat)          # [B,T,K,C] gated over K
+        logvar_flat = self.cbam_K_lv(logvar_flat)
+        #logvar_flat= torch.clamp(logvar_flat, min=-32.0, max=32.0)
         std_flat   = (0.5 * logvar_flat).exp()       # → [B, T, K, latent_dim]        
         # 4) Sample component index per timestep
         #comp_idx   = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
@@ -529,16 +537,9 @@ class god_dynamight(nn.Module):
         z = mu_c + sd_c * torch.randn_like(sd_c)
         return z, pi, mu_flat, logvar_flat, comp_idx
     
-    def reparameterize(self, mu, logvar):
-        """Reparameterization trick (for compatibility)"""
-        std = torch.exp(0.5 * logvar)
-        eps = torch.randn_like(std)
-        return mu + eps * std
 
     def encode_ar(self, x, t=None, features=None):
-        B, L, C = x.shape
-        P = self.pred_len
-        CHUNK = P // self.num_pieces
+        B, L, C = x.shape        
         device = x.device
         T = self.betas.size(0)
         t_level =0 
@@ -553,7 +554,7 @@ class god_dynamight(nn.Module):
             t_const = torch.full((B,), min(T-1, int(t_level)), device=device, dtype=torch.long)
             sqrt_ab   = self._extract(self.sqrt_alphas_cumprod, t_const, s.shape)
             sqrt_1mab = self._extract(self.sqrt_one_minus_alphas_cumprod, t_const, s.shape)
-            eps_hat   = self.denoiser(s, t_const, None if features is None else features[:, L+p*CHUNK:L+(p+1)*CHUNK, :])
+            eps_hat   = self.denoiser(s, t_const, None if features is None else features[:, L+p*self.CHUNK:L+(p+1)*self.CHUNK, :])
             s         = (s - sqrt_1mab * eps_hat) / (sqrt_ab)
             # latent & decode chunk
             z_k, pi_k, mu_k, lv_k, idx_k = self.ssm_to_latent(s)                   # [B,CHUNK,...]
@@ -643,6 +644,128 @@ class god_dynamight(nn.Module):
         return loss, loss_dict
  
 
+
+    # def forecast(
+    #     self,
+    #     x: torch.Tensor,          # [B,L,C] context only
+    #     tk: Optional[torch.Tensor],
+    #     bxm: Optional[torch.Tensor] = None,   # [B,L,F] time features for past (optional)
+    #     bym: Optional[torch.Tensor] = None,   # [B,P,F] time features for future (optional)
+    #     num_pieces: int = 4,
+    #     num_steps: int = 4,
+    # ) -> torch.Tensor:
+    #     """
+    #     Inference: sample future in 'num_pieces' autoregressive chunks via T=num_steps reverse steps.
+    #     Returns y_hat: [B,P,C]
+    #     """
+    #     self._ensure_diffusion_buffers()  # creates schedule if missing
+
+    #     B, L, C = x.shape
+    #     P = self.pred_len
+
+    #     # 1) context latent → prior future latent (deterministic prior)
+    #     ssm = self.backbone(x, tk, features=bxm)                          # [B,L,C]
+    #     ssm_f_prior = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # [B,P,C]
+
+    #     # split horizon
+    #     piece_len = math.ceil(P / num_pieces)
+    #     y_chunks = []
+    #     start = 0
+
+    #     for piece_idx in range(num_pieces):
+    #         end = min(P, start + piece_len)
+    #         if start >= end: break
+
+    #         # per-piece prior
+    #         z0_prior = ssm_f_prior[:, start:end, :]            # [B,Sp,C]
+    #         Sp = z0_prior.size(1)
+
+    #         # reverse sampling (DDPM-ish) from noise
+    #         z = torch.randn_like(z0_prior)                     # start from noise
+    #         # choose a short ladder of timesteps (e.g., evenly spaced)
+    #         T = self.betas.size(0)
+    #         ts = torch.linspace(T-1, 0, steps=num_steps, device=x.device, dtype=torch.long)
+
+    #         for i in range(num_steps):
+    #             t = ts[i].repeat(B)                            # [B]
+    #             # predict noise
+    #             eps_hat = self.denoiser(z, t, features=(bym[:, start:end, :] if bym is not None else None))  # [B,Sp,C]
+
+    #             a_bar_t = self._extract(self.alphas_cumprod, t, z.shape)
+    #             sqrt_a  = a_bar_t.sqrt()
+    #             sqrt_1a = (1.0 - a_bar_t).sqrt()
+    #             # x0 estimate
+    #             x0_hat = (z - sqrt_1a * eps_hat) / (sqrt_a + 1e-8)
+
+    #             if i == num_steps - 1:
+    #                 z = x0_hat
+    #             else:
+    #                 t_prev = ts[i+1].repeat(B)
+    #                 a_bar_prev = self._extract(self.alphas_cumprod, t_prev, z.shape)
+    #                 # DDPM update
+    #                 z = a_bar_prev.sqrt() * x0_hat + (1.0 - a_bar_prev).sqrt() * eps_hat
+
+    #         # decode this piece from denoised latent
+    #         y_piece = self.decoder(z, past_time_features=(bym[:, start:end, :] if bym is not None else None))  # [B,Sp,C]
+    #         y_chunks.append(y_piece)
+    #         start = end
+
+    #     y_hat = torch.cat(y_chunks, dim=1)[:, :P, :]  # [B,P,C]
+    #     return y_hat
+
+
+
+    # def reconstruct(
+    #         self,
+    #         x: torch.Tensor,
+    #         t: Optional[torch.Tensor],
+    #         features: Optional[torch.Tensor],
+    #     ):
+    #     """
+    #     AR-style diffusion refinement over the *past* sequence, then decode.
+    #     x          : [B, L, C]
+    #     bxm        : [B, L(+...), F] or None (exogenous features)
+    #     return_latents: if True, also return (z, pi, mu, lv, idx)
+    #     """
+    #     B, L, C = x.shape
+    #     device  = x.device
+    #     CHUNK   = self.CHUNK
+    #     G       = int(L//CHUNK)  # num chunks
+    #     Td      = int(self.betas.size(0))
+
+    #     # backbone once
+    #     s_all   = self.backbone(x, t, features)                                   # [B, L, C]
+
+    #     # reshape to [B*G, CHUNK, C]
+    #     s_flat = s_all.view(B, G, CHUNK, C).reshape(B * G, CHUNK, C)
+
+    #     # per-chunk diffusion times → [B*G]
+    #     t_per_chunk = torch.full((G,), int(0.10 * (Td - 1)), dtype=torch.long, device=device)
+    #     t_flat      = t_per_chunk.unsqueeze(0).expand(B, G).reshape(-1)         # [B*G]
+
+    #     # optional feature slices for the future horizon, reshaped to [B*G, CHUNK, F]
+    #     f_flat = None
+    #     if features is not None:
+    #         f_future = features[:, L:L+P, :]                                    # [B, P, F]
+    #         F = f_future.shape[-1]
+    #         f_flat = f_future.view(B, G, CHUNK, F).reshape(B * G, CHUNK, F)     # [B*G, CHUNK, F]
+
+    #     # one light refinement at t_flat
+    #     sqrt_ab   = self._extract(self.sqrt_alphas_cumprod,           t_flat, s_flat.shape)
+    #     sqrt_1mab = self._extract(self.sqrt_one_minus_alphas_cumprod, t_flat, s_flat.shape)
+    #     eps_hat   = self.denoiser(s_flat, t_flat, f_flat)                        # [B*G, CHUNK, C]
+    #     s_clean   = (s_flat - sqrt_1mab * eps_hat) / (sqrt_ab + 1e-12)           # [B*G, CHUNK, C]
+
+    #     # latent heads (kept as-is; swap in IMF if you want)
+    #     z_k, pi_k, mu_k, lv_k, idx_k = self.ssm_to_latent(s_clean)               # [B*G, CHUNK, …]
+
+    #     # fuse back to [B, P, …]
+    #     z   = z_k.view(B, G, CHUNK, C).reshape(B, L, C)
+    #     # decode
+    #     seq = self.decoder(z, features)  # [B, P, C] for forecast (or [B, L, C] if used in reconstruct)
+    #     return seq
+
+
 class DynamightDenoiser(FastBackbone):
     def __init__(
         self,
@@ -652,11 +775,13 @@ class DynamightDenoiser(FastBackbone):
         step_emb,
         num_residual_blocks,
         num_features,
-        residual_block="s4", 
+        residual_block="dwglu", 
         dropout=0.0,
         init_skip=True,
         kernel_size=5,
         causal=False,
+            use_tree=True,
+            tree_depth=2
     ):
         # Store additional parameters for this class
         self.kernel_size = kernel_size
@@ -672,7 +797,9 @@ class DynamightDenoiser(FastBackbone):
             num_features,
             residual_block,
             dropout,
-            init_skip
+            init_skip,
+            use_tree=use_tree,
+            tree_depth=tree_depth
         )
 
 

@@ -7,8 +7,8 @@ import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
 import torch.multiprocessing as mp
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
-os.environ['MASTER_ADDR'] = 'localhost'
-os.environ['MASTER_PORT'] = '12355'
+# os.environ['MASTER_ADDR'] = 'localhost'
+# os.environ['MASTER_PORT'] = '12355'
 os.environ['TORCH_DISTRIBUTED_DEBUG'] = 'INFO'
 
 
@@ -69,6 +69,7 @@ parser.add_argument('--model_name', type=str, default='DPAD_AR')
 parser.add_argument('--RIN', default=1, type=int, help='ReVIN')
 parser.add_argument('--evaluate', type=int, default=0)
 parser.add_argument('--rank', type=int, default=0)
+parser.add_argument('--log_dir', type=str, default='./logs')
 
 
 args = parser.parse_args()

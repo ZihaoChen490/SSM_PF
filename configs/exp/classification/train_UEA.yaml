@@ -1,6 +1,7 @@
 # === Defaults & Includes ===
 # load your diffusion presets by name
 diffusion_config: diffusion_small_config
+rank: 0
 
 # === Model ===
 model:
@@ -48,6 +49,7 @@ data:
   embed: timeF
   augmentation_ratio:     0
   channel_group_size: 1
+  num_classes: 2
 # === Training ===
 train:
   max_epochs:             5000
@@ -142,3 +144,4 @@ task_name:      classification
 model_id:       UEA_96_720
 is_training:    1
 seed:           42
+train_epochs: 40

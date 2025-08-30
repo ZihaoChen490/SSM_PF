@@ -25,7 +25,7 @@ model:
     
 num_features: 5
 num_channels: 1
-
+rank: None
 # === Data ===
 data:
   root_path:              ./temp/datasets/electricity
