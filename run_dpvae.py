@@ -18,8 +18,8 @@ from src.exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
 
 # Set environment variables for multiprocessing
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
-os.environ['MASTER_ADDR'] = 'localhost'
-os.environ['MASTER_PORT'] = '12345'
+# os.environ['MASTER_ADDR'] = 'localhost'
+# os.environ['MASTER_PORT'] = '12345'
 os.environ['TORCH_DISTRIBUTED_DEBUG'] = 'INFO'
 
 # Constants

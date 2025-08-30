@@ -9,7 +9,6 @@ from src.arch.discriminator import DynamightDisciminator
 from src.arch.denoiser import DynamightDenoiser
 from src.arch.decoder import TimeSeriesTransformer
 from src.arch.encoder import  DPVAEEncoder
-from src.diff_configs import encoder_default_kwargs
 
 
 def extract(tensor, timestep, shape):

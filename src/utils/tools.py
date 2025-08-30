@@ -4,6 +4,10 @@ import numpy as np
 import torch
 import matplotlib.pyplot as plt
 
+
+def cal_accuracy(y_pred, y_true):
+    return np.mean(y_pred == y_true)
+
 def save_model(epoch, lr, model, model_dir, model_name='pems08', horizon=12):
     if model_dir is None:
         return

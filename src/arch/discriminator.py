@@ -1,7 +1,7 @@
 
 import torch
 import torch.nn as nn
-from src.arch.fast_backbone import FastBackbone
+from src.arch.fast_backbone_DP import FastBackbone
 
 # from src.arch.fast_backbone_DP import FastBackbone
 
@@ -62,6 +62,8 @@ class DynamightDisciminator(FastBackbone):
         residual_block="s4",
         dropout=0.0,
         init_skip=True,
+        use_tree=False,
+        tree_depth=2
     ):
         super().__init__(
             input_dim,
@@ -73,6 +75,8 @@ class DynamightDisciminator(FastBackbone):
             residual_block,
             dropout,
             init_skip,
+            use_tree=use_tree,
+            tree_depth=tree_depth
         )
         self.class_linear = nn.Linear(output_dim, 2)
         self.class_activation = nn.Softmax(dim=-1)

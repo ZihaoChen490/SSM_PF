@@ -122,5 +122,66 @@ class DynamightDenoiser(BackboneModel):
     #         out = out + input_sep  # Shapes must match: both [B * C, L, 1]
         
     #     return out.reshape(B, -1, C )
-    
-    
+import torch.nn as nn
+from src.arch.StateSpaceModel import SinusoidalPositionEmbeddings
+class TinyDenoiser(nn.Module):
+    """
+    Super-cheap denoiser for x_t in [B, P, C]:
+      eps_hat = gamma(t, feats) * x_t + beta(t, feats)
+    No convs; per-channel FiLM predicted from timestep (and optional pooled features).
+    """
+    def __init__(self, num_channels, step_emb_dim=64, feat_dim=0, hidden=128):
+        super().__init__()
+        self.num_channels = num_channels
+
+        # sinusoidal t-embedding -> small MLP
+        self.t_embed = SinusoidalPositionEmbeddings(step_emb_dim)
+        self.t_mlp = nn.Sequential(
+            nn.Linear(step_emb_dim, hidden),
+            nn.SiLU(),
+            nn.Linear(hidden, hidden),
+            nn.SiLU(),
+        )
+
+        # optional features: mean-pool over time, then 2-layer MLP to hidden
+        self.use_feats = feat_dim > 0
+        if self.use_feats:
+            self.f_mlp = nn.Sequential(
+                nn.Linear(feat_dim, hidden),
+                nn.SiLU(),
+                nn.Linear(hidden, hidden),
+                nn.SiLU(),
+            )
+
+        # project hidden -> (gamma, beta) per channel
+        self.head = nn.Linear(hidden, 2 * num_channels)
+
+        # init gamma near 0 to start as pure shift (stable)
+        with torch.no_grad():
+            self.head.weight.mul_(0.01)
+            self.head.bias.zero_()
+
+    def forward(self, x_t, t, feats=None):
+        """
+        x_t:   [B, P, C]   (noisy signal in diffusion space)
+        t:     [B] or scalar long
+        feats: [B, P, F] or None   (optional time features for conditioning)
+        """
+        B, P, C = x_t.shape
+        if isinstance(t, int) or (isinstance(t, torch.Tensor) and t.ndim == 0):
+            t = torch.full((B,), int(t), dtype=torch.long, device=x_t.device)
+
+        # time embedding -> [B, H]
+        h = self.t_mlp(self.t_embed(t))  # [B, hidden]
+
+        # optional feature conditioning: mean-pool over time first
+        if self.use_feats and feats is not None:
+            f = feats.mean(dim=1)        # [B, F]
+            h = h + self.f_mlp(f)        # simple fusion
+
+        gb = self.head(h)                # [B, 2C]
+        gamma, beta = gb.chunk(2, dim=-1)  # [B,C], [B,C]
+
+        # broadcast over time P
+        eps_hat = gamma[:, None, :] * x_t + beta[:, None, :]
+        return eps_hat

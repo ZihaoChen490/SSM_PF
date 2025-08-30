@@ -19,7 +19,6 @@ from src.exp.exp_basic import Exp_Basic
 from src.diff_configs import residual_block_s4_backbone
 #from src.arch.dpvae import god_dynamight
 from src.arch.dpvae_enhanced import god_dynamight
-from einops import rearrange, repeat
 # Constants - no more magic strings scattered everywhere
 MODES = {
     'pretrain': 'pretrain',
@@ -211,16 +210,16 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 'exchange':Dataset_Custom,
                 'illness':Dataset_Custom
             }
-            data = "custom" if args.data.dataset in {"traffic", "weather2", "electricity", "weather", "exchange_rate"} else args.data.dataset        
-            Data = data_dict[data]
+            # data = "Dataset_Custom" if args.data.dataset in {"traffic", "weather2", "electricity", "weather", "exchange_rate"} else args.data.dataset
+            Data = data_dict[args.data.dataset]
             timeenc = 0 if args.data.embed != 'timeF' else 1
 
             if flag == 'test':
-                shuffle_flag = False; drop_last = True; batch_size = 512
+                shuffle_flag = False; drop_last = True; batch_size = 256
             else:
                 shuffle_flag = True; drop_last = True; batch_size = args.data.batch_size #args.data.batch_size 
             if flag == "val":
-                batch_size = 512
+                batch_size = 256
             data_set = Data(
                 root_path=args.data.root_path,
                 data_path=args.data.data_path,

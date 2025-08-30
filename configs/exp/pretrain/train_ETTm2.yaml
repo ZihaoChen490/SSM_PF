@@ -27,7 +27,7 @@ model:
 
 num_features: 5
 num_channels: 1
-
+rank: 0
 # === Data ===
 data:
   root_path:              ./temp/datasets/ETT-small
