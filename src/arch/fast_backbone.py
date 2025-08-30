@@ -1,7 +1,28 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from src.arch.StateSpaceModel import SinusoidalPositionEmbeddings
+import math
+class SinusoidalPositionEmbeddings(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+        self.dim = dim
+
+    def forward(self, time):
+        device = time.device
+        #print(f"[Sinusoidal] time tensor dtype: {time.dtype}")
+        half_dim = self.dim // 2
+        embeddings = math.log(10000) / (half_dim - 1)
+        embeddings = torch.exp(
+            torch.arange(half_dim, device=device) * -embeddings   )
+        #print(f"[Sinusoidal] freq tensor dtype: {embeddings.dtype}")
+
+        embeddings = time[:, None] * embeddings[None, :]
+        #print(f"[Sinusoidal] scaled embeddings dtype: {embeddings.dtype}")
+
+        embeddings = torch.cat((embeddings.sin(), embeddings.cos()), dim=-1)
+        #print(f"[Sinusoidal] output dtype: {embeddings.dtype}")
+
+        return embeddings
 
 def _same_pad(L, k, d=1):
     # same-length padding for causal=False
@@ -186,7 +207,7 @@ class FastBackbone(nn.Module):
         for i in range(num_residual_blocks):
             dilations.append(d)
             d = d * 2
-            if d > 8: d = 1
+            if d > 2**7: d = 1
         for d in dilations:
             if residual_block == "dwglu":
                 blk = DWConvGLUBlock(hidden_dim, kernel_size=kernel_size, dilation=d,
@@ -205,48 +226,6 @@ class FastBackbone(nn.Module):
             nn.Linear(hidden_dim, 1),
         )
         self.out_linear_sep = nn.Linear(hidden_dim, 1)
-        # self.out_head = nn.Sequential(
-        #     nn.Linear(hidden_dim, hidden_dim),
-        #     nn.SiLU(),
-        #     nn.Linear(hidden_dim, output_dim),
-        #     nn.Linear(output_dim, 1)   # collapse further
-        # )
-    # def forward(self, input, t, features=None):
-    #     """
-    #     input:    [B,L,C]
-    #     t:        [B] or scalar long/int
-    #     features: [B,L,F] or None
-    #     """
-    #     B, L, C = input.shape
-    #     x = self.input_init(input)          # [B,L,H]
-    #     # precompute time emb once per batch
-    #     if isinstance(t, int) or (isinstance(t, torch.Tensor) and t.ndim == 0):
-    #         t = torch.full((B,), int(t), dtype=torch.long, device=input.device)
-    #     t_emb = self.time_init(self.step_embedding(t))  # [B,H]
-
-    #     # Improved time-feature projection: add features directly to hidden states
-    #     if features is not None and self.num_features and self.num_features > 0:
-    #         if self.feat_proj is None:
-    #             # Lazy init: create projection layer when first needed
-    #             self.feat_proj = nn.Linear(features.size(-1), self.hidden_dim).to(features.device)
-    #         f_h = self.feat_proj(features)  # [B,L,H] - project each time step
-    #         x = x + f_h  # Add features directly to hidden states
-    #         # For FiLM layers, we need [B,H] features - use mean pooling
-    #         f_film = f_h.mean(dim=1)  # [B,H] - average over time dimension
-    #     else:
-    #         f_film = None
-
-    #     x = x.transpose(1,2)  # [B,H,L] for convs
-    #     skips = 0
-    #     for blk in self.blocks:
-    #         x, skip = blk(x, t_emb, f_film)  # both [B,H,L]
-    #         skips = skips + skip
-
-    #     h = skips.transpose(1,2)         # [B,L,H]
-    #     out = self.out_linear(h)         # [B,L,output_dim]
-    #     if self.init_skip and out.size(-1) == C:
-    #         out = out + input
-    #     return out
 
 
     def forward(self, input, t, features=None):
@@ -295,3 +274,179 @@ class FastBackbone(nn.Module):
         if self.init_skip and out.size(-1) == C:
             out = out + input
         return out
+
+
+        # self.out_head = nn.Sequential(
+        #     nn.Linear(hidden_dim, hidden_dim),
+        #     nn.SiLU(),
+        #     nn.Linear(hidden_dim, output_dim),
+        #     nn.Linear(output_dim, 1)   # collapse further
+        # )
+    # def forward(self, input, t, features=None):
+    #     """
+    #     input:    [B,L,C]
+    #     t:        [B] or scalar long/int
+    #     features: [B,L,F] or None
+    #     """
+    #     B, L, C = input.shape
+    #     x = self.input_init(input)          # [B,L,H]
+    #     # precompute time emb once per batch
+    #     if isinstance(t, int) or (isinstance(t, torch.Tensor) and t.ndim == 0):
+    #         t = torch.full((B,), int(t), dtype=torch.long, device=input.device)
+    #     t_emb = self.time_init(self.step_embedding(t))  # [B,H]
+
+    #     # Improved time-feature projection: add features directly to hidden states
+    #     if features is not None and self.num_features and self.num_features > 0:
+    #         if self.feat_proj is None:
+    #             # Lazy init: create projection layer when first needed
+    #             self.feat_proj = nn.Linear(features.size(-1), self.hidden_dim).to(features.device)
+    #         f_h = self.feat_proj(features)  # [B,L,H] - project each time step
+    #         x = x + f_h  # Add features directly to hidden states
+    #         # For FiLM layers, we need [B,H] features - use mean pooling
+    #         f_film = f_h.mean(dim=1)  # [B,H] - average over time dimension
+    #     else:
+    #         f_film = None
+
+    #     x = x.transpose(1,2)  # [B,H,L] for convs
+    #     skips = 0
+    #     for blk in self.blocks:
+    #         x, skip = blk(x, t_emb, f_film)  # both [B,H,L]
+    #         skips = skips + skip
+
+    #     h = skips.transpose(1,2)         # [B,L,H]
+    #     out = self.out_linear(h)         # [B,L,output_dim]
+    #     if self.init_skip and out.size(-1) == C:
+    #         out = out + input
+    #     return out
+
+
+from src.arch.s4 import S4
+
+class S4Layer(nn.Module):
+    def __init__(
+        self,
+        d_model,
+        dropout=0.0,
+    ):
+        super().__init__()
+        self.layer = S4( d_model=d_model,
+            d_state=128,
+            bidirectional=True,
+            dropout=dropout,
+            transposed=True,
+            postact=None,
+        )
+        self.norm = nn.LayerNorm(d_model)
+        self.dropout = (
+            nn.Dropout1d(dropout) if dropout > 0.0 else nn.Identity()
+        )
+
+    def forward(self, x):
+        """
+        Input x is shape (B, d_input, L)
+        """
+        z = x
+        # Prenorm
+        z = self.norm(z.transpose(-1, -2)).transpose(-1, -2)
+        # Apply layer: we ignore the state input and output for training
+        z, _ = self.layer(z)
+        # Dropout on the output of the layer
+        z = self.dropout(z)
+        # Residual connection
+        x = z + x
+        return x, None
+
+    def default_state(self, *args, **kwargs):
+        return self.layer.default_state(*args, **kwargs)
+
+    def step(self, x, state, **kwargs):
+        z = x
+        # Prenorm
+        z = self.norm(z.transpose(-1, -2)).transpose(-1, -2)
+        # Apply layer
+        z, state = self.layer.step(z, state, **kwargs)
+        # Residual connection
+        x = z + x
+        return x, state
+
+class S4Block(nn.Module):
+    def __init__(self, d_model, dropout=0.0, expand=2, num_features=0):
+        super().__init__()
+        self.s4block = S4Layer(d_model, dropout=dropout)
+
+        self.time_linear = nn.Linear(d_model, d_model)
+        self.tanh = nn.Tanh()
+        self.sigm = nn.Sigmoid()
+        self.out_linear1 = nn.Conv1d(
+            in_channels=d_model, out_channels=d_model, kernel_size=1
+        )
+        self.out_linear2 = nn.Conv1d(
+            in_channels=d_model, out_channels=d_model, kernel_size=1
+        )
+        self.feature_encoder = nn.Conv1d(num_features, d_model, kernel_size=1)
+
+    def forward(self, x, t=None, features=None):
+        out, _ = self.s4block(x)
+        if features is not None:
+            out = out + self.feature_encoder(features)
+        out = self.tanh(out) * self.sigm(out)
+        out1 = self.out_linear1(out)
+        out2 = self.out_linear2(out)
+        return out1 + x, out2
+
+
+class BackboneModel(nn.Module):
+    def __init__(
+        self,
+        input_dim,
+        hidden_dim,
+        output_dim,
+        step_emb,
+        num_residual_blocks,
+        num_features,
+        residual_block="s4",
+        dropout=0.0,
+        init_skip=True,
+    ):
+        super().__init__()
+        if residual_block == "s4":
+            residual_block = S4Block
+        else:
+            raise ValueError(f"Unknown residual block {residual_block}")
+        self.input_init = nn.Sequential(
+            nn.Linear(input_dim, hidden_dim),
+            nn.ReLU(),
+        )
+
+        self.out_linear = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, output_dim),
+        )
+        residual_blocks = []
+        for i in range(num_residual_blocks):
+            residual_blocks.append(
+                residual_block(
+                    hidden_dim, num_features=num_features, dropout=dropout
+                )
+            )
+        self.residual_blocks = nn.ModuleList(residual_blocks)
+        self.init_skip = init_skip
+
+    def forward(self, input, t=None, features=None):
+        x = self.input_init(input)  # B, L ,C
+        x = x.transpose(-1, -2)
+        if features is not None:
+            features = features.transpose(-1, -2)
+        skips = []
+        for layer in self.residual_blocks:
+            x, skip = layer(x, t, features)
+            skips.append(skip)
+
+        skip = torch.stack(skips).sum(0)
+        skip = skip.transpose(-1, -2)
+        out = self.out_linear(skip)
+        if self.init_skip:
+            out = out + input
+        return out
+    

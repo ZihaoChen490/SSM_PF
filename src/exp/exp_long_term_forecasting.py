@@ -16,7 +16,6 @@ from torch.utils.data import DataLoader
 # from src.utils.metrics import metric
 # from src.data.data_factory import data_provider
 from src.exp.exp_basic import Exp_Basic
-from src.diff_configs import residual_block_s4_backbone
 #from src.arch.dpvae import god_dynamight
 from src.arch.dpvae_enhanced import god_dynamight
 from einops import rearrange, repeat
@@ -39,6 +38,14 @@ DIFFUSION_MODES = {
     'no_latent': 'no_latent'
 }
 
+residual_block_s4_backbone = {
+    "input_dim": 7,
+    "hidden_dim": 32,
+    "output_dim": 7,
+    "step_emb": 32,
+    "num_residual_blocks": 5,
+    "residual_block": "s4",
+}
 
 #         # Checkpointing (rank-0 only)
 # def is_dist():

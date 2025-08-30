@@ -8,11 +8,11 @@ def linear_beta_schedule(timesteps):
     return torch.linspace(beta_start, beta_end, timesteps)
 
 residual_block_s4_backbone = {
-    "input_dim": 1,
+    "input_dim": 7,
     "hidden_dim": 32,
-    "output_dim": 1,
+    "output_dim": 7,
     "step_emb": 32,
-    "num_residual_blocks": 3,
+    "num_residual_blocks": 5,
     "residual_block": "s4",
 }
 
