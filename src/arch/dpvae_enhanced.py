@@ -233,28 +233,98 @@ class CBAMoverK(nn.Module):
         return x_btkc * w.unsqueeze(-1)         # gate each component per (B,T)
 
 
-# class SSM2IMF(nn.Module):
+class CBAM_K_Mu(nn.Module):
+    """
+    Gating over mixture axis K for mu.
+    x: [B, T, K, C]  -> gate: [B, T, 1, C]
+    """
+    def __init__(self, channels_c: int, reduction: int = 4):
+        super().__init__()
+        hidden = max(1, channels_c // reduction)
+        self.mlp = nn.Sequential(
+            nn.Linear(channels_c, hidden, bias=False),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, channels_c, bias=False),
+            nn.Sigmoid(),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: [B, T, K, C]
+        # statistics over K
+        avg = x.mean(dim=2)            # [B, T, C]
+        mx  = x.amax(dim=2)            # [B, T, C]
+        attn = self.mlp(avg) + self.mlp(mx)     # [B, T, C]
+        attn = torch.clamp(attn, 0.0, 1.0).unsqueeze(2)   # [B, T, 1, C]
+        return x * attn
+
+
+class CBAM_K_Lv(nn.Module):
+    """Same as CBAM_K_Mu, kept separate for ablations/logging."""
+    def __init__(self, channels_c: int, reduction: int = 4):
+        super().__init__()
+        hidden = max(1, channels_c // reduction)
+        self.mlp = nn.Sequential(
+            nn.Linear(channels_c, hidden, bias=False),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, channels_c, bias=False),
+            nn.Sigmoid(),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        avg = x.mean(dim=2)    # [B, T, C]
+        mx  = x.amax(dim=2)    # [B, T, C]
+        attn = self.mlp(avg) + self.mlp(mx)
+        attn = torch.clamp(attn, 0.0, 1.0).unsqueeze(2)  # [B, T, 1, C]
+        return x * attn
+# class CBAM_K_Mu(nn.Module):
 #     """
-#     Wraps your MCD to decompose an SSM tensor [B, T, C] into IMFs.
-#     Returns [B, T, C, K_IMP].
+#     CBAM-style gating over mixture component dim K for mu.
+#     Input:  [B, T, K, C]
+#     Output: same shape, but values gated along K.
 #     """
-#     def __init__(self, K_IMP: int, kernel_size: int = 5, soft_max: bool = True, beta: float = 20.0):
+#     def __init__(self, channels, reduction=4):
 #         super().__init__()
-#         self.mcd = MCD(K_IMP=K_IMP, kernel_size=kernel_size, soft_max=soft_max, beta=beta)
+#         self.avg_pool = nn.AdaptiveAvgPool2d((None, 1))   # pool over K
+#         self.max_pool = nn.AdaptiveMaxPool2d((None, 1))
+#         self.fc = nn.Sequential(
+#             nn.Linear(channels, channels // reduction, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.Linear(channels // reduction, channels, bias=False)
+#         )
+#         self.sigmoid = nn.Sigmoid()
 
-#     @torch.no_grad()  # remove this if you want gradients through morphology
-#     def forward(self, ssm: torch.Tensor) -> torch.Tensor:
-#         """
-#         ssm: [B, T, C]
-#         returns imf_bands: [B, T, C, K_IMP]
-#         """
-#         B, T, C = ssm.shape
-#         x_bnc = ssm.permute(0, 2, 1).contiguous()       # [B, N=C, T]
-#         imf_b = self.mcd(x_bnc)                         # [B, N, K, T]
-#         imf_b = imf_b.permute(0, 3, 1, 2).contiguous()  # [B, T, C, K]
-#         return imf_b
+#     def forward(self, x):
+#         # x: [B, T, K, C]
+#         B, T, K, C = x.shape
+#         # channel attention across K
+#         avg_out = self.fc(self.avg_pool(x).squeeze(-2))  # [B,T,1,C]→[B,T,C]
+#         max_out = self.fc(self.max_pool(x).squeeze(-2))
+#         attn = self.sigmoid(avg_out + max_out).unsqueeze(-2)  # [B,T,1,C]
+#         return x * attn.expand_as(x)
 
 
+# class CBAM_K_Lv(nn.Module):
+#     """
+#     CBAM-style gating over mixture component dim K for logvar.
+#     Identical to mu version but kept separate for clarity.
+#     """
+#     def __init__(self, channels, reduction=4):
+#         super().__init__()
+#         self.avg_pool = nn.AdaptiveAvgPool2d((None, 1))
+#         self.max_pool = nn.AdaptiveMaxPool2d((None, 1))
+#         self.fc = nn.Sequential(
+#             nn.Linear(channels, channels // reduction, bias=False),
+#             nn.ReLU(inplace=True),
+#             nn.Linear(channels // reduction, channels, bias=False)
+#         )
+#         self.sigmoid = nn.Sigmoid()
+
+#     def forward(self, x):
+#         B, T, K, C = x.shape
+#         avg_out = self.fc(self.avg_pool(x).squeeze(-2))
+#         max_out = self.fc(self.max_pool(x).squeeze(-2))
+#         attn = self.sigmoid(avg_out + max_out).unsqueeze(-2)
+#         return x * attn.expand_as(x)
 
 
 class god_dynamight(nn.Module):
@@ -342,18 +412,18 @@ class god_dynamight(nn.Module):
             nn.Linear(hidden_dim,  self.K * input_dim),
         )
         # 3) Transformer Decoder: autoregressive sequence decoder
-        # self.decoder = TimeSeriesTransformer(
-        #     input_size=self.output_dim,
-        #     output_size=self.output_dim,
-        #     context_length=self.seq_len,
-        #     prediction_length=self.pred_len,
-        #     latent_dim=self.latent_dim,
-        #     depth=1,
-        #     heads=12,
-        #     mlp_dim=128,
-        #     dropout=0.2,
-        #     num_time_features=self.num_features,
-        # )
+        self.decoder = TimeSeriesTransformer(
+            input_size=self.output_dim,
+            output_size=self.output_dim,
+            context_length=self.seq_len,
+            prediction_length=self.pred_len,
+            latent_dim=self.latent_dim,
+            depth=1,
+            heads=12,
+            mlp_dim=128,
+            dropout=0.2,
+            num_time_features=self.num_features,
+        )
         # self.discriminator = DynamightDisciminatorTSB(
         #     input_dim=self.input_dim,
         #     hidden_dim=self.hidden_dim,
@@ -398,6 +468,8 @@ class god_dynamight(nn.Module):
         #     schedule="linear",   # or "cosine"
         # )
         self.num_pieces =4
+        self.cbam_K_mu = CBAM_K_Mu(C,reduction=4)
+        self.cbam_K_lv = CBAM_K_Lv(C,reduction=4)
 
     def _init_diffusion(self, timesteps: int, beta_start: float = 1e-4, beta_end: float = 2e-2, schedule: str = "linear"):
         # choose schedule
@@ -468,7 +540,6 @@ class god_dynamight(nn.Module):
     def encode(self, x, t=None, features=None):
         ssm = self.backbone(x, t, features)        # → [B, T, output_dim]
         ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
-        # IMF-mixed feature to feed Gaussian heads (expect [B,T,C])
         z, pi, mu_flat, logvar_flat, comp_idx = self.ssm_to_latent(ssm_f)  # → [B, T, K * latent_dim]
         return z, pi, mu_flat, logvar_flat, comp_idx
     
@@ -571,7 +642,7 @@ class god_dynamight(nn.Module):
     def forecast(
             self,
             x: torch.Tensor,
-            tk: Optional[torch.Tensor],
+            tk: Optional[torch.Tensor]=None,
             bxm: Optional[torch.Tensor]=None,
             bym: Optional[torch.Tensor] = None
         ) -> torch.Tensor:
@@ -579,11 +650,11 @@ class god_dynamight(nn.Module):
             Generate only the future horizon from pooled latent z.
             Returns x_fore: [B, pred_len, input_dim]
             """
-            #ssm = self.backbone(x, None, bxm)        # → [B, T, output_dim]
-            #ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
+            # ssm = self.backbone(x, None, bxm)        # → [B, T, output_dim]
+            # ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
             z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
-            # seq = self.decoder(z, bym)
-            return z #.reshape(B, self.pred_len, C)            # last P steps
+            #seq = self.decoder(z, bym)
+            return z#seq#.reshape(B, self.pred_len, C)            # last P steps
 
     def reconstruct(
             self,
@@ -596,7 +667,7 @@ class god_dynamight(nn.Module):
             # pi_imf = self._compute_stick_breaking_weights(ssm, imf_bands=bands, mode="imf", tau=1.0)  # [B,T,C,K]
             z, _, _, _, _ = self.ssm_to_latent(ssm)#, pi_imf)  # [B, seq_len, latent_dim]
             # seq = self.decoder(z, bxm)  # [B, seq_len, input_dim]
-            return z #.view(-1, seq_len, 1)  # reconstruct full sequence
+            return z #seq#.view(-1, seq_len, 1)  # reconstruct full sequence
 
     def forward(self, batch_x, batch_y, bxm=None, bym=None):
         """Pretrain forward pass with proper feature extraction and masking"""
