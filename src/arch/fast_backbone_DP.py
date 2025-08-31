@@ -1,11 +1,8 @@
-# fast_backbone_selective.py
-# Lightweight FastBackbone with DP-style selective routing.
-# Keeps your original forward signature and block behavior.
-# Recommended defaults: selective=True, K_branches=2, router_topk=1.
+import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from src.arch.StateSpaceModel import SinusoidalPositionEmbeddings
+
 
 def _same_pad(L, k, d=1):
     # same-length padding for causal=False
@@ -299,10 +296,6 @@ class TCNBlock(nn.Module):
 #         if self.init_skip and out.size(-1) == C:
 #             out = out + input
 #         return out
-import math
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
 
 def _same_pad(in_len, k, d):  # same as your helper
     return (k - 1) * d // 2
@@ -380,15 +373,6 @@ class ChannelTree(nn.Module):
 def _same_pad_1d(k, d=1):
     return (k - 1) * d // 2
 
-def _linear_crossfade(n_left, n_right, device):
-    """
-    Triangular crossfade weights for overlapped stitch.
-    Returns wL [OL], wR [OL] with wL + wR = 1.
-    """
-    t = torch.linspace(0, 1, steps=min(n_left, n_right), device=device)
-    wL = 1.0 - t
-    wR = t
-    return wL, wR
 
 # ---------- leaf: cheap per-channel block ----------
 

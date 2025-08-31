@@ -18,6 +18,8 @@ from torch.utils.data import DataLoader
 from src.exp.exp_basic import Exp_Basic
 #from src.arch.dpvae import god_dynamight
 from src.arch.dpvae_enhanced import god_dynamight
+from src.utils.tools import EarlyStopping
+
 # Constants - no more magic strings scattered everywhere
 MODES = {
     'pretrain': 'pretrain',
@@ -277,8 +279,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
                 # Concatenate input
                 # Encode & decode
-                tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
-                preds = self.model.module.forecast(bx, tk)  # Forecast future
+                # tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
+                preds = self.model.module.forecast(bx, None)  # Forecast future
                 #recon_x = self.model.module.reconstruct(bx, tk, bxm)  # Forecast future
                 #recon_y = self.model.module.reconstruct(by, tk, bym)  # Forecast future
                 #recon_mse = F.mse_loss(recon_x, bx, reduction="mean") + F.mse_loss(recon_y, by, reduction="mean")
@@ -311,6 +313,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         C = batch.size(2)
         self.model.module.C = C  # Get C from first batch
         optimizer = torch.optim.Adam(self.model.parameters(), lr=self.args.train.learning_rate)
+        early_stopping = EarlyStopping(patience=self.args.train.patience, verbose=True, delta=0.0002)
         # amp_enabled = use_fp16 or use_bf16
         if self.args.train.use_amp:
             scaler      = torch.cuda.amp.GradScaler()  # bf16 doesn't need scaling
@@ -355,6 +358,12 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             test_mse,test_mae = self.test(test_loader, mode=mode)
             print(f"[epoch {epoch}] test_mse={test_mse:.4f}, test_mae={test_mae:.4f}")
             t0 = toc(t0, "validation_time")
+            early_stopping(avg_val, self.model, self.save_dir)
+            # early_stopping(test_loss, self.model, path)
+            if early_stopping.early_stop:
+                print("Early stopping")
+                break
+
         best = self.save_dir / f"best_model.pth"
         torch.save({
             "epoch": epoch,
@@ -388,8 +397,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
                 # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
                 # Handle optional features
-                tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
-                preds = self.model.module.forecast(bx, tk)  # Forecast future
+                # tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
+                preds = self.model.module.forecast(bx, None)  # Forecast future
                 # Compute metrics
                 mse = F.mse_loss(preds.detach().cpu(), by.detach().cpu(), reduction="mean")
                 mae = F.l1_loss(preds.detach().cpu(), by.detach().cpu(), reduction="mean")

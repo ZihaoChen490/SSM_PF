@@ -143,4 +143,3 @@ task_name:      long_term_forecast
 model_id:       ETTh2_96_720
 is_training:    1
 seed:           42
-rank:           0
