@@ -280,7 +280,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # Concatenate input
                 # Encode & decode
                 # tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
-                preds = self.model.module.forecast(bx, None)  # Forecast future
+                preds = self.model.module.forecast(bx)  # Forecast future
                 #recon_x = self.model.module.reconstruct(bx, tk, bxm)  # Forecast future
                 #recon_y = self.model.module.reconstruct(by, tk, bym)  # Forecast future
                 #recon_mse = F.mse_loss(recon_x, bx, reduction="mean") + F.mse_loss(recon_y, by, reduction="mean")
@@ -397,8 +397,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
                 # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
                 # Handle optional features
-                # tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
-                preds = self.model.module.forecast(bx, None)  # Forecast future
+                #tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
+                preds = self.model.module.forecast(bx)  # Forecast future
                 # Compute metrics
                 mse = F.mse_loss(preds.detach().cpu(), by.detach().cpu(), reduction="mean")
                 mae = F.l1_loss(preds.detach().cpu(), by.detach().cpu(), reduction="mean")
