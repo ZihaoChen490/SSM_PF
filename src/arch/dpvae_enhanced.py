@@ -303,16 +303,18 @@ class god_dynamight(nn.Module):
         # Import proper components        
         # 1) Backbone: the core SSM feature extractor
         self.residual_block = "dwglu"
-        self.backbone = TimeSplitBackbone(
+        self.backbone = FastBackbone(
             input_dim=self.input_dim,
             hidden_dim=self.hidden_dim,
             output_dim=self.input_dim,
+            step_emb = self.step_emb,
+            num_residual_blocks=self.num_residual_blocks,
             num_features=self.num_features,
             dropout=self.dropout,
             init_skip=self.init_skip,
             tree_depth=2,     # try 2–3 for ETTx
-            leaf_kernel=7,
-            overlap=8,
+            # leaf_kernel=7,
+            # overlap=8,
             causal=False,
         )
         # Kumaraswamy stick-breaking parameters
@@ -327,42 +329,42 @@ class god_dynamight(nn.Module):
         self.latent_projection = nn.Linear(input_dim, latent_dim)
         
         # Gaussian parameter heads
-        # self.mu_head = nn.Sequential(
-        #         nn.Linear(input_dim, hidden_dim),
-        #         nn.ReLU(),
-        #         nn.Dropout(self.dropout),
-        #         nn.Linear(hidden_dim,  self.K * input_dim),
-        # )
-        # self.logvar_head = nn.Sequential(
-        #     nn.Linear(input_dim, hidden_dim),
-        #     nn.ReLU(),
-        #     nn.Dropout(self.dropout),
-        #     nn.Linear(hidden_dim,  self.K * input_dim),
-        # )
+        self.mu_head = nn.Sequential(
+                nn.Linear(input_dim, hidden_dim),
+                nn.ReLU(),
+                nn.Dropout(self.dropout),
+                nn.Linear(hidden_dim,  self.K * input_dim),
+        )
+        self.logvar_head = nn.Sequential(
+            nn.Linear(input_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Dropout(self.dropout),
+            nn.Linear(hidden_dim,  self.K * input_dim),
+        )
         # 3) Transformer Decoder: autoregressive sequence decoder
-        self.decoder = TimeSeriesTransformer(
-            input_size=self.output_dim,
-            output_size=self.output_dim,
-            context_length=self.seq_len,
-            prediction_length=self.pred_len,
-            latent_dim=self.latent_dim,
-            depth=1,
-            heads=12,
-            mlp_dim=128,
-            dropout=0.2,
-            num_time_features=self.num_features,
-        )
-        self.discriminator = DynamightDisciminatorTSB(
-            input_dim=self.input_dim,
-            hidden_dim=self.hidden_dim,
-            num_features=self.num_features,
-            dropout=self.dropout,
-            init_skip=self.init_skip,
-            tree_depth=2,
-            leaf_kernel=7,
-            overlap=8,
-            causal=False
-        )
+        # self.decoder = TimeSeriesTransformer(
+        #     input_size=self.output_dim,
+        #     output_size=self.output_dim,
+        #     context_length=self.seq_len,
+        #     prediction_length=self.pred_len,
+        #     latent_dim=self.latent_dim,
+        #     depth=1,
+        #     heads=12,
+        #     mlp_dim=128,
+        #     dropout=0.2,
+        #     num_time_features=self.num_features,
+        # )
+        # self.discriminator = DynamightDisciminatorTSB(
+        #     input_dim=self.input_dim,
+        #     hidden_dim=self.hidden_dim,
+        #     num_features=self.num_features,
+        #     dropout=self.dropout,
+        #     init_skip=self.init_skip,
+        #     tree_depth=2,
+        #     leaf_kernel=7,
+        #     overlap=8,
+        #     causal=False
+        # )
         # 4) Denoiser SSM: the critic/denoiser on SSM features
         # self.denoiser = DynamightDenoiser(
         #     input_dim=self.input_dim,
@@ -577,11 +579,11 @@ class god_dynamight(nn.Module):
             Generate only the future horizon from pooled latent z.
             Returns x_fore: [B, pred_len, input_dim]
             """
-            ssm = self.backbone(x, None, bxm)        # → [B, T, output_dim]
-            ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
-            # z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
+            #ssm = self.backbone(x, None, bxm)        # → [B, T, output_dim]
+            #ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
+            z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
             # seq = self.decoder(z, bym)
-            return ssm_f#.reshape(B, self.pred_len, C)            # last P steps
+            return z #.reshape(B, self.pred_len, C)            # last P steps
 
     def reconstruct(
             self,
@@ -592,9 +594,9 @@ class god_dynamight(nn.Module):
             ssm = self.backbone(x, tk, features=bxm)  # [B, seq_len, input_dim]
             #bands = self.ssm2imf(ssm)  
             # pi_imf = self._compute_stick_breaking_weights(ssm, imf_bands=bands, mode="imf", tau=1.0)  # [B,T,C,K]
-            # z, _, _, _, _ = self.ssm_to_latent(ssm)#, pi_imf)  # [B, seq_len, latent_dim]
+            z, _, _, _, _ = self.ssm_to_latent(ssm)#, pi_imf)  # [B, seq_len, latent_dim]
             # seq = self.decoder(z, bxm)  # [B, seq_len, input_dim]
-            return ssm#.view(-1, seq_len, 1)  # reconstruct full sequence
+            return z #.view(-1, seq_len, 1)  # reconstruct full sequence
 
     def forward(self, batch_x, batch_y, bxm=None, bym=None):
         """Pretrain forward pass with proper feature extraction and masking"""
@@ -715,57 +717,6 @@ class god_dynamight(nn.Module):
 
 
 
-    # def reconstruct(
-    #         self,
-    #         x: torch.Tensor,
-    #         t: Optional[torch.Tensor],
-    #         features: Optional[torch.Tensor],
-    #     ):
-    #     """
-    #     AR-style diffusion refinement over the *past* sequence, then decode.
-    #     x          : [B, L, C]
-    #     bxm        : [B, L(+...), F] or None (exogenous features)
-    #     return_latents: if True, also return (z, pi, mu, lv, idx)
-    #     """
-    #     B, L, C = x.shape
-    #     device  = x.device
-    #     CHUNK   = self.CHUNK
-    #     G       = int(L//CHUNK)  # num chunks
-    #     Td      = int(self.betas.size(0))
-
-    #     # backbone once
-    #     s_all   = self.backbone(x, t, features)                                   # [B, L, C]
-
-    #     # reshape to [B*G, CHUNK, C]
-    #     s_flat = s_all.view(B, G, CHUNK, C).reshape(B * G, CHUNK, C)
-
-    #     # per-chunk diffusion times → [B*G]
-    #     t_per_chunk = torch.full((G,), int(0.10 * (Td - 1)), dtype=torch.long, device=device)
-    #     t_flat      = t_per_chunk.unsqueeze(0).expand(B, G).reshape(-1)         # [B*G]
-
-    #     # optional feature slices for the future horizon, reshaped to [B*G, CHUNK, F]
-    #     f_flat = None
-    #     if features is not None:
-    #         f_future = features[:, L:L+P, :]                                    # [B, P, F]
-    #         F = f_future.shape[-1]
-    #         f_flat = f_future.view(B, G, CHUNK, F).reshape(B * G, CHUNK, F)     # [B*G, CHUNK, F]
-
-    #     # one light refinement at t_flat
-    #     sqrt_ab   = self._extract(self.sqrt_alphas_cumprod,           t_flat, s_flat.shape)
-    #     sqrt_1mab = self._extract(self.sqrt_one_minus_alphas_cumprod, t_flat, s_flat.shape)
-    #     eps_hat   = self.denoiser(s_flat, t_flat, f_flat)                        # [B*G, CHUNK, C]
-    #     s_clean   = (s_flat - sqrt_1mab * eps_hat) / (sqrt_ab + 1e-12)           # [B*G, CHUNK, C]
-
-    #     # latent heads (kept as-is; swap in IMF if you want)
-    #     z_k, pi_k, mu_k, lv_k, idx_k = self.ssm_to_latent(s_clean)               # [B*G, CHUNK, …]
-
-    #     # fuse back to [B, P, …]
-    #     z   = z_k.view(B, G, CHUNK, C).reshape(B, L, C)
-    #     # decode
-    #     seq = self.decoder(z, features)  # [B, P, C] for forecast (or [B, L, C] if used in reconstruct)
-    #     return seq
-
-
 class DynamightDenoiser(FastBackbone):
     def __init__(
         self,
@@ -806,25 +757,6 @@ class DynamightDenoiser(FastBackbone):
     def forward(self, x, t, features=None):
         out = super().forward(x, t, features)
         return out
-
-
-    # @torch.no_grad()
-    # def sample_latent(self, shape, feats=None):
-    #     z = torch.randn(shape, device=self.device)
-    #     for i in reversed(range(T)):
-    #         t = torch.full((shape[0],), i, device=z.device, dtype=torch.long)
-    #         # DDIM update (pick only one sampler implementation)
-    #         noise_pred = self.denoiser(z, t, feats)
-    #         a_bar_t    = extract(self.alphas_cumprod, t, z.shape)
-    #         sqrt_a     = a_bar_t.sqrt()
-    #         sqrt_1a    = (1 - a_bar_t).sqrt()
-    #         x0_hat     = (z - sqrt_1a * noise_pred) / (sqrt_a + 1e-8)
-    #         if i == 0: 
-    #             z = x0_hat
-    #         else:
-    #             a_bar_prev = extract(self.alphas_cumprod_prev, t, z.shape)
-    #             z = a_bar_prev.sqrt() * x0_hat + (1 - a_bar_prev).sqrt() * noise_pred
-    #     return z
     
     
 class DynamightDenoiserTSB(nn.Module):
