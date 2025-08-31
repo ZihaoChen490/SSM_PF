@@ -651,8 +651,8 @@ class god_dynamight(nn.Module):
             # ssm = self.backbone(x, None, bxm)        # → [B, T, output_dim]
             # ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
             z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
-            seq = self.decoder(z, bym)
-            return seq#.reshape(B, self.pred_len, C)            # last P steps
+            # seq = self.decoder(z, bym)
+            return z#.reshape(B, self.pred_len, C)            # last P steps
 
     def reconstruct(
             self,
@@ -664,8 +664,8 @@ class god_dynamight(nn.Module):
             #bands = self.ssm2imf(ssm)  
             # pi_imf = self._compute_stick_breaking_weights(ssm, imf_bands=bands, mode="imf", tau=1.0)  # [B,T,C,K]
             z, _, _, _, _ = self.ssm_to_latent(ssm)#, pi_imf)  # [B, seq_len, latent_dim]
-            seq = self.decoder(z, bxm)  # [B, seq_len, input_dim]
-            return seq#.view(-1, seq_len, 1)  # reconstruct full sequence
+            # seq = self.decoder(z, bxm)  # [B, seq_len, input_dim]
+            return z#.view(-1, seq_len, 1)  # reconstruct full sequence
 
     def forward(self, batch_x, batch_y, bxm=None, bym=None):
         """Pretrain forward pass with proper feature extraction and masking"""
