@@ -326,6 +326,30 @@ class CBAM_K_Lv(nn.Module):
 #         attn = self.sigmoid(avg_out + max_out).unsqueeze(-2)
 #         return x * attn.expand_as(x)
 
+class OverlapGate(nn.Module):
+    def __init__(self, C, hidden=32, k=3, t_cond=False, t_dim=128):
+        super().__init__()
+        pad = (k-1)//2
+        self.t_cond = t_cond
+        self.conv = nn.Sequential(
+            nn.Conv1d(2*C, hidden, k, padding=pad, bias=True),
+            nn.SiLU(),
+            nn.Conv1d(hidden, 1, 1, bias=True)
+        )
+        if t_cond:
+            self.t_proj = nn.Sequential(
+                nn.Linear(t_dim, hidden), nn.SiLU(),
+                nn.Linear(hidden, 1)  # FiLM-like bias for the gate
+            )
+
+    def forward(self, left_seg, right_seg, t_emb=None):
+        # left_seg/right_seg: [B,C,Lov]
+        x = torch.cat([left_seg, right_seg], dim=1)    # [B,2C,Lov]
+        g = self.conv(x)                               # [B,1,Lov]
+        if self.t_cond and t_emb is not None:
+            g = g + self.t_proj(t_emb).unsqueeze(-1)   # broadcast over time
+        w = torch.sigmoid(g)                           # [B,1,Lov] in (0,1)
+        return w
 
 class god_dynamight(nn.Module):
     """
@@ -373,7 +397,7 @@ class god_dynamight(nn.Module):
         # Import proper components        
         # 1) Backbone: the core SSM feature extractor
         self.residual_block = "dwglu"
-        self.backbone = FastBackbone(
+        self.backbone = TimeSplitBackbone(
             input_dim=self.input_dim,
             hidden_dim=self.hidden_dim,
             output_dim=self.input_dim,
@@ -383,13 +407,14 @@ class god_dynamight(nn.Module):
             dropout=self.dropout,
             init_skip=self.init_skip,
             tree_depth=2,     # try 2–3 for ETTx
-            # leaf_kernel=7,
-            # overlap=8,
+            leaf_kernel=7,
+            overlap=8,
             causal=False,
         )
         # Kumaraswamy stick-breaking parameters
         hidden_dim = max(hidden_dim, 4 * self.K)
         hidden_dim = 512
+
 
         # C = input_dim
         # self.v_a = nn.Conv1d(in_channels=C, out_channels=C*self.K, kernel_size=1, groups=C, bias=True)
@@ -411,7 +436,7 @@ class god_dynamight(nn.Module):
         #     nn.Dropout(self.dropout),
         #     nn.Linear(hidden_dim,  self.K * input_dim),
         # )
-        # # 3) Transformer Decoder: autoregressive sequence decoder
+        # 3) Transformer Decoder: autoregressive sequence decoder
         # self.decoder = TimeSeriesTransformer(
         #     input_size=self.output_dim,
         #     output_size=self.output_dim,
@@ -460,14 +485,14 @@ class god_dynamight(nn.Module):
         # )
 
         self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
-        # self.C = None
-        # # self._init_diffusion(
-        # #     timesteps=max(4, min(8, self.pred_len // 16)),
-        # #     beta_start=1e-4,
-        # #     beta_end=2e-2,
-        # #     schedule="linear",   # or "cosine"
-        # # )
-        # self.num_pieces =4
+        self.C = None
+        # self._init_diffusion(
+        #     timesteps=max(4, min(8, self.pred_len // 16)),
+        #     beta_start=1e-4,
+        #     beta_end=2e-2,
+        #     schedule="linear",   # or "cosine"
+        # )
+        self.num_pieces =4
         # self.cbam_K_mu = CBAM_K_Mu(C,reduction=4)
         # self.cbam_K_lv = CBAM_K_Lv(C,reduction=4)
 
@@ -625,9 +650,9 @@ class god_dynamight(nn.Module):
             """
             ssm = self.backbone(x, None, bxm)        # → [B, T, output_dim]
             ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
-            # z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
-            # seq = self.decoder(ssm_f, bym)
-            return ssm_f #seq#.reshape(B, self.pred_len, C)            # last P steps
+            #z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
+            # seq = self.decoder(z, bym)
+            return ssm_f#.reshape(B, self.pred_len, C)            # last P steps
 
     def reconstruct(
             self,
@@ -638,8 +663,8 @@ class god_dynamight(nn.Module):
             ssm = self.backbone(x, tk, features=bxm)  # [B, seq_len, input_dim]
             #bands = self.ssm2imf(ssm)  
             # pi_imf = self._compute_stick_breaking_weights(ssm, imf_bands=bands, mode="imf", tau=1.0)  # [B,T,C,K]
-            #z, _, _, _, _ = self.ssm_to_latent(ssm)#, pi_imf)  # [B, seq_len, latent_dim]
-            #seq = self.decoder(ssm, bxm)  # [B, seq_len, input_dim]
+            # z, _, _, _, _ = self.ssm_to_latent(ssm)#, pi_imf)  # [B, seq_len, latent_dim]
+            # seq = self.decoder(z, bxm)  # [B, seq_len, input_dim]
             return ssm #seq#.view(-1, seq_len, 1)  # reconstruct full sequence
 
     def forward(self, batch_x, batch_y, bxm=None, bym=None):

@@ -4,12 +4,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-def _same_pad(L, k, d=1):
-    # same-length padding for causal=False
-    pad = (k - 1) * d // 2
-    return pad
-
-
 class FiLM(nn.Module):
     """Feature-wise Linear Modulation from time + optional side features."""
     def __init__(self, hidden_dim, time_dim, feat_dim=0):
@@ -63,7 +57,7 @@ class DWConvGLUBlock(nn.Module):
         self.causal = causal
         self.dilation = dilation
         self.dw = nn.Conv1d(hidden_dim, hidden_dim, kernel_size,
-                            padding=0 if causal else _same_pad(0, kernel_size, dilation),
+                            padding=0 if causal else _same_pad_1d( kernel_size, dilation),
                             dilation=dilation, groups=hidden_dim)
         self.pw_in = nn.Conv1d(hidden_dim, 2*hidden_dim, 1)
         self.pw_out = nn.Conv1d(hidden_dim, hidden_dim, 1)
@@ -107,7 +101,7 @@ class TCNBlock(nn.Module):
         self.dilation = dilation
         self.pw1 = nn.Conv1d(hidden_dim, hidden_dim, 1)
         self.dw  = nn.Conv1d(hidden_dim, hidden_dim, kernel_size,
-                             padding=0 if causal else _same_pad(0, kernel_size, dilation),
+                             padding=0 if causal else _same_pad_1d(kernel_size, dilation),
                              dilation=dilation, groups=hidden_dim)
         self.pw2 = nn.Conv1d(hidden_dim, hidden_dim, 1)
         self.norm = nn.LayerNorm(hidden_dim)
@@ -135,73 +129,6 @@ class TCNBlock(nn.Module):
 
 
 
-class TreeConvLeaf(nn.Module):
-    """
-    Lightweight leaf (per-channel depthwise conv + GLU + norm + residual).
-    No FiLM / time embedding — by design (we're paring it back).
-    Input/Output: x [B*, Ch, L]
-    """
-    def __init__(self, ch, kernel_size=5, dilation=1, dropout=0.0, causal=False):
-        super().__init__()
-        self.causal = causal
-        self.dilation = dilation
-        self.dw = nn.Conv1d(ch, ch, kernel_size,
-                            padding=0 if causal else _same_pad(0, kernel_size, dilation),
-                            dilation=dilation, groups=ch)
-        self.pw_in  = nn.Conv1d(ch, 2*ch, 1)
-        self.pw_out = nn.Conv1d(ch, ch, 1)
-        self.norm   = nn.LayerNorm(ch)
-        self.drop   = nn.Dropout(dropout)
-
-    def forward(self, x):               # x: [B*, Ch, L]
-        if self.causal:
-            pad = (self.dw.kernel_size[0]-1) * self.dilation
-            h = self.dw(F.pad(x, (pad, 0)))
-        else:
-            h = self.dw(x)
-        h = self.pw_in(h)
-        h_g, h_x = h.chunk(2, dim=1)
-        h = torch.sigmoid(h_g) * h_x     # GLU
-        h = self.pw_out(h)
-        h = h.transpose(1, 2)            # [B*, L, Ch]
-        h = self.norm(h).transpose(1, 2)
-        h = self.drop(h)
-        return x + h                      # residual
-
-
-class ChannelTree(nn.Module):
-    """
-    Binary tree along the **channel** axis. Each leaf runs a cheap conv leaf.
-    Internal nodes split channels into (left,right), recurse, then concat.
-    """
-    def __init__(self, ch, depth, leaf_factory, kernel_size=5, dropout=0.0, causal=False):
-        super().__init__()
-        self.depth = depth
-        self.ch = ch
-        self.causal = causal
-
-        if depth == 0:
-            # one leaf operates on full `ch`
-            self.leaf = leaf_factory(ch)
-            self.left = self.right = None
-        else:
-            chL = ch // 2
-            chR = ch - chL
-            self.left  = ChannelTree(chL, depth-1, leaf_factory, kernel_size, dropout, causal)
-            self.right = ChannelTree(chR, depth-1, leaf_factory, kernel_size, dropout, causal)
-            # optional light mixing after concat; keep Identity to stay minimal
-            self.mix = nn.Identity()
-
-    def forward(self, x):                # x: [B*, Ch, L]
-        if self.depth == 0:
-            return self.leaf(x)
-        # split channels -> recurse -> concat
-        chL = self.left.ch
-        xL, xR = torch.split(x, [chL, self.ch - chL], dim=1)
-        yL = self.left(xL)
-        yR = self.right(xR)
-        y  = torch.cat([yL, yR], dim=1)
-        return self.mix(y)               # keep as Identity for now
 
 
 
@@ -209,131 +136,9 @@ def _same_pad_1d(k, d=1):
     return (k - 1) * d // 2
 
 
-# ---------- leaf: cheap per-channel block ----------
 
-class TimeLeaf(nn.Module):
-    """
-    Per-channel depthwise conv + GLU + norm + residual.
-    Input:  x[B, C, Lseg]   Output: same shape
-    """
-    def __init__(self, C, k=7, d=1, dropout=0.0, causal=False):
-        super().__init__()
-        self.causal = causal
-        self.d = d
-        self.dw = nn.Conv1d(C, C, k, groups=C, dilation=d,
-                            padding=0 if causal else _same_pad_1d(k, d))
-        self.pw_in  = nn.Conv1d(C, 2*C, 1)
-        self.pw_out = nn.Conv1d(C, C, 1)
-        self.norm = nn.LayerNorm(C)
-        self.drop = nn.Dropout(dropout)
 
-    def forward(self, x):                 # x: [B,C,L]
-        if self.causal:
-            pad = (self.dw.kernel_size[0]-1) * self.d
-            xpad = F.pad(x, (pad, 0))
-            h = self.dw(xpad)
-        else:
-            h = self.dw(x)
-        h = self.pw_in(h)
-        g, v = h.chunk(2, dim=1)
-        h = torch.sigmoid(g) * v
-        h = self.pw_out(h)
-        h = h.transpose(1, 2)           # [B,L,C]
-        h = self.norm(h).transpose(1, 2)
-        h = self.drop(h)
-        return x + h
 
-# ---------- time-split tree ----------
-
-class TimeTree(nn.Module):
-    """
-    Binary tree that **splits along time L**, not channels.
-    - Internal node: split x[B,C,L] into left/right time windows (with overlap),
-      recurse, then stitch with linear crossfade.
-    - Leaf: small per-channel conv block (TimeLeaf).
-    Keeps shapes as [B, C, Lseg] inside; you’ll wrap with permutes in the backbone.
-    """
-    def __init__(self, C, depth, leaf_factory, k=7, overlap=8, dropout=0.0, causal=False):
-        super().__init__()
-        self.depth = int(depth)
-        self.C = C
-        self.overlap = int(overlap)
-        self.causal = causal
-
-        if self.depth == 0:
-            self.leaf = leaf_factory(C)
-            self.left = self.right = None
-        else:
-            # children
-            self.left  = TimeTree(C, depth-1, leaf_factory, k=k, overlap=overlap,
-                                  dropout=dropout, causal=causal)
-            self.right = TimeTree(C, depth-1, leaf_factory, k=k, overlap=overlap,
-                                   dropout=dropout, causal=causal)
-            # optional light mix after stitching (keep Identity to stay minimal)
-            self.mix = nn.Identity()
-
-    def _split_with_overlap(self, x):
-        """
-        x: [B,C,L]
-        returns xL[B,C,LL], xR[B,C,LR], meta for stitching
-        """
-        B, C, L = x.shape
-        mid = L // 2
-        ov  = min(self.overlap, mid, L-mid)  # clamp safely
-        l0, l1 = 0, mid + ov
-        r0, r1 = mid - ov, L
-        xL = x[..., l0:l1]   # [B,C, mid+ov]
-        xR = x[..., r0:r1]   # [B,C, L-mid+ov]
-        return xL, xR, (l0, l1, r0, r1, ov, L)
-
-    def _stitch(self, yL, yR, meta):
-        """
-        Crossfade across the full overlap span. Shapes:
-        yL: [B,C,LL] where LL = mid + ov
-        yR: [B,C,LR] where LR = L - mid + ov
-        meta: (l0, l1, r0, r1, ov, L)
-        - left chunk covers [0 : l1]       (global)
-        - right chunk covers [r0 : r1]     (global)
-        - overlap span is [r0 : l1] (length = len_ov = l1 - r0 = 2*ov)
-        """
-        l0, l1, r0, r1, ov, L = meta
-        B, C = yL.size(0), yL.size(1)
-        y = yL.new_zeros(B, C, L)
-
-        # Left non-overlap region: [0 : r0]
-        if r0 > 0:
-            y[..., :r0] = yL[..., :r0]
-
-        # Right non-overlap tail: [l1 : r1]
-        if r1 > l1:
-            # right chunk local index that maps to global [l1 : r1]
-            y[..., l1:r1] = yR[..., (l1 - r0):(r1 - r0)]
-
-        # Overlap region: [r0 : l1] with length len_ov = 2*ov
-        len_ov = l1 - r0
-        if len_ov > 0:
-            # segments of identical length
-            left_seg  = yL[..., r0:l1]             # [B,C,len_ov]
-            right_seg = yR[..., :len_ov]           # [B,C,len_ov]
-
-            # linear crossfade weights across the full span
-            t = torch.linspace(0, 1, steps=len_ov, device=y.device)
-            wL = (1.0 - t).view(1, 1, len_ov)      # [1,1,len_ov]
-            wR = t.view(1, 1, len_ov)              # [1,1,len_ov]
-
-            y[..., r0:l1] = left_seg * wL + right_seg * wR
-
-        return y
-
-    def forward(self, x):               # x: [B,C,L]
-        if self.depth == 0:
-            return self.leaf(x)
-
-        xL, xR, meta = self._split_with_overlap(x)
-        yL = self.left(xL)
-        yR = self.right(xR)
-        y  = self._stitch(yL, yR, meta)
-        return self.mix(y)
 
 class FastBackbone(nn.Module):
     def __init__(self,
@@ -348,7 +153,9 @@ class FastBackbone(nn.Module):
                  init_skip=True,
                  kernel_size=5,
                  causal=False,
-                 use_tree=True,               # NEW
+                 use_tree=True, 
+                 leaf_kernel=7,    # NEW
+                 overlap=8,
                  tree_depth=None):            # NEW
         super().__init__()
         self.init_skip = init_skip
@@ -381,8 +188,8 @@ class FastBackbone(nn.Module):
             def leaf_factory(ch):
                 return TreeConvLeaf(ch, kernel_size=kernel_size, dilation=1, dropout=dropout, causal=causal)
 
-            self.tree = ChannelTree(hidden_dim, depth, leaf_factory,
-                                    kernel_size=kernel_size, dropout=dropout, causal=causal)
+            self.tree = ChannelTree(hidden_dim, depth, leaf_factory,  kernel_size=kernel_size, dropout=dropout, causal=causal)
+            # self.tree = TimeTree(hidden_dim, depth=tree_depth, leaf_factory=leaf_factory, k=leaf_kernel, overlap=overlap, dropout=dropout, causal=causal)
         else:
             # keep your old sequential path if you want to compare
             blocks = []
@@ -437,9 +244,54 @@ class FastBackbone(nn.Module):
         h = y.transpose(1, 2)                  # [B*C, L, H]
         h = h.view(B, C, L, self.hidden_dim).transpose(1, 2)  # [B, L, C, H]
         out = self.out_linear(h).squeeze(-1)   # [B, L, C]
-
+        # if self.init_skip and out.size(-1) == C:
         out = out + input
         return out
+
+
+
+
+# ---------- time-split tree ----------
+
+
+
+class ChannelTree(nn.Module):
+    """
+    Binary tree along the **channel** axis. Each leaf runs a cheap conv leaf.
+    Internal nodes split channels into (left,right), recurse, then concat.
+    """
+    def __init__(self, ch, depth, leaf_factory, kernel_size=5, dropout=0.0, causal=False):
+        super().__init__()
+        self.depth = depth
+        self.ch = ch
+        self.causal = causal
+
+        if depth == 0:
+            # one leaf operates on full `ch`
+            self.leaf = leaf_factory(ch)
+            self.left = self.right = None
+        else:
+            chL = ch // 2
+            chR = ch - chL
+            self.left  = ChannelTree(chL, depth-1, leaf_factory, kernel_size, dropout, causal)
+            self.right = ChannelTree(chR, depth-1, leaf_factory, kernel_size, dropout, causal)
+            # optional light mixing after concat; keep Identity to stay minimal
+            self.mix = nn.Identity()
+
+    def forward(self, x):                # x: [B*, Ch, L]
+        if self.depth == 0:
+            return self.leaf(x)
+        # split channels -> recurse -> concat
+        chL = self.left.ch
+        xL, xR = torch.split(x, [chL, self.ch - chL], dim=1)
+        yL = self.left(xL)
+        yR = self.right(xR)
+        y  = torch.cat([yL, yR], dim=1)
+        return self.mix(y)               # keep as Identity for now
+
+
+
+
 
 
 class TimeSplitBackbone(nn.Module):
@@ -451,7 +303,9 @@ class TimeSplitBackbone(nn.Module):
                  input_dim,
                  hidden_dim,
                  output_dim,          # kept for API symmetry
+                 step_emb,
                  num_features=0,      # optional side features; simple add
+                 num_residual_blocks=2,
                  dropout=0.0,
                  init_skip=True,
                  tree_depth=2,        # tune 1..4
@@ -468,10 +322,10 @@ class TimeSplitBackbone(nn.Module):
         self.feat_proj = None
 
         def leaf_factory(C):
-            return TimeLeaf(C, k=leaf_kernel, d=1, dropout=dropout, causal=causal)
+            return TreeConvLeaf(C, kernel_size=leaf_kernel,dilation=1, dropout=dropout, causal=causal)
 
         self.tree = TimeTree(hidden_dim, depth=tree_depth, leaf_factory=leaf_factory,
-                             k=leaf_kernel, overlap=overlap, dropout=dropout, causal=causal)
+                             kernel_size=leaf_kernel, overlap=overlap, dropout=dropout, causal=causal)
 
         self.out_linear = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
@@ -508,13 +362,50 @@ class TimeSplitBackbone(nn.Module):
             out = out + x
         return out
 
-class OverlapGate(nn.Module):
-    def __init__(self, C, hidden=32, k=3, t_cond=False, t_dim=128):
+
+
+
+
+class TreeConvLeaf(nn.Module):
+    """
+    Lightweight leaf (per-channel depthwise conv + GLU + norm + residual).
+    No FiLM / time embedding — by design (we're paring it back).
+    Input/Output: x [B*, Ch, L]
+    """
+    def __init__(self, ch, kernel_size=5, dilation=1, dropout=0.0, causal=False):
         super().__init__()
-        pad = (k-1)//2
+        self.causal = causal
+        self.dilation = dilation
+        self.dw = nn.Conv1d(ch, ch, kernel_size,
+                            padding=0 if causal else _same_pad_1d( kernel_size, dilation),
+                            dilation=dilation, groups=ch)
+        self.pw_in  = nn.Conv1d(ch, 2*ch, 1)
+        self.pw_out = nn.Conv1d(ch, ch, 1)
+        self.norm   = nn.LayerNorm(ch)
+        self.drop   = nn.Dropout(dropout)
+
+    def forward(self, x):               # x: [B*, Ch, L]
+        if self.causal:
+            pad = (self.dw.kernel_size[0]-1) * self.dilation
+            h = self.dw(F.pad(x, (pad, 0)))
+        else:
+            h = self.dw(x)
+        h = self.pw_in(h)
+        h_g, h_x = h.chunk(2, dim=1)
+        h = torch.sigmoid(h_g) * h_x     # GLU
+        h = self.pw_out(h)
+        h = h.transpose(1, 2)            # [B*, L, Ch]
+        h = self.norm(h).transpose(1, 2)
+        h = self.drop(h)
+        return x + h                      # residual
+
+class OverlapGate(nn.Module):
+    def __init__(self, C, hidden=32, kernel_size=3, t_cond=False, t_dim=128):
+        super().__init__()
+        pad = (kernel_size-1)//2
         self.t_cond = t_cond
         self.conv = nn.Sequential(
-            nn.Conv1d(2*C, hidden, k, padding=pad, bias=True),
+            nn.Conv1d(2*C, hidden, kernel_size, padding=pad, bias=True),
             nn.SiLU(),
             nn.Conv1d(hidden, 1, 1, bias=True)
         )
@@ -532,3 +423,99 @@ class OverlapGate(nn.Module):
             g = g + self.t_proj(t_emb).unsqueeze(-1)   # broadcast over time
         w = torch.sigmoid(g)                           # [B,1,Lov] in (0,1)
         return w
+
+
+class TimeTree(nn.Module):
+    """
+    Binary tree that **splits along time L**, not channels.
+    - Internal node: split x[B,C,L] into left/right time windows (with overlap),
+      recurse, then stitch with linear crossfade.
+    - Leaf: small per-channel conv block (TimeLeaf).
+    Keeps shapes as [B, C, Lseg] inside; you’ll wrap with permutes in the backbone.
+    """
+    def __init__(self, C, depth, leaf_factory, kernel_size=7, overlap=8, dropout=0.0, causal=False):
+        super().__init__()
+        self.depth = int(depth)
+        self.C = C
+        self.overlap = int(overlap)
+        self.causal = causal
+        self.overlap_gate = OverlapGate(C=C, hidden=32, kernel_size=3, t_cond=True, t_dim=32)
+
+        if self.depth == 0:
+            self.leaf = leaf_factory(C)
+            self.left = self.right = None
+        else:
+            # children
+            self.left  = TimeTree(C, depth-1, leaf_factory, kernel_size=kernel_size, overlap=overlap,
+                                   dropout=dropout, causal=causal)
+            self.right = TimeTree(C, depth-1, leaf_factory, kernel_size=kernel_size, overlap=overlap,
+                                   dropout=dropout, causal=causal)
+            # optional light mix after stitching (keep Identity to stay minimal)
+            self.mix = nn.Identity()
+
+    def forward(self, x):               # x: [B,C,L]
+        if self.depth == 0:
+            return self.leaf(x)
+
+        xL, xR, meta = self._split_with_overlap(x)
+        yL = self.left(xL)
+        yR = self.right(xR)
+        y  = self._stitch(yL, yR, meta)
+        return self.mix(y)
+
+    def _split_with_overlap(self, x):
+        """
+        x: [B,C,L]
+        returns xL[B,C,LL], xR[B,C,LR], meta for stitching
+        """
+        B, C, L = x.shape
+        mid = L // 2
+        ov  = min(self.overlap, mid, L-mid)  # clamp safely
+        l0, l1 = 0, mid + ov
+        r0, r1 = mid - ov, L
+        xL = x[..., l0:l1]   # [B,C, mid+ov]
+        xR = x[..., r0:r1]   # [B,C, L-mid+ov]
+        return xL, xR, (l0, l1, r0, r1, ov, L)
+
+    def _stitch(self, yL, yR, meta, t_emb=None):
+        """
+        Crossfade across the full overlap span. Shapes:
+        yL: [B,C,LL] where LL = mid + ov
+        yR: [B,C,LR] where LR = L - mid + ov
+        meta: (l0, l1, r0, r1, ov, L)
+        - left chunk covers [0 : l1]       (global)
+        - right chunk covers [r0 : r1]     (global)
+        - overlap span is [r0 : l1] (length = len_ov = l1 - r0 = 2*ov)
+        """
+        l0, l1, r0, r1, ov, L = meta
+        B, C = yL.size(0), yL.size(1)
+        y = yL.new_zeros(B, C, L)
+
+        # Left non-overlap region: [0 : r0]
+        if r0 > 0:
+            y[..., :r0] = yL[..., :r0]
+
+        # Right non-overlap tail: [l1 : r1]
+        if r1 > l1:
+            # right chunk local index that maps to global [l1 : r1]
+            y[..., l1:r1] = yR[..., (l1 - r0):(r1 - r0)]
+
+        # Overlap region: [r0 : l1] with length len_ov = 2*ov
+        len_ov = l1 - r0
+        if len_ov > 0:
+            # segments of identical length
+            left_seg  = yL[..., r0:l1]             # [B,C,len_ov]
+            right_seg = yR[..., :len_ov]           # [B,C,len_ov]
+
+            # linear crossfade weights across the full span
+            w = self.overlap_gate(left_seg, right_seg, t_emb)  # [B,1,len_ov]
+            y[..., r0:l1] = left_seg * (1 - w) + right_seg * w
+
+            # t = torch.linspace(0, 1, steps=len_ov, device=y.device)
+            # wL = (1.0 - t).view(1, 1, len_ov)      # [1,1,len_ov]
+            # wR = t.view(1, 1, len_ov)              # [1,1,len_ov]
+
+            # y[..., r0:l1] = left_seg * wL + right_seg * wR
+
+        return y
+
