@@ -391,39 +391,39 @@ class god_dynamight(nn.Module):
         hidden_dim = max(hidden_dim, 4 * self.K)
         hidden_dim = 512
 
-        C = input_dim
-        self.v_a = nn.Conv1d(in_channels=C, out_channels=C*self.K, kernel_size=1, groups=C, bias=True)
-        self.v_b = nn.Conv1d(in_channels=C, out_channels=C*self.K, kernel_size=1, groups=C, bias=True)
+        # C = input_dim
+        # self.v_a = nn.Conv1d(in_channels=C, out_channels=C*self.K, kernel_size=1, groups=C, bias=True)
+        # self.v_b = nn.Conv1d(in_channels=C, out_channels=C*self.K, kernel_size=1, groups=C, bias=True)
 
-        # # Projection from input_dim to latent_dim
-        self.latent_projection = nn.Linear(input_dim, latent_dim)
+        # # # Projection from input_dim to latent_dim
+        # self.latent_projection = nn.Linear(input_dim, latent_dim)
         
-        # Gaussian parameter heads
-        self.mu_head = nn.Sequential(
-                nn.Linear(input_dim, hidden_dim),
-                nn.ReLU(),
-                nn.Dropout(self.dropout),
-                nn.Linear(hidden_dim,  self.K * input_dim),
-        )
-        self.logvar_head = nn.Sequential(
-            nn.Linear(input_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Dropout(self.dropout),
-            nn.Linear(hidden_dim,  self.K * input_dim),
-        )
-        # 3) Transformer Decoder: autoregressive sequence decoder
-        self.decoder = TimeSeriesTransformer(
-            input_size=self.output_dim,
-            output_size=self.output_dim,
-            context_length=self.seq_len,
-            prediction_length=self.pred_len,
-            latent_dim=self.latent_dim,
-            depth=1,
-            heads=12,
-            mlp_dim=128,
-            dropout=0.2,
-            num_time_features=self.num_features,
-        )
+        # # Gaussian parameter heads
+        # self.mu_head = nn.Sequential(
+        #         nn.Linear(input_dim, hidden_dim),
+        #         nn.ReLU(),
+        #         nn.Dropout(self.dropout),
+        #         nn.Linear(hidden_dim,  self.K * input_dim),
+        # )
+        # self.logvar_head = nn.Sequential(
+        #     nn.Linear(input_dim, hidden_dim),
+        #     nn.ReLU(),
+        #     nn.Dropout(self.dropout),
+        #     nn.Linear(hidden_dim,  self.K * input_dim),
+        # )
+        # # 3) Transformer Decoder: autoregressive sequence decoder
+        # self.decoder = TimeSeriesTransformer(
+        #     input_size=self.output_dim,
+        #     output_size=self.output_dim,
+        #     context_length=self.seq_len,
+        #     prediction_length=self.pred_len,
+        #     latent_dim=self.latent_dim,
+        #     depth=1,
+        #     heads=12,
+        #     mlp_dim=128,
+        #     dropout=0.2,
+        #     num_time_features=self.num_features,
+        # )
         # self.discriminator = DynamightDisciminatorTSB(
         #     input_dim=self.input_dim,
         #     hidden_dim=self.hidden_dim,
@@ -460,16 +460,16 @@ class god_dynamight(nn.Module):
         # )
 
         self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
-        self.C = None
-        # self._init_diffusion(
-        #     timesteps=max(4, min(8, self.pred_len // 16)),
-        #     beta_start=1e-4,
-        #     beta_end=2e-2,
-        #     schedule="linear",   # or "cosine"
-        # )
-        self.num_pieces =4
-        self.cbam_K_mu = CBAM_K_Mu(C,reduction=4)
-        self.cbam_K_lv = CBAM_K_Lv(C,reduction=4)
+        # self.C = None
+        # # self._init_diffusion(
+        # #     timesteps=max(4, min(8, self.pred_len // 16)),
+        # #     beta_start=1e-4,
+        # #     beta_end=2e-2,
+        # #     schedule="linear",   # or "cosine"
+        # # )
+        # self.num_pieces =4
+        # self.cbam_K_mu = CBAM_K_Mu(C,reduction=4)
+        # self.cbam_K_lv = CBAM_K_Lv(C,reduction=4)
 
     def _init_diffusion(self, timesteps: int, beta_start: float = 1e-4, beta_end: float = 2e-2, schedule: str = "linear"):
         # choose schedule
@@ -595,8 +595,8 @@ class god_dynamight(nn.Module):
         logvar_flat= self.logvar_head(ssm)           # → [B, T, K * latent_dim]
         mu_flat    = mu_flat.view(B, T, self.K, self.input_dim)
         logvar_flat= logvar_flat.view(B, T, self.K, self.input_dim)
-        mu_flat     = self.cbam_K_mu(mu_flat)          # [B,T,K,C] gated over K
-        logvar_flat = self.cbam_K_lv(logvar_flat)
+        # mu_flat     = self.cbam_K_mu(mu_flat)          # [B,T,K,C] gated over K
+        # logvar_flat = self.cbam_K_lv(logvar_flat)
         #logvar_flat= torch.clamp(logvar_flat, min=-32.0, max=32.0)
         std_flat   = (0.5 * logvar_flat).exp()       # → [B, T, K, latent_dim]        
         # 4) Sample component index per timestep
@@ -611,33 +611,6 @@ class god_dynamight(nn.Module):
         return z, pi, mu_flat, logvar_flat, comp_idx
     
 
-    def encode_ar(self, x, t=None, features=None):
-        B, L, C = x.shape        
-        device = x.device
-        T = self.betas.size(0)
-        t_level =0 
-        z_buf, pi_buf, mu_buf, lv_buf, idx_buf = [], [], [], [], []
-        ssm   = self.backbone(x, t, features)
-        ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)
-        for p in range(self.num_pieces):
-            # backbone on small window
-            t_level = t_level +1
-            s = ssm_f[:, p*CHUNK:(p+1)*CHUNK, :]
-            # 1 light refinement
-            t_const = torch.full((B,), min(T-1, int(t_level)), device=device, dtype=torch.long)
-            sqrt_ab   = self._extract(self.sqrt_alphas_cumprod, t_const, s.shape)
-            sqrt_1mab = self._extract(self.sqrt_one_minus_alphas_cumprod, t_const, s.shape)
-            eps_hat   = self.denoiser(s, t_const, None if features is None else features[:, L+p*self.CHUNK:L+(p+1)*self.CHUNK, :])
-            s         = (s - sqrt_1mab * eps_hat) / (sqrt_ab)
-            # latent & decode chunk
-            z_k, pi_k, mu_k, lv_k, idx_k = self.ssm_to_latent(s)                   # [B,CHUNK,...]
-            z_buf.append(z_k); pi_buf.append(pi_k); mu_buf.append(mu_k); lv_buf.append(lv_k); idx_buf.append(idx_k)
-        return (torch.cat(z_buf, 1),
-                torch.cat(pi_buf, 1),
-                torch.cat(mu_buf, 1),
-                torch.cat(lv_buf, 1),
-                torch.cat(idx_buf, 1))
-
 
     def forecast(
             self,
@@ -650,11 +623,11 @@ class god_dynamight(nn.Module):
             Generate only the future horizon from pooled latent z.
             Returns x_fore: [B, pred_len, input_dim]
             """
-            # ssm = self.backbone(x, None, bxm)        # → [B, T, output_dim]
-            # ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
-            z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
-            #seq = self.decoder(z, bym)
-            return z#seq#.reshape(B, self.pred_len, C)            # last P steps
+            ssm = self.backbone(x, None, bxm)        # → [B, T, output_dim]
+            ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
+            # z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
+            # seq = self.decoder(ssm_f, bym)
+            return ssm_f #seq#.reshape(B, self.pred_len, C)            # last P steps
 
     def reconstruct(
             self,
@@ -665,9 +638,9 @@ class god_dynamight(nn.Module):
             ssm = self.backbone(x, tk, features=bxm)  # [B, seq_len, input_dim]
             #bands = self.ssm2imf(ssm)  
             # pi_imf = self._compute_stick_breaking_weights(ssm, imf_bands=bands, mode="imf", tau=1.0)  # [B,T,C,K]
-            z, _, _, _, _ = self.ssm_to_latent(ssm)#, pi_imf)  # [B, seq_len, latent_dim]
-            # seq = self.decoder(z, bxm)  # [B, seq_len, input_dim]
-            return z #seq#.view(-1, seq_len, 1)  # reconstruct full sequence
+            #z, _, _, _, _ = self.ssm_to_latent(ssm)#, pi_imf)  # [B, seq_len, latent_dim]
+            #seq = self.decoder(ssm, bxm)  # [B, seq_len, input_dim]
+            return ssm #seq#.view(-1, seq_len, 1)  # reconstruct full sequence
 
     def forward(self, batch_x, batch_y, bxm=None, bym=None):
         """Pretrain forward pass with proper feature extraction and masking"""

@@ -438,8 +438,7 @@ class FastBackbone(nn.Module):
         h = h.view(B, C, L, self.hidden_dim).transpose(1, 2)  # [B, L, C, H]
         out = self.out_linear(h).squeeze(-1)   # [B, L, C]
 
-        if self.init_skip and out.size(-1) == C:
-            out = out + input
+        out = out + input
         return out
 
 
@@ -508,3 +507,28 @@ class TimeSplitBackbone(nn.Module):
         if self.init_skip and out.size(-1) == C:
             out = out + x
         return out
+
+class OverlapGate(nn.Module):
+    def __init__(self, C, hidden=32, k=3, t_cond=False, t_dim=128):
+        super().__init__()
+        pad = (k-1)//2
+        self.t_cond = t_cond
+        self.conv = nn.Sequential(
+            nn.Conv1d(2*C, hidden, k, padding=pad, bias=True),
+            nn.SiLU(),
+            nn.Conv1d(hidden, 1, 1, bias=True)
+        )
+        if t_cond:
+            self.t_proj = nn.Sequential(
+                nn.Linear(t_dim, hidden), nn.SiLU(),
+                nn.Linear(hidden, 1)  # FiLM-like bias for the gate
+            )
+
+    def forward(self, left_seg, right_seg, t_emb=None):
+        # left_seg/right_seg: [B,C,Lov]
+        x = torch.cat([left_seg, right_seg], dim=1)    # [B,2C,Lov]
+        g = self.conv(x)                               # [B,1,Lov]
+        if self.t_cond and t_emb is not None:
+            g = g + self.t_proj(t_emb).unsqueeze(-1)   # broadcast over time
+        w = torch.sigmoid(g)                           # [B,1,Lov] in (0,1)
+        return w
