@@ -380,7 +380,6 @@ class god_dynamight(nn.Module):
         self.input_dim = input_dim
         self.seq_len = seq_len
         self.pred_len = pred_len
-        hidden_dim = 64
         self.hidden_dim = hidden_dim
         self.output_dim = output_dim
         self.step_emb = step_emb
@@ -409,7 +408,7 @@ class god_dynamight(nn.Module):
             tree_depth=2,     # try 2–3 for ETTx
             leaf_kernel=7,
             overlap=8,
-            causal=False,
+            causal=True,
         )
         # Kumaraswamy stick-breaking parameters
         hidden_dim = max(hidden_dim, 4 * self.K)
@@ -648,7 +647,7 @@ class god_dynamight(nn.Module):
             Generate only the future horizon from pooled latent z.
             Returns x_fore: [B, pred_len, input_dim]
             """
-            ssm = self.backbone(x, None, bxm)        # → [B, T, output_dim]
+            ssm = self.backbone(x)        # → [B, T, output_dim]
             ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
             #z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
             # seq = self.decoder(z, bym)

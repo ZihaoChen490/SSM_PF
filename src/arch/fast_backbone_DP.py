@@ -188,7 +188,7 @@ class FastBackbone(nn.Module):
             def leaf_factory(ch):
                 return TreeConvLeaf(ch, kernel_size=kernel_size, dilation=1, dropout=dropout, causal=causal)
 
-            self.tree = ChannelTree(hidden_dim, depth, leaf_factory,  kernel_size=kernel_size, dropout=dropout, causal=causal)
+            self.tree = ChannelTree(hidden_dim, depth, depth, leaf_factory,  kernel_size=kernel_size, dropout=dropout, causal=causal)
             # self.tree = TimeTree(hidden_dim, depth=tree_depth, leaf_factory=leaf_factory, k=leaf_kernel, overlap=overlap, dropout=dropout, causal=causal)
         else:
             # keep your old sequential path if you want to compare
@@ -316,6 +316,7 @@ class TimeSplitBackbone(nn.Module):
         self.init_skip = init_skip
         self.hidden_dim = hidden_dim
         self.num_features = num_features
+        
 
         # channel-separable expand: [B,C,L] -> [B*C, H, L]
         self.cs_init = nn.Conv1d(input_dim, input_dim*hidden_dim, 1, groups=input_dim, bias=True)
@@ -324,7 +325,7 @@ class TimeSplitBackbone(nn.Module):
         def leaf_factory(C):
             return TreeConvLeaf(C, kernel_size=leaf_kernel,dilation=1, dropout=dropout, causal=causal)
 
-        self.tree = TimeTree(hidden_dim, depth=tree_depth, leaf_factory=leaf_factory,
+        self.tree = TimeTree(hidden_dim,tree_depth,depth=tree_depth, leaf_factory=leaf_factory,
                              kernel_size=leaf_kernel, overlap=overlap, dropout=dropout, causal=causal)
 
         self.out_linear = nn.Sequential(
@@ -399,30 +400,30 @@ class TreeConvLeaf(nn.Module):
         h = self.drop(h)
         return x + h                      # residual
 
-class OverlapGate(nn.Module):
-    def __init__(self, C, hidden=32, kernel_size=3, t_cond=False, t_dim=128):
-        super().__init__()
-        pad = (kernel_size-1)//2
-        self.t_cond = t_cond
-        self.conv = nn.Sequential(
-            nn.Conv1d(2*C, hidden, kernel_size, padding=pad, bias=True),
-            nn.SiLU(),
-            nn.Conv1d(hidden, 1, 1, bias=True)
-        )
-        if t_cond:
-            self.t_proj = nn.Sequential(
-                nn.Linear(t_dim, hidden), nn.SiLU(),
-                nn.Linear(hidden, 1)  # FiLM-like bias for the gate
-            )
+# class OverlapGate(nn.Module):
+#     def __init__(self, C, hidden=128, kernel_size=5, t_cond=False, t_dim=256):
+#         super().__init__()
+#         pad = (kernel_size-1)//2
+#         self.t_cond = t_cond
+#         self.conv = nn.Sequential(
+#             nn.Conv1d(2*C, hidden, kernel_size, padding=pad, bias=True),
+#             nn.SiLU(),
+#             nn.Conv1d(hidden, 1, 1, bias=True)
+#         )
+#         if t_cond:
+#             self.t_proj = nn.Sequential(
+#                 nn.Linear(t_dim, hidden), nn.SiLU(),
+#                 nn.Linear(hidden, 1)  # FiLM-like bias for the gate
+#             )
 
-    def forward(self, left_seg, right_seg, t_emb=None):
-        # left_seg/right_seg: [B,C,Lov]
-        x = torch.cat([left_seg, right_seg], dim=1)    # [B,2C,Lov]
-        g = self.conv(x)                               # [B,1,Lov]
-        if self.t_cond and t_emb is not None:
-            g = g + self.t_proj(t_emb).unsqueeze(-1)   # broadcast over time
-        w = torch.sigmoid(g)                           # [B,1,Lov] in (0,1)
-        return w
+#     def forward(self, left_seg, right_seg, t_emb=None):
+#         # left_seg/right_seg: [B,C,Lov]
+#         x = torch.cat([left_seg, right_seg], dim=1)    # [B,2C,Lov]
+#         g = self.conv(x)                               # [B,1,Lov]
+#         if self.t_cond and t_emb is not None:
+#             g = g + self.t_proj(t_emb).unsqueeze(-1)   # broadcast over time
+#         w = torch.sigmoid(g)                           # [B,1,Lov] in (0,1)
+#         return w
 
 
 class TimeTree(nn.Module):
@@ -433,33 +434,41 @@ class TimeTree(nn.Module):
     - Leaf: small per-channel conv block (TimeLeaf).
     Keeps shapes as [B, C, Lseg] inside; you’ll wrap with permutes in the backbone.
     """
-    def __init__(self, C, depth, leaf_factory, kernel_size=7, overlap=8, dropout=0.0, causal=False):
+    def __init__(self, C, total_depth, depth, leaf_factory, kernel_size=7, overlap=8, dropout=0.0, causal=False):
         super().__init__()
         self.depth = int(depth)
+        self.total_depth = int(total_depth)
         self.C = C
         self.overlap = int(overlap)
         self.causal = causal
-        self.overlap_gate = OverlapGate(C=C, hidden=32, kernel_size=3, t_cond=True, t_dim=32)
+        # self.overlap_gate = OverlapGate(C=C, hidden=128, kernel_size=5, t_cond=True, t_dim=256)
 
         if self.depth == 0:
             self.leaf = leaf_factory(C)
             self.left = self.right = None
         else:
             # children
-            self.left  = TimeTree(C, depth-1, leaf_factory, kernel_size=kernel_size, overlap=overlap,
+            self.overlap_gate =nn.Sequential(
+                nn.Linear(C, 64),
+                nn.BatchNorm2d(C, affine=False),
+                nn.LeakyReLU(),
+                nn.Linear(64, 2),
+            )
+            
+            self.left  = TimeTree(C, total_depth, depth-1, leaf_factory, kernel_size=kernel_size, overlap=overlap,
                                    dropout=dropout, causal=causal)
-            self.right = TimeTree(C, depth-1, leaf_factory, kernel_size=kernel_size, overlap=overlap,
+            self.right = TimeTree(C, total_depth, depth-1, leaf_factory, kernel_size=kernel_size, overlap=overlap,
                                    dropout=dropout, causal=causal)
             # optional light mix after stitching (keep Identity to stay minimal)
             self.mix = nn.Identity()
 
-    def forward(self, x):               # x: [B,C,L]
+    def forward(self, x, node_id=1):               # x: [B,C,L]
         if self.depth == 0:
             return self.leaf(x)
 
         xL, xR, meta = self._split_with_overlap(x)
-        yL = self.left(xL)
-        yR = self.right(xR)
+        yL = self.left(xL, node_id * 2)
+        yR = self.right(xR, node_id * 2 + 1)
         y  = self._stitch(yL, yR, meta)
         return self.mix(y)
 

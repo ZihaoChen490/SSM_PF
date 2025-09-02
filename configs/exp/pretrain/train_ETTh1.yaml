@@ -24,14 +24,15 @@ model:
     use_warmup_padding: false      # toggle on/off the warm-up pad behavior
     warmup_padding_epochs: 3      # number of epochs to apply padding
     # D-PAD IMF tree specific parameters
-    d_model:           512       # latent dimension for the tree
     enc_hidden:          512       # encoder hidden dimension
     K_IMF:             6         # number of IMFs for D-PAD IMF tree
     depth:             2         # tree depth for D-PAD modes
     blocks:            4         # number of backbone blocks
     leaf_kind:         ar        # "ar" or "diffusion" for D-PAD IMF tree leaves
     RIN:               1         # RIN for D-PAD IMF tree
-    
+    residual_block:    dwglu     # "dwglu" | "s4" | "s4d"
+    d_model:           512       # latent dimension for the tree
+
     # Loss weights
     w_fore:            1.0       # weight for forecast loss
     w_leaf:            0.1       # weight for leaf diffusion loss
@@ -127,7 +128,7 @@ device_config:
   gpu_type: cuda
   use_multi_gpu: true
   devices: None
-rank: 0
+rank: None
 # === Logging / WandB ===
 wandb:
   enable:       true

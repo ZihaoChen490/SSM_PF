@@ -137,3 +137,4 @@ task_name:      long_term_forecast
 model_id:       weather_96_720
 is_training:    1
 seed:           42
+rank: None

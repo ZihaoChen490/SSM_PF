@@ -16,7 +16,6 @@ from torch.utils.data import DataLoader
 # from src.utils.metrics import metric
 # from src.data.data_factory import data_provider
 from src.exp.exp_basic import Exp_Basic
-#from src.arch.dpvae import god_dynamight
 from src.arch.dpvae_enhanced import god_dynamight
 from src.utils.tools import EarlyStopping
 
@@ -173,19 +172,16 @@ class Exp_Long_Term_Forecast(Exp_Basic):
     def _build_model(self) -> torch.nn.Module:
         """Build model - simplified for dpvae only."""
         # Backbone params with I/O from args
-        backbone_params = dict(residual_block_s4_backbone)
-        backbone_params["input_dim"]  = int(self.args.model.params.enc_in)
-        backbone_params["output_dim"] = int(self.args.model.params.c_out)
         model = god_dynamight(
-            input_dim=backbone_params["input_dim"],
-            hidden_dim=backbone_params["hidden_dim"],
-            output_dim=backbone_params["output_dim"],
-            step_emb=backbone_params["step_emb"],
-            num_residual_blocks=backbone_params["num_residual_blocks"],
-            num_features=getattr(self.args, "num_features", backbone_params["input_dim"]),
+            input_dim=self.args.model.params.enc_in,
+            hidden_dim=self.args.model.params.hidden_size,
+            output_dim=self.args.model.params.c_out,
+            step_emb=self.args.model.params.d_model,
+            num_residual_blocks=5,
+            num_features=getattr(self.args, "num_features",None),
             num_components=self.args.model.params.num_components,
-            residual_block=backbone_params["residual_block"],
-            dropout=backbone_params.get("dropout", 0.0),
+            residual_block=self.args.model.params.residual_block,
+            dropout=self.args.model.params.dropout,
             init_skip=self.args.model.params.init_skip,
             seq_len=self.args.data.context_length,
             pred_len=self.args.data.prediction_length,

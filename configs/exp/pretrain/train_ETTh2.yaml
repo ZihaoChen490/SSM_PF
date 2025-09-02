@@ -26,7 +26,8 @@ model:
     init_skip:         false     # whether to add skip‐connection at decoder init
     use_warmup_padding: false      # toggle on/off the warm-up pad behavior
     warmup_padding_epochs: 3      # number of epochs to apply padding
-
+    residual_block:    dwglu     # "dwglu" | "s4" | "s4d"
+    d_model:           512       # latent dimension for the tree
 
 num_features: 5
 num_channels: 7
