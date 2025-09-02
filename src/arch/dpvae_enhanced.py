@@ -221,7 +221,6 @@ class god_dynamight(nn.Module):
     
 
 
-
     def forecast(
             self,
             x: torch.Tensor,
