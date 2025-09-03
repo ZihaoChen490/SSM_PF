@@ -1,7 +1,8 @@
-import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import math
 
 
 class FiLM(nn.Module):
@@ -495,11 +496,6 @@ class TimeTree(nn.Module):
         return y
 
 
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import math
-
 def _same_pad_1d(k, d=1):
     return (k - 1) * d // 2
 
@@ -540,136 +536,4 @@ class TreeConvLeaf(nn.Module):
 
 
 
-
-
-
-# ------ hybrid node that can split by time or split by channels ------
-class HybridTree(nn.Module):
-    """
-    A unified tree that mixes both:
-      - Channel split: split x along channel dim -> recurse -> concat on channel.
-      - Time   split: split x along time (with overlap) -> recurse -> stitch on time.
-
-    Input/Output shape at every node: [B, C_here, L_here]
-    Leaf op is any module that consumes [B, Ch, L] and returns same shape.
-    """
-    def __init__(
-        self,
-        C: int,              # channels at this node
-        depth: int,          # recursion depth
-        leaf_factory,        # callable: leaf_factory(C_leaf) -> nn.Module
-        split_schedule=None, # e.g. ["time","channel","time", ...] (len >= depth)
-        overlap: int = 8,    # only used when split=="time"
-        causal: bool = False,
-    ):
-        super().__init__()
-        self.C = int(C)
-        self.depth = int(depth)
-        self.causal = causal
-        self.overlap = int(overlap)
-
-        # choose split type at this node
-        if split_schedule is None or len(split_schedule) == 0:
-            # default: alternate starting with time at the root
-            # depth>0 nodes: time, channel, time, channel, ...
-            self.split_type = "time" if depth % 2 == 1 else "channel"
-            child_schedule = None
-        else:
-            self.split_type = split_schedule[0]
-            child_schedule = split_schedule[1:]
-
-        if self.depth == 0:
-            # leaf
-            self.leaf = leaf_factory(self.C)
-            self.left = self.right = None
-        else:
-            if self.split_type == "channel":
-                # channel split -> each child gets subset of channels
-                C_left = self.C // 2
-                C_right = self.C - C_left
-                self.left  = HybridTree(C_left,  depth-1, leaf_factory,
-                                        split_schedule=child_schedule,
-                                        overlap=overlap, causal=causal)
-                self.right = HybridTree(C_right, depth-1, leaf_factory,
-                                        split_schedule=child_schedule,
-                                        overlap=overlap, causal=causal)
-                self.split_type = "time"
-                self.mix = nn.Identity()  # put 1x1 Conv1d(C, C) here if you want mixing
-            elif self.split_type == "time":
-                # time split -> each child sees same channels, half time (with overlap)
-                self.left  = HybridTree(self.C, depth-1, leaf_factory,
-                                        split_schedule=child_schedule,
-                                        overlap=overlap, causal=causal)
-                self.right = HybridTree(self.C, depth-1, leaf_factory,
-                                         split_schedule=child_schedule,
-                                         overlap=overlap, causal=causal)
-                self.split_type = "channel"
-                self.mix = nn.Identity()
-            else:
-                raise ValueError(f"Unknown split_type: {self.split_type}")
-
-    # ---------- helpers for time split ----------
-    def _split_with_overlap(self, x):
-        """
-        x: [B,C,L] -> xL[B,C,LL], xR[B,C,LR], meta
-        """
-        B, C, L = x.shape
-        mid = L // 2
-        ov  = min(self.overlap, mid, L - mid)
-        l0, l1 = 0, mid + ov
-        r0, r1 = mid - ov, L
-        xL = x[..., l0:l1]  # [B,C, mid+ov]
-        xR = x[..., r0:r1]  # [B,C, L-mid+ov]
-        return xL, xR, (l0, l1, r0, r1, ov, L)
-
-    def _stitch(self, yL, yR, meta):
-        """
-        yL: [B,C,LL], yR: [B,C,LR] -> [B,C,L]
-        meta from _split_with_overlap
-        """
-        l0, l1, r0, r1, ov, L = meta
-        B, C = yL.size(0), yL.size(1)
-        y = yL.new_zeros(B, C, L)
-
-        # Left non-overlap [0:r0]
-        if r0 > 0:
-            y[..., :r0] = yL[..., :r0]
-
-        # Right non-overlap [l1:r1]
-        if r1 > l1:
-            y[..., l1:r1] = yR[..., (l1 - r0):(r1 - r0)]
-
-        # Overlap [r0:l1]
-        len_ov = l1 - r0
-        if len_ov > 0:
-            left_seg  = yL[..., r0:l1]
-            right_seg = yR[..., :len_ov]
-            t = torch.linspace(0, 1, steps=len_ov, device=y.device, dtype=y.dtype)
-            wL = (1.0 - t).view(1, 1, len_ov)
-            wR = t.view(1, 1, len_ov)
-            y[..., r0:l1] = left_seg * wL + right_seg * wR
-
-        return y
-
-    # ---------- unified forward ----------
-    def forward(self, x):  # x: [B, C_here, L_here]
-        if self.depth == 0:
-            return self.leaf(x)
-
-        if self.split_type == "channel":
-            # ---- your first forward (channel split) ----
-            chL = self.left.C
-            xL, xR = torch.split(x, [chL, self.C - chL], dim=1)  # split channels
-            yL = self.left(xL)
-            yR = self.right(xR)
-            y  = torch.cat([yL, yR], dim=1)  # concat channels back
-            return self.mix(y)
-
-        else:  # self.split_type == "time"
-            # ---- your second forward (time split) ----
-            xL, xR, meta = self._split_with_overlap(x)
-            yL = self.left(xL)
-            yR = self.right(xR)
-            y  = self._stitch(yL, yR, meta)
-            return self.mix(y)
 

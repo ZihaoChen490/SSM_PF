@@ -4,7 +4,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from typing import Optional
 # from src.arch.fast_backbone import FastBackbone
-from src.arch.fast_backbone_CD import FastBackbone#, TimeSplitBackbone
+from src.arch.fast_backbone_TD import  TimeSplitBackbone
 
 
 
@@ -78,7 +78,7 @@ class god_dynamight(nn.Module):
         # Import proper components        
         # 1) Backbone: the core SSM feature extractor
         self.residual_block = "dwglu"
-        self.backbone = FastBackbone(
+        self.backbone = TimeSplitBackbone(
             input_dim=self.input_dim,
             hidden_dim=self.hidden_dim,
             output_dim=self.input_dim,
@@ -87,8 +87,9 @@ class god_dynamight(nn.Module):
             num_features=self.num_features,
             dropout=self.dropout,
             init_skip=self.init_skip,
-            tree_depth=2,     # try 2–3 for ETTx
-            leaf_kernel=7,
+            pred_len=self.pred_len,
+            tree_depth=3,     # try 2–3 for ETTx
+            leaf_kernel=5,
             overlap=8,
             causal=True,
         )
@@ -107,39 +108,39 @@ class god_dynamight(nn.Module):
         self.num_pieces =4
 
 
-    def _init_diffusion(self, timesteps: int, beta_start: float = 1e-4, beta_end: float = 2e-2, schedule: str = "linear"):
-        # choose schedule
-        T = int(max(1, timesteps))
-        if schedule == "linear":
-            betas = torch.linspace(beta_start, beta_end, T, device=self.backbone.class_linear.weight.device if hasattr(self.backbone, "class_linear") else None)
-        elif schedule == "cosine":
-            # Nichol & Dhariwal cosine schedule (often stabler)
-            s = 0.008
-            steps = torch.arange(T + 1, dtype=torch.float32, device=betas.device if 'betas' in locals() else None)
-            f = torch.cos(((steps / T) + s) / (1 + s) * torch.pi * 0.5) ** 2
-            a_bar = (f / f[0]).clamp(min=1e-8)
-            betas = (1 - (a_bar[1:] / a_bar[:-1])).clamp(1e-8, 0.999)
-        else:
-            raise ValueError(f"Unknown schedule: {schedule}")
+    # def _init_diffusion(self, timesteps: int, beta_start: float = 1e-4, beta_end: float = 2e-2, schedule: str = "linear"):
+    #     # choose schedule
+    #     T = int(max(1, timesteps))
+    #     if schedule == "linear":
+    #         betas = torch.linspace(beta_start, beta_end, T, device=self.backbone.class_linear.weight.device if hasattr(self.backbone, "class_linear") else None)
+    #     elif schedule == "cosine":
+    #         # Nichol & Dhariwal cosine schedule (often stabler)
+    #         s = 0.008
+    #         steps = torch.arange(T + 1, dtype=torch.float32, device=betas.device if 'betas' in locals() else None)
+    #         f = torch.cos(((steps / T) + s) / (1 + s) * torch.pi * 0.5) ** 2
+    #         a_bar = (f / f[0]).clamp(min=1e-8)
+    #         betas = (1 - (a_bar[1:] / a_bar[:-1])).clamp(1e-8, 0.999)
+    #     else:
+    #         raise ValueError(f"Unknown schedule: {schedule}")
 
-        # compute buffers in fp32 for stability
-        betas  = betas.to(dtype=torch.float32)
-        alphas = 1.0 - betas
-        a_bar  = torch.cumprod(alphas, dim=0)
-        a_bar_prev = F.pad(a_bar[:-1], (1, 0), value=1.0)
+    #     # compute buffers in fp32 for stability
+    #     betas  = betas.to(dtype=torch.float32)
+    #     alphas = 1.0 - betas
+    #     a_bar  = torch.cumprod(alphas, dim=0)
+    #     a_bar_prev = F.pad(a_bar[:-1], (1, 0), value=1.0)
 
-        # register buffers
-        self.register_buffer("betas", betas)
-        self.register_buffer("alphas", alphas)
-        self.register_buffer("alphas_cumprod", a_bar)
-        self.register_buffer("alphas_cumprod_prev", a_bar_prev)
-        self.register_buffer("sqrt_alphas_cumprod", a_bar.sqrt())
-        self.register_buffer("sqrt_one_minus_alphas_cumprod", (1.0 - a_bar).sqrt())
-        self.register_buffer("sqrt_recip_alphas", (1.0 / alphas).sqrt())
-        self.register_buffer(
-            "posterior_variance",
-            betas * (1.0 - a_bar_prev) / (1.0 - a_bar + 1e-8),
-        )
+    #     # register buffers
+    #     self.register_buffer("betas", betas)
+    #     self.register_buffer("alphas", alphas)
+    #     self.register_buffer("alphas_cumprod", a_bar)
+    #     self.register_buffer("alphas_cumprod_prev", a_bar_prev)
+    #     self.register_buffer("sqrt_alphas_cumprod", a_bar.sqrt())
+    #     self.register_buffer("sqrt_one_minus_alphas_cumprod", (1.0 - a_bar).sqrt())
+    #     self.register_buffer("sqrt_recip_alphas", (1.0 / alphas).sqrt())
+    #     self.register_buffer(
+    #         "posterior_variance",
+    #         betas * (1.0 - a_bar_prev) / (1.0 - a_bar + 1e-8),
+    #     )
 
 
     @staticmethod
@@ -257,10 +258,10 @@ class god_dynamight(nn.Module):
         tk = torch.zeros(batch_x.size(0), dtype=torch.long, device=batch_x.device)
         forecast = self.forecast(batch_x, tk, bxm, bym)  # Forecast future
         forecast_loss = F.mse_loss(forecast, batch_y, reduction='mean')  # MSE loss for reconstruction
-        recon = self.reconstruct(batch_x, tk, bxm)  # Forecast future
-        recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
-        recon_y = self.reconstruct(batch_y, tk, bym)  # Forecast future
-        recon_y_loss = F.mse_loss(recon_y, batch_y, reduction='mean')
+        # recon = self.reconstruct(batch_x, tk, bxm)  # Forecast future
+        # recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
+        # recon_y = self.reconstruct(batch_y, tk, bym)  # Forecast future
+        # recon_y_loss = F.mse_loss(recon_y, batch_y, reduction='mean')
         # (logits_real, logits_fake), (D_real, D_fake) = self.discriminator([batch_y, forecast.detach()], tk, bym)
         # adv_loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
         # loss = forecast_loss+ recon_x_loss+recon_y_loss + adv_loss  #+ 0.002 * kl  0.3*(recon_x_loss+recon_y_loss) +
@@ -283,7 +284,7 @@ class god_dynamight(nn.Module):
 
         # ===== total loss (keep it small so it “nudges” only) =====
         # λ_adv = 0.1   # start small; tune 0.03–0.2
-        loss = forecast_loss + recon_x_loss + recon_y_loss #+ adv_loss
+        loss = forecast_loss# + recon_x_loss + recon_y_loss #+ adv_loss
             # + λ_adv * adv_G_loss_t \
             # + 0.2 * adv_D_loss_t
 

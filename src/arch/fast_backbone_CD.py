@@ -208,7 +208,7 @@ class FastBackbone(nn.Module):
 
         def leaf_factory(ch):
             return TreeConvLeaf(ch, kernel_size=kernel_size, dilation=1, dropout=dropout, causal=causal)
-        self.tree = ChannelTree(ch=self.hidden_dim, depth=depth, leaf_factory=leaf_factory, K_imf=7, sig0=1.0, ratio=1.6, win=8, temperature=1.0)
+        self.tree = ChannelTree(ch=self.hidden_dim, depth=depth, leaf_factory=leaf_factory, K_imf=leaf_kernel, sig0=1.0, ratio=1.6, win=8, temperature=1.0)
 
         # head (unchanged)
         self.out_linear = nn.Sequential(
@@ -239,12 +239,7 @@ class FastBackbone(nn.Module):
         x = x.view(B, self.hidden_dim, C, L).reshape(B * C, self.hidden_dim, L)
 
         # ===== tree vs sequential =====
-        if self.use_tree:
-            y = self.tree(x)                   # [B*C, H, L]
-        else:
-            y = x
-            for blk in self.blocks:
-                y, _ = blk(y, t_emb=None, f_emb=None)
+        y = self.tree(x)                   # [B*C, H, L]
 
         h = y.transpose(1, 2)                  # [B*C, L, H]
         h = h.view(B, C, L, self.hidden_dim).transpose(1, 2)  # [B, L, C, H]
