@@ -239,12 +239,7 @@ class FastBackbone(nn.Module):
         x = x.view(B, self.hidden_dim, C, L).reshape(B * C, self.hidden_dim, L)
 
         # ===== tree vs sequential =====
-        if self.use_tree:
-            y = self.tree(x)                   # [B*C, H, L]
-        else:
-            y = x
-            for blk in self.blocks:
-                y, _ = blk(y, t_emb=None, f_emb=None)
+        y = self.tree(x)                   # [B*C, H, L]
 
         h = y.transpose(1, 2)                  # [B*C, L, H]
         h = h.view(B, C, L, self.hidden_dim).transpose(1, 2)  # [B, L, C, H]
