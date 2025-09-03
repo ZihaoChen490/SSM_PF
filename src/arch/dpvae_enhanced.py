@@ -4,7 +4,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from typing import Optional
 # from src.arch.fast_backbone import FastBackbone
-from src.arch.fast_backbone_CD import FastBackbone#, TimeSplitBackbone
+from src.arch.fast_backbone_CD import FastBackbone
+# from src.arch.fast_backbone_TD import TimeSplitBackbone
 
 
 

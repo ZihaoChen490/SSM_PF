@@ -208,7 +208,7 @@ class FastBackbone(nn.Module):
 
         def leaf_factory(ch):
             return TreeConvLeaf(ch, kernel_size=kernel_size, dilation=1, dropout=dropout, causal=causal)
-        self.tree = ChannelTree(ch=self.hidden_dim, depth=depth, leaf_factory=leaf_factory, K_imf=7, sig0=1.0, ratio=1.6, win=8, temperature=1.0)
+        self.tree = ChannelTree(ch=self.hidden_dim, depth=depth, leaf_factory=leaf_factory, K_imf=7, sig0=0.1, ratio=2.0, win=8, temperature=1.0)
 
         # head (unchanged)
         self.out_linear = nn.Sequential(
