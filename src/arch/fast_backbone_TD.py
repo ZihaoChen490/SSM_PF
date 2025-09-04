@@ -1,10 +1,296 @@
+
+
+import math
 import torch
 import torch.nn as nn
-# import torch.nn.functional as F
+import torch.nn.functional as F
 
-# @torch.no_grad()
-# def decomp_dog(x, K=6, sig0=1.0, ratio=1.6):
-#     return imf_scale_space_DoG(x, K=K, sig0=sig0, ratio=ratio)  # [B,C,K,L]
+class TimeSplitBackbone(nn.Module):
+    """
+    Input:  x[B,L,C]   Output: [B,L,C]
+    Channel-separable fanout -> TimeTree over **time** -> head.
+    """
+    def __init__(self,
+                 input_dim,
+                 hidden_dim,
+                 output_dim,          # kept for API symmetry
+                 step_emb,
+                 num_features=0,      # optional side features; simple add
+                 num_residual_blocks=2,
+                 dropout=0.0,
+                 init_skip=True,
+                 tree_depth=2,        # tune 1..4
+                 leaf_kernel=7,
+                 overlap=8,
+                 pred_len=None,       # forecast horizon; None to disable
+                 causal=False):
+        super().__init__()
+        self.init_skip = init_skip
+        self.hidden_dim = hidden_dim
+        self.num_features = num_features
+        
+
+        # channel-separable expand: [B,C,L] -> [B*C, H, L]
+        # self.cs_init = nn.Conv1d(input_dim, input_dim*hidden_dim, 1, groups=input_dim, bias=True)
+        self.feat_proj = None
+
+        def leaf_factory(C):
+            return TreeConvLeaf(C, kernel_size=leaf_kernel, dilation=1, dropout=dropout, causal=causal)
+
+        self.tree = TimeTree(
+            C=input_dim,
+            total_depth=tree_depth,
+            depth=tree_depth,
+            leaf_factory=leaf_factory,
+            kernel_size=leaf_kernel,
+            overlap=overlap,
+            dropout=dropout,
+            causal=causal,
+            # new decomposition/router knobs:
+            pred_len=pred_len,
+            K_imf=leaf_kernel,        # number of bands
+            steps0=1,       # smoothing steps for first low-pass
+            grow=4,         # multiplicative growth of steps per deeper band
+            temperature=0.2 # Gumbel-softmax routing temp
+        )
+
+        self.out_linear = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.SiLU(),
+            nn.Linear(hidden_dim, 1),
+        )
+
+    def forward(self, x, t=None, features=None,mode="route"):   # t ignored by design
+        B, L, C = x.shape
+        x = x.transpose(1, 2).contiguous()
+        out = self.tree(x, mode=mode)                          # [B*C, H, L]
+        if mode == "forecast":
+            return out.transpose(1, 2).contiguous()  # [B,L,C]
+        out = out + x
+        return out.transpose(1, 2).contiguous()  # [B,L,C]
+
+
+
+
+# -------------------------
+# Your TimeTree with modes
+# -------------------------
+class TimeTree(nn.Module):
+    def __init__(self, C, total_depth, depth, leaf_factory,
+                 kernel_size=7, overlap=8, dropout=0.0, causal=False,
+                 K_imf=6, steps0=1, grow=2, temperature=0.7,
+                 router_type="linear", selector_hidden=32, seq_len=336,        # NEW
+                 pred_len=None, forecast_hidden=64                 # NEW
+                 ):
+        super().__init__()
+        self.depth = int(depth)
+        self.total_depth = int(total_depth)
+        self.C = C
+        self.overlap = int(overlap)
+        self.causal = bool(causal)
+
+        # IMF/decomp params
+        self.K = int(K_imf)
+        self.steps0 = int(steps0)
+        self.grow = float(grow)
+        self.temperature = float(temperature)
+
+        # forecast head (root only uses it)
+        self.pred_len = None if pred_len is None else int(pred_len)
+        self.seq_len = int(seq_len)
+        # self.forecast_head = IMFResidualHead(pred_len=self.seq_len, tail=64, hidden=64, dropout=0.1)
+        self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
+
+        if self.depth == 0:
+            self.leaf = leaf_factory(C)
+            self.left = self.right = None
+        elif self.depth!=0 and self.total_depth > self.depth:
+            # router: either your linear W,b or an MLP on band stats
+            # self.band_stats = BandStats() 
+            self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+
+            self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
+
+
+            self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
+                                  kernel_size=kernel_size, overlap=overlap,
+                                  dropout=dropout, causal=causal,
+                                  K_imf=self.K, steps0=self.steps0, grow=self.grow,
+                                  temperature=self.temperature,
+                                  router_type=router_type, selector_hidden=selector_hidden, seq_len=seq_len,
+                                  pred_len=pred_len, forecast_hidden=forecast_hidden)
+            self.right = TimeTree(C, total_depth, depth-1, leaf_factory,
+                                  kernel_size=kernel_size, overlap=overlap,
+                                  dropout=dropout, causal=causal,
+                                  K_imf=self.K, steps0=self.steps0, grow=self.grow,
+                                  temperature=self.temperature,
+                                  router_type=router_type, selector_hidden=selector_hidden, seq_len=seq_len,
+                                  pred_len=pred_len, forecast_hidden=forecast_hidden)
+            self.mix = nn.Identity()
+        else:
+            self.forecast_proj1 = nn.ModuleList(
+                [nn.Linear(self.seq_len//2+overlap, forecast_hidden)
+                 for i in range(2*self.K)]
+            )
+            self.activate = nn.LeakyReLU()
+            self.forecast_proj2 = nn.ModuleList(
+                [nn.Linear(forecast_hidden, self.pred_len)
+                 for i in range(2*self.K)]
+            )
+            self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+
+            self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
+
+
+            self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
+                                  kernel_size=kernel_size, overlap=overlap,
+                                  dropout=dropout, causal=causal,
+                                  K_imf=self.K, steps0=self.steps0, grow=self.grow,
+                                  temperature=self.temperature,
+                                  router_type=router_type, selector_hidden=selector_hidden,
+                                  pred_len=pred_len, forecast_hidden=forecast_hidden)
+            self.right = TimeTree(C, total_depth, depth-1, leaf_factory,
+                                  kernel_size=kernel_size, overlap=overlap,
+                                  dropout=dropout, causal=causal,
+                                  K_imf=self.K, steps0=self.steps0, grow=self.grow,
+                                  temperature=self.temperature,
+                                  router_type=router_type, selector_hidden=selector_hidden,
+                                  pred_len=pred_len, forecast_hidden=forecast_hidden)
+            self.mix = nn.Identity()
+    # ---------- helpers ----------
+    def _split_with_overlap(self, x):
+        B, C, L = x.shape
+        mid = L // 2
+        ov  = min(self.overlap, mid, L-mid)
+        l0, l1 = 0, mid + ov
+        r0, r1 = mid - ov, L
+        xL = x[..., l0:l1]
+        xR = x[..., r0:r1]
+        return xL, xR, (l0, l1, r0, r1, ov, L)
+
+    def _stitch(self, yL, yR, meta, t_emb=None):
+        l0, l1, r0, r1, ov, L = meta
+        B, C = yL.size(0), yL.size(1)
+        y = yL.new_zeros(B, C, L)
+        if r0 > 0: y[..., :r0] = yL[..., :r0]
+        if r1 > l1: y[..., l1:r1] = yR[..., (l1 - r0):(r1 - r0)]
+        len_ov = l1 - r0
+        if len_ov > 0:
+            left_seg  = yL[..., r0:l1]
+            right_seg = yR[..., :len_ov]
+            t  = torch.linspace(0, 1, steps=len_ov, device=y.device)
+            wL = (1.0 - t).view(1, 1, len_ov)
+            wR = t.view(1, 1, len_ov)
+            y[..., r0:l1] = left_seg * wL + right_seg * wR
+        return y
+
+    @torch.no_grad()
+    def _decompose(self, x):  # [B,C,L] -> [B,C,K,L]
+        # Use your diffusion decomposer here:
+        imfs = diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0,
+                                  grow=self.grow, causal=self.causal)
+        # imfs = decomp_haar(x, levels=3)
+        return imfs
+
+
+    def forward(self, x, node_id=1, mode="route"):  # mode ∈ {'route','reconstruct','forecast'}
+
+        # ---- leaf behavior ----
+        if self.depth == 0:
+            return self.leaf(x)
+
+        # ---- internal node: decompose once, route each child by band-softmax ----
+        xL_raw, xR_raw, meta = self._split_with_overlap(x)
+        l0, l1, r0, r1, ov, L = meta
+
+        with torch.no_grad():
+            imfsL = self._decompose(xL_raw)                     # [B,C,K,L]
+            imfsR = self._decompose(xR_raw)                     # [B,C,K,L]
+
+            # scores -> global softmax over K (one weight per band)
+            # forward (before routing)
+            featsL = self.band_feat(imfsL)   # [B,C,K,feat_ch]
+            featsR = self.band_feat(imfsR)
+            wL = self.mlp_score(featsL)      # [B,C,K]
+            wR = self.mlp_score(featsR)
+
+            # band-weighted inputs per child
+            xL = self._sum_bands(imfsL, wL)               # [B,C,LL]
+            xR = self._sum_bands(imfsR, wR)               # [B,C,LR]
+
+        # recurse with same mode (route vs reconstruct differs only at leaves)
+        yL = self.left(xL,  node_id * 2,     mode=mode)
+        yR = self.right(xR, node_id * 2 + 1, mode=mode)
+
+
+        # stitch siblings
+        y = self._stitch(yL, yR, meta)
+        # ---- forecast at root ----
+        if mode == "forecast" and self.depth == self.total_depth:
+
+            return self.forecast(torch.cat([imfsL * wL.unsqueeze(-1), imfsR * wR.unsqueeze(-1)],dim=2), x)               # [B,C,H]
+        return self.mix(y)
+
+    def _sum_bands(self, imfs, w):        # [B,C,K,L] x [B,C,K] -> [B,C,L]
+        return (imfs * w.unsqueeze(-1)).sum(dim=2)
+
+    def forecast(self, total_imf, x_cf):
+        for i in range(2*self.K):
+            y_current_imf = self.forecast_proj2[i](
+                self.activate(
+                    self.forecast_proj1[i](total_imf[:, :, i, :])
+                )
+            )
+            y_current_imf = y_current_imf.unsqueeze(2)
+            if i == 0:
+                y_imf = y_current_imf
+            else:
+                y_imf = torch.cat((y_imf, y_current_imf), axis=2)
+        y = torch.sum(y_imf, 2)  # (B, N, T)
+        # y = y +  x_cf
+        # y = self.forecast_fc(y)
+        # y = y.unsqueeze(2) # (B, N, T) -->  (B, N, 1, T)
+
+        return y  # (B, N, 1, T)
+
+
+def _same_pad_1d(k, d=1):
+    return (k - 1) * d // 2
+
+
+class TreeConvLeaf(nn.Module):
+    """
+    Lightweight leaf (per-channel depthwise conv + GLU + norm + residual).
+    No FiLM / time embedding — by design (we're paring it back).
+    Input/Output: x [B*, Ch, L]
+    """
+    def __init__(self, ch, kernel_size=5, dilation=1, dropout=0.0, causal=False):
+        super().__init__()
+        self.causal = causal
+        self.dilation = dilation
+        self.dw = nn.Conv1d(ch, ch, kernel_size,
+                            padding=0 if causal else _same_pad_1d( kernel_size, dilation),
+                            dilation=dilation, groups=ch)
+        self.pw_in  = nn.Conv1d(ch, 2*ch, 1)
+        self.pw_out = nn.Conv1d(ch, ch, 1)
+        self.norm   = nn.LayerNorm(ch)
+        self.drop   = nn.Dropout(dropout)
+
+    def forward(self, x):               # x: [B*, Ch, L]
+        if self.causal:
+            pad = (self.dw.kernel_size[0]-1) * self.dilation
+            h = self.dw(F.pad(x, (pad, 0)))
+        else:
+            h = self.dw(x)
+        h = self.pw_in(h)
+        h_g, h_x = h.chunk(2, dim=1)
+        h = torch.sigmoid(h_g) * h_x     # GLU
+        h = self.pw_out(h)
+        h = h.transpose(1, 2)            # [B*, L, Ch]
+        h = self.norm(h).transpose(1, 2)
+        h = self.drop(h)
+        return x + h                      # residual
+
 
 @torch.no_grad()
 def decomp_haar(x, levels=3):
@@ -137,19 +423,19 @@ def diffuse_multiscale_plus(x, K=8, steps0=1, grow=2,
 
     return imfs
 
-class DiffuseIMF(nn.Module):
-    def __init__(self, K, steps0=1, grow=2.0, causal=False):
-        super().__init__()
-        self.K = int(K)
-        self.steps0 = int(steps0)
-        self.grow = float(grow)
-        self.causal = bool(causal)
+# class DiffuseIMF(nn.Module):
+#     def __init__(self, K, steps0=1, grow=2.0, causal=False):
+#         super().__init__()
+#         self.K = int(K)
+#         self.steps0 = int(steps0)
+#         self.grow = float(grow)
+#         self.causal = bool(causal)
 
-    def forward(self, x):  # x: [B,C,L]
-        with torch.no_grad():
-            imfs = diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0,
-                                      grow=self.grow, causal=self.causal)  # [B,C,K,L]
-        return imfs
+#     def forward(self, x):  # x: [B,C,L]
+#         with torch.no_grad():
+#             imfs = diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0,
+#                                       grow=self.grow, causal=self.causal)  # [B,C,K,L]
+#         return imfs
 
 class BandPool(nn.Module):
     """
@@ -184,44 +470,64 @@ class BandSelectorMLP(nn.Module):
 
 
 
-import math
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-
 # -------------------------
 # Small per-IMF forecast head
 # -------------------------
-class IMFForecastHead(nn.Module):
+class IMFResidualHead(nn.Module):
     """
-    Input:  imfs [B,C,K,L]
-    Output: y_pred [B,C,H]
-    Shared tiny temporal conv for each band, then linear -> H, then soft gating over K by band energy.
+    Deterministic: forecast = baseline + sum_k gate_k * contrib_k
+    - Uses only IMFs from the context window.
+    - Shared tiny conv encodes each IMF's tail (few params).
+    - Soft gates across IMFs to prevent overfitting.
     """
-    def __init__(self, pred_len, hidden=64):
+    def __init__(self, pred_len: int, tail: int = 64, hidden: int = 64,
+                 dropout: float = 0.1, gate_tau: float = 1.0, band_dropout_p: float = 0.1):
         super().__init__()
-        self.pred_len = int(pred_len)
-        self.temporal = nn.Sequential(
-            nn.Conv1d(1, hidden, 3, padding=1),
+        self.H = pred_len
+        self.tail = tail
+        self.band_dropout_p = band_dropout_p
+        self.gate_tau = gate_tau
+
+        # shared per-IMF encoder (very small)
+        self.enc = nn.Sequential(
+            nn.Conv1d(1, hidden, 3, padding=1, bias=False),
             nn.SiLU(),
-            nn.Conv1d(hidden, hidden, 3, padding=1),
+            nn.Conv1d(hidden, hidden, 3, padding=1, bias=False),
             nn.SiLU(),
         )
-        self.readout = nn.Linear(hidden, self.pred_len)
+        self.readout = nn.Linear(hidden, self.H)  # per-IMF contribution to horizon
+        self.drop = nn.Dropout(dropout)
 
-    def forward(self, imfs):  # [B,C,K,L]
+        # soft gate across IMFs from simple tail stats (energy + abs-mean)
+        self.gate = nn.Sequential(nn.Linear(2, 32), nn.SiLU(), nn.Linear(32, 1))
+
+    def forward(self, imfs: torch.Tensor) -> torch.Tensor:
+        # imfs: [B,C,K,L], x_cf: [B,C,L]
         B, C, K, L = imfs.shape
-        z = imfs.reshape(B*C*K, 1, L)              # shared conv over time per band
-        h = self.temporal(z)                       # [B*C*K, hidden, L]
-        h_last = h[..., -1]                        # [B*C*K, hidden]
-        y_band = self.readout(h_last)              # [B*C*K, H]
-        y_band = y_band.view(B, C, K, self.pred_len)  # [B,C,K,H]
+        T = min(self.tail, L)
+        tail_imf = imfs[..., -T:]                     # [B,C,K,T]
 
-        # energy-based soft gating over K
-        w = (imfs**2).mean(dim=-1)                 # [B,C,K]
-        w = F.softmax(w, dim=2)                    # [B,C,K]
-        y = (y_band * w.unsqueeze(-1)).sum(dim=2)  # [B,C,H]
-        return y
+        # (optional) band dropout to regularize
+        if self.training and self.band_dropout_p > 0:
+            mask = (torch.rand(B, C, K, 1, device=imfs.device) > self.band_dropout_p).float()
+            tail_imf = tail_imf * mask
+
+        # encode each IMF tail with shared conv
+        z = tail_imf.reshape(B*C*K, 1, T)             # [B*C*K,1,T]
+        h = self.enc(z).mean(-1)                      # global avg -> [B*C*K, hidden]
+        h = self.drop(h).view(B, C, K, -1)            # [B,C,K,hidden]
+
+        # per-IMF contribution
+        y_band = self.readout(h.view(B*C*K, -1)).view(B, C, K, self.H)  # [B,C,K,H]
+
+        # soft gates from stats
+        e = tail_imf.pow(2).mean(-1)                  # [B,C,K]
+        a = tail_imf.abs().mean(-1)                   # [B,C,K]
+        g = self.gate(torch.stack([e, a], dim=-1)).squeeze(-1)          # [B,C,K]
+        w = torch.softmax(g / self.gate_tau, dim=2)                      # [B,C,K]
+
+        contrib = (y_band * w.unsqueeze(-1)).sum(dim=2)                  # [B,C,H]
+        return contrib    
 
 
 # class BandStats(nn.Module):
@@ -249,24 +555,7 @@ class MLPScore(nn.Module):
         weights = F.softmax(scores / self.tau, dim=2)         # global over K
         return weights                                        # [B,C,K]
 
-class IMFForecastHead(nn.Module):
-    # Predict future H steps from IMFs (mean over time → MLP)
-    def __init__(self, C, K, pred_len, hidden=64):
-        super().__init__()
-        self.pool = nn.AdaptiveAvgPool1d(1)
-        self.mlp  = nn.Sequential(
-            nn.Linear(C*K, C*hidden), nn.SiLU(),
-            nn.Linear(C*hidden, C*pred_len)
-        )
-        self.C = C
-        self.pred_len = pred_len
-
-    def forward(self, imfs):              # imfs: [B,C,K,L]
-        B, C, K, L = imfs.shape
-        x = imfs.reshape(B, C*K, L)       # fold bands
-        x = self.pool(x).squeeze(-1)      # [B, C*K]
-        y = self.mlp(x).view(B, C, self.pred_len)
-        return y   
+  
 class IMFTimeFeat(nn.Module):
     def __init__(self, feat_ch=16, k=5):
         super().__init__()
@@ -280,256 +569,5 @@ class IMFTimeFeat(nn.Module):
         z = imfs.reshape(B*C*K, 1, L)
         f = self.net(z).squeeze(-1).view(B, C, K, -1)
         return f
-# -------------------------
-# Your TimeTree with modes
-# -------------------------
-class TimeTree(nn.Module):
-    def __init__(self, C, total_depth, depth, leaf_factory,
-                 kernel_size=7, overlap=8, dropout=0.0, causal=False,
-                 K_imf=6, steps0=1, grow=2, temperature=0.7,
-                 router_type="linear", selector_hidden=32,         # NEW
-                 pred_len=None, forecast_hidden=64                 # NEW
-                 ):
-        super().__init__()
-        self.depth = int(depth)
-        self.total_depth = int(total_depth)
-        self.C = C
-        self.overlap = int(overlap)
-        self.causal = bool(causal)
-
-        # IMF/decomp params
-        self.K = int(K_imf)
-        self.steps0 = int(steps0)
-        self.grow = float(grow)
-        self.temperature = float(temperature)
-
-        # forecast head (root only uses it)
-        self.pred_len = None if pred_len is None else int(pred_len)
-        self.forecast_head = (IMFForecastHead(C=self.C, K=self.K,
-                                      pred_len=self.pred_len,
-                                      hidden=forecast_hidden)
-                      if self.pred_len else None)
-
-        if self.depth == 0:
-            self.leaf = leaf_factory(C)
-            self.left = self.right = None
-        else:
-            # router: either your linear W,b or an MLP on band stats
-            # self.band_stats = BandStats()
-            self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
-
-            self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
 
 
-            self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
-                                  kernel_size=kernel_size, overlap=overlap,
-                                  dropout=dropout, causal=causal,
-                                  K_imf=self.K, steps0=self.steps0, grow=self.grow,
-                                  temperature=self.temperature,
-                                  router_type=router_type, selector_hidden=selector_hidden,
-                                  pred_len=pred_len, forecast_hidden=forecast_hidden)
-            self.right = TimeTree(C, total_depth, depth-1, leaf_factory,
-                                  kernel_size=kernel_size, overlap=overlap,
-                                  dropout=dropout, causal=causal,
-                                  K_imf=self.K, steps0=self.steps0, grow=self.grow,
-                                  temperature=self.temperature,
-                                  router_type=router_type, selector_hidden=selector_hidden,
-                                  pred_len=pred_len, forecast_hidden=forecast_hidden)
-            self.mix = nn.Identity()
-
-    # ---------- helpers ----------
-    def _split_with_overlap(self, x):
-        B, C, L = x.shape
-        mid = L // 2
-        ov  = min(self.overlap, mid, L-mid)
-        l0, l1 = 0, mid + ov
-        r0, r1 = mid - ov, L
-        xL = x[..., l0:l1]
-        xR = x[..., r0:r1]
-        return xL, xR, (l0, l1, r0, r1, ov, L)
-
-    def _stitch(self, yL, yR, meta, t_emb=None):
-        l0, l1, r0, r1, ov, L = meta
-        B, C = yL.size(0), yL.size(1)
-        y = yL.new_zeros(B, C, L)
-        if r0 > 0: y[..., :r0] = yL[..., :r0]
-        if r1 > l1: y[..., l1:r1] = yR[..., (l1 - r0):(r1 - r0)]
-        len_ov = l1 - r0
-        if len_ov > 0:
-            left_seg  = yL[..., r0:l1]
-            right_seg = yR[..., :len_ov]
-            t  = torch.linspace(0, 1, steps=len_ov, device=y.device)
-            wL = (1.0 - t).view(1, 1, len_ov)
-            wR = t.view(1, 1, len_ov)
-            y[..., r0:l1] = left_seg * wL + right_seg * wR
-        return y
-
-    @torch.no_grad()
-    def _decompose(self, x):  # [B,C,L] -> [B,C,K,L]
-        # Use your diffusion decomposer here:
-        # imfs = diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0,
-        #                           grow=self.grow, causal=self.causal)
-        imfs = decomp_haar(x, levels=3)
-        return imfs
-
-    def _route_logits(self, imfsL, imfsR):  # -> logitsL/logitsR: [B,C,K,2]
-        # if self.router_type == "linear":
-        #     eL = imfsL.pow(2).mean(dim=-1)  # [B,C,K]
-        #     eR = imfsR.pow(2).mean(dim=-1)  # [B,C,K]
-        #     logitsL = eL.unsqueeze(-1) * self.router_W + self.router_b
-        #     logitsR = eR.unsqueeze(-1) * self.router_W + self.router_b
-        # else:
-
-        logitsL = self.mlp_selector(imfsL)  # [B,C,K,2]
-        logitsR = self.mlp_selector(imfsR)
-        return logitsL, logitsR
-
-    def _sum_bands(self, imfs, w):        # [B,C,K,L] x [B,C,K] -> [B,C,L]
-        return (imfs * w.unsqueeze(-1)).sum(dim=2)
-
-    def forward(self, x, node_id=1, mode="route"):  # mode ∈ {'route','reconstruct','forecast'}
-        # ---- forecast at root ----
-        if mode == "forecast":
-            if self.depth != self.total_depth:
-                return x  # no-op if accidentally called below root
-            with torch.no_grad():
-                imfs = self._decompose(x)                 # [B,C,K,L]
-            if self.forecast_head is None:
-                raise ValueError("pred_len is None; set pred_len in TimeTree(...)")
-            return self.forecast_head(imfs)               # [B,C,H]
-
-        # ---- leaf behavior ----
-        if self.depth == 0:
-            return x if mode == "reconstruct" else self.leaf(x)
-
-        # ---- internal node: decompose once, route each child by band-softmax ----
-        xL_raw, xR_raw, meta = self._split_with_overlap(x)
-        l0, l1, r0, r1, ov, L = meta
-
-        with torch.no_grad():
-            imfs = self._decompose(x)                     # [B,C,K,L]
-            imfsL = imfs[..., l0:l1]                      # [B,C,K,LL]
-            imfsR = imfs[..., r0:r1]                      # [B,C,K,LR]
-
-            # scores -> global softmax over K (one weight per band)
-            # forward (before routing)
-            featsL = self.band_feat(imfsL)   # [B,C,K,feat_ch]
-            featsR = self.band_feat(imfsR)
-            wL = self.mlp_score(featsL)      # [B,C,K]
-            wR = self.mlp_score(featsR)
-
-            # band-weighted inputs per child
-            xL = self._sum_bands(imfsL, wL)               # [B,C,LL]
-            xR = self._sum_bands(imfsR, wR)               # [B,C,LR]
-
-        # recurse with same mode (route vs reconstruct differs only at leaves)
-        yL = self.left(xL,  node_id * 2,     mode=mode)
-        yR = self.right(xR, node_id * 2 + 1, mode=mode)
-
-        # stitch siblings
-        y = self._stitch(yL, yR, meta)
-        return self.mix(y)
-
-
-class TimeSplitBackbone(nn.Module):
-    """
-    Input:  x[B,L,C]   Output: [B,L,C]
-    Channel-separable fanout -> TimeTree over **time** -> head.
-    """
-    def __init__(self,
-                 input_dim,
-                 hidden_dim,
-                 output_dim,          # kept for API symmetry
-                 step_emb,
-                 num_features=0,      # optional side features; simple add
-                 num_residual_blocks=2,
-                 dropout=0.0,
-                 init_skip=True,
-                 tree_depth=2,        # tune 1..4
-                 leaf_kernel=7,
-                 overlap=8,
-                 pred_len=None,       # forecast horizon; None to disable
-                 causal=False):
-        super().__init__()
-        self.init_skip = init_skip
-        self.hidden_dim = hidden_dim
-        self.num_features = num_features
-        
-
-        # channel-separable expand: [B,C,L] -> [B*C, H, L]
-        # self.cs_init = nn.Conv1d(input_dim, input_dim*hidden_dim, 1, groups=input_dim, bias=True)
-        self.feat_proj = None
-
-        def leaf_factory(C):
-            return TreeConvLeaf(C, kernel_size=leaf_kernel, dilation=1, dropout=dropout, causal=causal)
-
-        self.tree = TimeTree(
-            C=input_dim,
-            total_depth=tree_depth,
-            depth=tree_depth,
-            leaf_factory=leaf_factory,
-            kernel_size=leaf_kernel,
-            overlap=overlap,
-            dropout=dropout,
-            causal=causal,
-            # new decomposition/router knobs:
-            pred_len=pred_len,
-            K_imf=leaf_kernel,        # number of bands
-            steps0=1,       # smoothing steps for first low-pass
-            grow=4,         # multiplicative growth of steps per deeper band
-            temperature=0.2 # Gumbel-softmax routing temp
-        )
-
-        self.out_linear = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.SiLU(),
-            nn.Linear(hidden_dim, 1),
-        )
-
-    def forward(self, x, t=None, features=None,mode="route"):   # t ignored by design
-        B, L, C = x.shape
-        x = x.transpose(1, 2).contiguous()
-        out = self.tree(x, mode=mode)                          # [B*C, H, L]
-        out = out + x
-        return out.transpose(1, 2).contiguous()  # [B,L,C]
-
-
-
-
-
-def _same_pad_1d(k, d=1):
-    return (k - 1) * d // 2
-
-
-class TreeConvLeaf(nn.Module):
-    """
-    Lightweight leaf (per-channel depthwise conv + GLU + norm + residual).
-    No FiLM / time embedding — by design (we're paring it back).
-    Input/Output: x [B*, Ch, L]
-    """
-    def __init__(self, ch, kernel_size=5, dilation=1, dropout=0.0, causal=False):
-        super().__init__()
-        self.causal = causal
-        self.dilation = dilation
-        self.dw = nn.Conv1d(ch, ch, kernel_size,
-                            padding=0 if causal else _same_pad_1d( kernel_size, dilation),
-                            dilation=dilation, groups=ch)
-        self.pw_in  = nn.Conv1d(ch, 2*ch, 1)
-        self.pw_out = nn.Conv1d(ch, ch, 1)
-        self.norm   = nn.LayerNorm(ch)
-        self.drop   = nn.Dropout(dropout)
-
-    def forward(self, x):               # x: [B*, Ch, L]
-        if self.causal:
-            pad = (self.dw.kernel_size[0]-1) * self.dilation
-            h = self.dw(F.pad(x, (pad, 0)))
-        else:
-            h = self.dw(x)
-        h = self.pw_in(h)
-        h_g, h_x = h.chunk(2, dim=1)
-        h = torch.sigmoid(h_g) * h_x     # GLU
-        h = self.pw_out(h)
-        h = h.transpose(1, 2)            # [B*, L, Ch]
-        h = self.norm(h).transpose(1, 2)
-        h = self.drop(h)
-        return x + h                      # residual

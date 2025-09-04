@@ -82,41 +82,6 @@ class god_dynamight(nn.Module):
         self.num_pieces =4
 
 
-    # def _init_diffusion(self, timesteps: int, beta_start: float = 1e-4, beta_end: float = 2e-2, schedule: str = "linear"):
-    #     # choose schedule
-    #     T = int(max(1, timesteps))
-    #     if schedule == "linear":
-    #         betas = torch.linspace(beta_start, beta_end, T, device=self.backbone.class_linear.weight.device if hasattr(self.backbone, "class_linear") else None)
-    #     elif schedule == "cosine":
-    #         # Nichol & Dhariwal cosine schedule (often stabler)
-    #         s = 0.008
-    #         steps = torch.arange(T + 1, dtype=torch.float32, device=betas.device if 'betas' in locals() else None)
-    #         f = torch.cos(((steps / T) + s) / (1 + s) * torch.pi * 0.5) ** 2
-    #         a_bar = (f / f[0]).clamp(min=1e-8)
-    #         betas = (1 - (a_bar[1:] / a_bar[:-1])).clamp(1e-8, 0.999)
-    #     else:
-    #         raise ValueError(f"Unknown schedule: {schedule}")
-
-    #     # compute buffers in fp32 for stability
-    #     betas  = betas.to(dtype=torch.float32)
-    #     alphas = 1.0 - betas
-    #     a_bar  = torch.cumprod(alphas, dim=0)
-    #     a_bar_prev = F.pad(a_bar[:-1], (1, 0), value=1.0)
-
-    #     # register buffers
-    #     self.register_buffer("betas", betas)
-    #     self.register_buffer("alphas", alphas)
-    #     self.register_buffer("alphas_cumprod", a_bar)
-    #     self.register_buffer("alphas_cumprod_prev", a_bar_prev)
-    #     self.register_buffer("sqrt_alphas_cumprod", a_bar.sqrt())
-    #     self.register_buffer("sqrt_one_minus_alphas_cumprod", (1.0 - a_bar).sqrt())
-    #     self.register_buffer("sqrt_recip_alphas", (1.0 / alphas).sqrt())
-    #     self.register_buffer(
-    #         "posterior_variance",
-    #         betas * (1.0 - a_bar_prev) / (1.0 - a_bar + 1e-8),
-    #     )
-
-
     @staticmethod
     def _extract(buf: torch.Tensor, t: torch.Tensor, x_shape: torch.Size) -> torch.Tensor:
         """
@@ -206,11 +171,11 @@ class god_dynamight(nn.Module):
             Generate only the future horizon from pooled latent z.
             Returns x_fore: [B, pred_len, input_dim]
             """
-            ssm = self.backbone(x)        # → [B, T, output_dim]
-            ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
+            ssm = self.backbone(x,mode="forecast")        # → [B, T, output_dim]
+            # ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
             #z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
             # seq = self.decoder(z, bym)
-            return ssm_f#.reshape(B, self.pred_len, C)            # last P steps
+            return ssm#.reshape(B, self.pred_len, C)            # last P steps
 
     def reconstruct(
             self,
@@ -229,13 +194,14 @@ class god_dynamight(nn.Module):
         """Pretrain forward pass with proper feature extraction and masking"""
         # Handle different batch structures
         # self.mask_step += 1
-        tk = torch.zeros(batch_x.size(0), dtype=torch.long, device=batch_x.device)
+        # tk = torch.zeros(batch_x.size(0), dtype=torch.long, device=batch_x.device)
+        tk = None
         forecast = self.forecast(batch_x, tk, bxm, bym)  # Forecast future
         forecast_loss = F.mse_loss(forecast, batch_y, reduction='mean')  # MSE loss for reconstruction
-        # recon = self.reconstruct(batch_x, tk, bxm)  # Forecast future
-        # recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
-        # recon_y = self.reconstruct(batch_y, tk, bym)  # Forecast future
-        # recon_y_loss = F.mse_loss(recon_y, batch_y, reduction='mean')
+        recon = self.reconstruct(batch_x, tk, bxm)  # Forecast future
+        recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
+        recon_y = self.reconstruct(batch_y, tk, bym)  # Forecast future
+        recon_y_loss = F.mse_loss(recon_y, batch_y, reduction='mean')
         # (logits_real, logits_fake), (D_real, D_fake) = self.discriminator([batch_y, forecast.detach()], tk, bym)
         # adv_loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
         # loss = forecast_loss+ recon_x_loss+recon_y_loss + adv_loss  #+ 0.002 * kl  0.3*(recon_x_loss+recon_y_loss) +
@@ -258,7 +224,7 @@ class god_dynamight(nn.Module):
 
         # ===== total loss (keep it small so it “nudges” only) =====
         # λ_adv = 0.1   # start small; tune 0.03–0.2
-        loss = forecast_loss# + recon_x_loss + recon_y_loss #+ adv_loss
+        loss = forecast_loss + recon_x_loss + recon_y_loss #+ adv_loss
             # + λ_adv * adv_G_loss_t \
             # + 0.2 * adv_D_loss_t
 
@@ -276,3 +242,37 @@ class god_dynamight(nn.Module):
 
     
     
+    # def _init_diffusion(self, timesteps: int, beta_start: float = 1e-4, beta_end: float = 2e-2, schedule: str = "linear"):
+    #     # choose schedule
+    #     T = int(max(1, timesteps))
+    #     if schedule == "linear":
+    #         betas = torch.linspace(beta_start, beta_end, T, device=self.backbone.class_linear.weight.device if hasattr(self.backbone, "class_linear") else None)
+    #     elif schedule == "cosine":
+    #         # Nichol & Dhariwal cosine schedule (often stabler)
+    #         s = 0.008
+    #         steps = torch.arange(T + 1, dtype=torch.float32, device=betas.device if 'betas' in locals() else None)
+    #         f = torch.cos(((steps / T) + s) / (1 + s) * torch.pi * 0.5) ** 2
+    #         a_bar = (f / f[0]).clamp(min=1e-8)
+    #         betas = (1 - (a_bar[1:] / a_bar[:-1])).clamp(1e-8, 0.999)
+    #     else:
+    #         raise ValueError(f"Unknown schedule: {schedule}")
+
+    #     # compute buffers in fp32 for stability
+    #     betas  = betas.to(dtype=torch.float32)
+    #     alphas = 1.0 - betas
+    #     a_bar  = torch.cumprod(alphas, dim=0)
+    #     a_bar_prev = F.pad(a_bar[:-1], (1, 0), value=1.0)
+
+    #     # register buffers
+    #     self.register_buffer("betas", betas)
+    #     self.register_buffer("alphas", alphas)
+    #     self.register_buffer("alphas_cumprod", a_bar)
+    #     self.register_buffer("alphas_cumprod_prev", a_bar_prev)
+    #     self.register_buffer("sqrt_alphas_cumprod", a_bar.sqrt())
+    #     self.register_buffer("sqrt_one_minus_alphas_cumprod", (1.0 - a_bar).sqrt())
+    #     self.register_buffer("sqrt_recip_alphas", (1.0 / alphas).sqrt())
+    #     self.register_buffer(
+    #         "posterior_variance",
+    #         betas * (1.0 - a_bar_prev) / (1.0 - a_bar + 1e-8),
+    #     )
+
