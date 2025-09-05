@@ -69,7 +69,34 @@ class TimeSplitBackbone(nn.Module):
         out = out + x
         return out.transpose(1, 2).contiguous()  # [B,L,C]
 
+def get_seq_len(seq_len: int, overlap: int, depth: int, policy: str = "max") -> int:
+    """
+    Return a single local length at `depth` given root `seq_len` and `overlap`,
+    without specifying a left/right path.
 
+    policy:
+      - "max"  : always take ceil-half (right child) → largest length at that depth
+      - "min"  : always take floor-half (left child) → smallest length at that depth
+      - "ceil" : alias of "max"
+      - "floor": alias of "min"
+      - "round": round-half + overlap (middle-of-the-road)
+
+    Example:
+      Ld = get_seq_len(336, overlap=8, depth=3, policy="max")
+    """
+    L = int(seq_len)
+    depth = int(depth)
+    for _ in range(depth):
+        if policy in ("max", "ceil"):
+            L = math.ceil(L / 2) + overlap
+        elif policy in ("min", "floor"):
+            L = L // 2 + overlap
+        elif policy == "round":
+            L = int(round(L / 2.0)) + overlap
+        else:
+            # default to max for safety
+            L = math.ceil(L / 2) + overlap
+    return L
 
 
 # -------------------------
@@ -80,7 +107,7 @@ class TimeTree(nn.Module):
                  kernel_size=7, overlap=8, dropout=0.0, causal=False,
                  K_imf=6, steps0=1, grow=2, temperature=0.7,
                  router_type="linear", selector_hidden=32, seq_len=336,        # NEW
-                 pred_len=None, forecast_hidden=64                 # NEW
+                 pred_len=None, forecast_hidden=128                 # NEW
                  ):
         super().__init__()
         self.depth = int(depth)
@@ -109,7 +136,7 @@ class TimeTree(nn.Module):
             # self.band_stats = BandStats() 
             self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
 
-            self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
+            self.mlp_score = BandSelectorMLP(F=C,input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
 
             self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
@@ -139,7 +166,7 @@ class TimeTree(nn.Module):
             )
             self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
 
-            self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
+            self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
 
             self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
@@ -188,9 +215,9 @@ class TimeTree(nn.Module):
     def _decompose(self, x, levels=None):  # [B,C,L] -> [B,C,K,L]
         levels = self.K - 1 if levels is None else int(levels)
         # Use your diffusion decomposer here:
-        # imfs = diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0,
-        #                           grow=self.grow, causal=self.causal)
-        imfs = decomp_haar(x, levels)
+        imfs = diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0,
+                                  grow=self.grow, causal=self.causal)
+        #imfs = decomp_haar(x, levels)
         return imfs
 
 
@@ -459,10 +486,17 @@ class BandPool(nn.Module):
 
 
 class BandSelectorMLP(nn.Module):
-    def __init__(self, F, hidden=32, temperature=0.7):
+    def __init__(self, F, input_dim, hidden=32, temperature=0.7):
         super().__init__()
         self.temperature = temperature
-        self.net = nn.Sequential(nn.Linear(F, hidden), nn.SiLU(), nn.Linear(hidden, 1))
+        #self.net = nn.Sequential(nn.Linear(F, hidden), nn.SiLU(), nn.Linear(hidden, 1))
+        self.net = nn.Sequential(
+            nn.Linear(F, hidden),
+            # nn.BatchNorm2d(F, affine=False),
+            nn.LeakyReLU(),
+            nn.Linear(hidden, 1),
+        )
+
     def forward(self, feats):                    # [B,C,K,F] -> [B,C,K] (softmax over K)
         B,C,K,F = feats.shape
         logits = self.net(feats.view(B*C*K, F)).view(B, C, K)
