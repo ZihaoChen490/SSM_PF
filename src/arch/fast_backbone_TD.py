@@ -5,6 +5,17 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+class SeriesNorm(nn.Module):
+    """Per (B,C) z-norm over time; invert after forecast."""
+    def __init__(self, eps=1e-5): super().__init__(); self.eps = eps
+    def forward(self, x):  # x: [B,C,L]
+        mu = x.mean(-1, keepdim=True); sig = x.std(-1, keepdim=True).clamp_min(self.eps)
+        return (x - mu) / sig, (mu, sig)
+    def invert(self, y, stats):  # y: [B,C,H]
+        mu, sig = stats
+        return y * sig + mu
+
+
 class TimeSplitBackbone(nn.Module):
     """
     Input:  x[B,L,C]   Output: [B,L,C]
@@ -28,6 +39,7 @@ class TimeSplitBackbone(nn.Module):
         self.init_skip = init_skip
         self.hidden_dim = hidden_dim
         self.num_features = num_features
+        self.norm = SeriesNorm()
         
 
         # channel-separable expand: [B,C,L] -> [B*C, H, L]
@@ -60,14 +72,39 @@ class TimeSplitBackbone(nn.Module):
             nn.Linear(hidden_dim, 1),
         )
 
-    def forward(self, x, t=None, features=None,mode="route"):   # t ignored by design
+    # def forward(self, x, t=None, features=None,mode="route"):   # t ignored by design
+    #     B, L, C = x.shape
+    #     x = x.transpose(1, 2).contiguous()
+
+    #     out = self.tree(x, mode=mode)                          # [B*C, H, L]
+    #     if mode == "forecast":
+    #         return out.transpose(1, 2).contiguous()  # [B,L,C]
+        
+    #     out = out + x
+    #     return out.transpose(1, 2).contiguous()  # [B,L,C]
+    def forward(self, x, t=None, features=None, mode="route"):   # x: [B,L,C]
         B, L, C = x.shape
-        x = x.transpose(1, 2).contiguous()
-        out = self.tree(x, mode=mode)                          # [B*C, H, L]
+        x_c = x.transpose(1, 2).contiguous()   # [B,C,L]
+
+        if self.norm:
+            # normalize per (B,C) over time
+            x_in, stats = self.norm(x_c)
+        else:
+            x_in, stats = x_c, None
+
+        out = self.tree(x_in, mode=mode)       # forecast: [B,C,H], else: [B,C,L]
+
         if mode == "forecast":
-            return out.transpose(1, 2).contiguous()  # [B,L,C]
-        out = out + x
-        return out.transpose(1, 2).contiguous()  # [B,L,C]
+            if self.norm:                      # invert to original scale
+                out = self.norm.invert(out, stats)   # [B,C,H]
+            return out.transpose(1, 2).contiguous()  # [B,H,C]
+
+        # route/reconstruct: residual in normalized space, then invert
+        out = out + x_in                       # [B,C,L]
+        if self.norm:
+            out = self.norm.invert(out, stats) # back to original scale
+        return out.transpose(1, 2).contiguous()      # [B,L,C]
+
 
 def get_seq_len(seq_len: int, overlap: int, depth: int, policy: str = "max") -> int:
     """
@@ -234,22 +271,18 @@ class TimeTree(nn.Module):
         # ---- internal node: decompose once, route each child by band-softmax ----
         xL_raw, xR_raw, meta = self._split_with_overlap(x)
         l0, l1, r0, r1, ov, L = meta
-
         with torch.no_grad():
             imfsL = self._decompose(xL_raw)                     # [B,C,K,L]
             imfsR = self._decompose(xR_raw)                     # [B,C,K,L]
-
             # scores -> global softmax over K (one weight per band)
             # forward (before routing)
             featsL = self.band_feat(imfsL)   # [B,C,K,feat_ch]
             featsR = self.band_feat(imfsR)
             wL = self.mlp_score(featsL)      # [B,C,K]
             wR = self.mlp_score(featsR)
-
             # band-weighted inputs per child
             xL = self._sum_bands(imfsL, wL)               # [B,C,LL]
             xR = self._sum_bands(imfsR, wR)               # [B,C,LR]
-
         # recurse with same mode (route vs reconstruct differs only at leaves)
         yL = self.left(xL,  node_id * 2,     mode=mode)
         yR = self.right(xR, node_id * 2 + 1, mode=mode)

@@ -52,30 +52,30 @@ class god_dynamight(nn.Module):
         # Import proper components        
         # 1) Backbone: the core SSM feature extractor
         self.residual_block = "dwglu"
-        # self.backbone = TimeSplitBackbone(
-        #     input_dim=self.input_dim,
-        #     hidden_dim=self.hidden_dim,
-        #     output_dim=self.input_dim,
-        #     step_emb = self.step_emb,
-        #     num_residual_blocks=self.num_residual_blocks,
-        #     num_features=self.num_features,
-        #     dropout=self.dropout,
-        #     init_skip=self.init_skip,
-        #     pred_len=self.pred_len,
-        #     tree_depth=1,     # try 2–3 for ETTx
-        #     leaf_kernel=5,
-        #     overlap=8,
-        #     causal=True,
-        # )
-        self.backbone = MLPForecastBackbone(
-            input_dim=self.input_dim,        # C
-            context_length=self.seq_len, # L
-            pred_len=self.pred_len,       # H
-            hidden=self.hidden_dim,     # H'
-            depth=3,
-            dropout=0.1,
-            use_norm=True
+        self.backbone = TimeSplitBackbone(
+            input_dim=self.input_dim,
+            hidden_dim=self.hidden_dim,
+            output_dim=self.input_dim,
+            step_emb = self.step_emb,
+            num_residual_blocks=self.num_residual_blocks,
+            num_features=self.num_features,
+            dropout=self.dropout,
+            init_skip=self.init_skip,
+            pred_len=self.pred_len,
+            tree_depth=3,     # try 2–3 for ETTx
+            leaf_kernel=5,
+            overlap=8,
+            causal=True,
         )
+        # self.backbone = MLPForecastBackbone(
+        #     input_dim=self.input_dim,        # C
+        #     context_length=self.seq_len, # L
+        #     pred_len=self.pred_len,       # H
+        #     hidden=self.hidden_dim,     # H'
+        #     depth=3,
+        #     dropout=0.1,
+        #     use_norm=True
+        # )
 
 
         # Kumaraswamy stick-breaking parameters
