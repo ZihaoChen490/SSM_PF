@@ -3,7 +3,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from typing import Optional
-# from src.arch.fast_backbone import FastBackbone
+from src.arch.fast_backbone import FastBackbone, MLPForecastBackbone
 from src.arch.fast_backbone_TD import  TimeSplitBackbone
 
 
@@ -52,21 +52,32 @@ class god_dynamight(nn.Module):
         # Import proper components        
         # 1) Backbone: the core SSM feature extractor
         self.residual_block = "dwglu"
-        self.backbone = TimeSplitBackbone(
-            input_dim=self.input_dim,
-            hidden_dim=self.hidden_dim,
-            output_dim=self.input_dim,
-            step_emb = self.step_emb,
-            num_residual_blocks=self.num_residual_blocks,
-            num_features=self.num_features,
-            dropout=self.dropout,
-            init_skip=self.init_skip,
-            pred_len=self.pred_len,
-            tree_depth=1,     # try 2–3 for ETTx
-            leaf_kernel=5,
-            overlap=8,
-            causal=True,
+        # self.backbone = TimeSplitBackbone(
+        #     input_dim=self.input_dim,
+        #     hidden_dim=self.hidden_dim,
+        #     output_dim=self.input_dim,
+        #     step_emb = self.step_emb,
+        #     num_residual_blocks=self.num_residual_blocks,
+        #     num_features=self.num_features,
+        #     dropout=self.dropout,
+        #     init_skip=self.init_skip,
+        #     pred_len=self.pred_len,
+        #     tree_depth=1,     # try 2–3 for ETTx
+        #     leaf_kernel=5,
+        #     overlap=8,
+        #     causal=True,
+        # )
+        self.backbone = MLPForecastBackbone(
+            input_dim=self.input_dim,        # C
+            context_length=self.seq_len, # L
+            pred_len=self.pred_len,       # H
+            hidden=self.hidden_dim,     # H'
+            depth=3,
+            dropout=0.1,
+            use_norm=True
         )
+
+
         # Kumaraswamy stick-breaking parameters
         hidden_dim = max(hidden_dim, 4 * self.K)
         hidden_dim = 512
@@ -200,8 +211,8 @@ class god_dynamight(nn.Module):
         forecast_loss = F.mse_loss(forecast, batch_y, reduction='mean')  # MSE loss for reconstruction
         recon = self.reconstruct(batch_x, tk, bxm)  # Forecast future
         recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
-        recon_y = self.reconstruct(batch_y, tk, bym)  # Forecast future
-        recon_y_loss = F.mse_loss(recon_y, batch_y, reduction='mean')
+        # recon_y = self.reconstruct(batch_y, tk, bym)  # Forecast future
+        # recon_y_loss = F.mse_loss(recon_y, batch_y, reduction='mean')
         # (logits_real, logits_fake), (D_real, D_fake) = self.discriminator([batch_y, forecast.detach()], tk, bym)
         # adv_loss = -(torch.log(D_real) + torch.log(1.0 - D_fake)).mean()
         # loss = forecast_loss+ recon_x_loss+recon_y_loss + adv_loss  #+ 0.002 * kl  0.3*(recon_x_loss+recon_y_loss) +
@@ -224,7 +235,7 @@ class god_dynamight(nn.Module):
 
         # ===== total loss (keep it small so it “nudges” only) =====
         # λ_adv = 0.1   # start small; tune 0.03–0.2
-        loss = forecast_loss + recon_x_loss + recon_y_loss #+ adv_loss
+        loss = forecast_loss + recon_x_loss #+ recon_y_loss #+ adv_loss
             # + λ_adv * adv_G_loss_t \
             # + 0.2 * adv_D_loss_t
 

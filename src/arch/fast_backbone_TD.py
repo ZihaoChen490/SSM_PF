@@ -225,7 +225,11 @@ class TimeTree(nn.Module):
 
         # ---- leaf behavior ----
         if self.depth == 0:
+            # with torch.no_grad():
+            #     imfs_leaf = self._decompose(x)          # [B,C,K,L]
+            # y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
             return self.leaf(x)
+            #return #y_leaf
 
         # ---- internal node: decompose once, route each child by band-softmax ----
         xL_raw, xR_raw, meta = self._split_with_overlap(x)

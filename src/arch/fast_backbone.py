@@ -320,7 +320,7 @@ class FastBackbone(nn.Module):
     #     return out
 
 
-from src.arch.s4 import S4
+# from src.arch.s4 import S4
 
 class S4Layer(nn.Module):
     def __init__(
@@ -449,4 +449,77 @@ class BackboneModel(nn.Module):
         if self.init_skip:
             out = out + input
         return out
-    
+
+
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+class ChannelMLP(nn.Module):
+    """Shared per-channel MLP: R^L -> R^H (applied to each channel independently)."""
+    def __init__(self, context_length: int, pred_len: int, hidden: int = 256, depth: int = 2, dropout: float = 0.0):
+        super().__init__()
+        L, H = context_length, pred_len
+        layers = [nn.Linear(L, hidden), nn.SiLU()]
+        for _ in range(max(0, depth - 2)):
+            layers += [nn.Dropout(dropout), nn.Linear(hidden, hidden), nn.SiLU()]
+        layers += [nn.Dropout(dropout), nn.Linear(hidden, H)]
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, x):  # x: [B,C,L] -> [B,C,H]
+        B, C, L = x.shape
+        y = self.net(x.reshape(B * C, L))         # [B*C, H]
+        return y.reshape(B, C, -1)                # [B,C,H]
+
+class SeriesNorm(nn.Module):
+    """Per (B,C) z-norm over time; invert after forecast."""
+    def __init__(self, eps=1e-5): super().__init__(); self.eps = eps
+    def forward(self, x):  # x: [B,C,L]
+        mu = x.mean(-1, keepdim=True); sig = x.std(-1, keepdim=True).clamp_min(self.eps)
+        return (x - mu) / sig, (mu, sig)
+    def invert(self, y, stats):  # y: [B,C,H]
+        mu, sig = stats
+        return y * sig + mu
+
+class MLPForecastBackbone(nn.Module):
+    """
+    Input:  x [B, L, C]
+    Output: forecast [B, H, C]
+    """
+    def __init__(self, input_dim: int, context_length: int, pred_len: int,
+                 hidden: int = 256, depth: int = 2, dropout: float = 0.0,
+                 use_norm: bool = True):
+        super().__init__()
+        self.C = input_dim
+        self.L = context_length
+        self.H = pred_len
+        self.norm = SeriesNorm() if use_norm else None
+        self.mlp = ChannelMLP(context_length, pred_len, hidden=hidden, depth=depth, dropout=dropout)
+
+    def forward(self, x, mode="forecast", **_):
+        B, L, C = x.shape
+        assert L == self.L and C == self.C, f"expected x:[B,{self.L},{self.C}]"
+        if mode != "forecast":
+            # "reconstruct" here is identity passthrough of the context window
+            return x
+
+        x_ch = x.transpose(1, 2).contiguous()         # [B,C,L]
+        if self.norm:
+            x_n, stats = self.norm(x_ch)              # normalize per (B,C)
+            y_n = self.mlp(x_n)                       # [B,C,H]
+            y   = self.norm.invert(y_n, stats)        # de-norm
+        else:
+            y = self.mlp(x_ch)                        # [B,C,H]
+        return y.transpose(1, 2).contiguous()         # [B,H,C]
+
+    # --- Convenience wrappers ---
+    @torch.no_grad()
+    def reconstruct(self, x: torch.Tensor) -> torch.Tensor:
+        """Return the context window unchanged (identity). Shape: [B,L,C]."""
+        return self.forward(x, mode="reconstruct")
+
+    @torch.no_grad()
+    def forecast(self, x: torch.Tensor) -> torch.Tensor:
+        """Predict the next H steps. Shape: [B,H,C]."""
+        return self.forward(x, mode="forecast")
