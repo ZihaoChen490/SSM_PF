@@ -134,7 +134,7 @@ class TimeTree(nn.Module):
             )
             self.activate = nn.LeakyReLU()
             self.forecast_proj2 = nn.ModuleList(
-                [nn.Linear(forecast_hidden, self.pred_len)
+                [nn.Linear(forecast_hidden, self.seq_len)
                  for i in range(2*self.K)]
             )
             self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
@@ -185,11 +185,12 @@ class TimeTree(nn.Module):
         return y
 
     @torch.no_grad()
-    def _decompose(self, x):  # [B,C,L] -> [B,C,K,L]
+    def _decompose(self, x, levels=None):  # [B,C,L] -> [B,C,K,L]
+        levels = self.K - 1 if levels is None else int(levels)
         # Use your diffusion decomposer here:
-        imfs = diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0,
-                                  grow=self.grow, causal=self.causal)
-        # imfs = decomp_haar(x, levels=3)
+        # imfs = diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0,
+        #                           grow=self.grow, causal=self.causal)
+        imfs = decomp_haar(x, levels)
         return imfs
 
 
@@ -247,8 +248,8 @@ class TimeTree(nn.Module):
             else:
                 y_imf = torch.cat((y_imf, y_current_imf), axis=2)
         y = torch.sum(y_imf, 2)  # (B, N, T)
-        # y = y +  x_cf
-        # y = self.forecast_fc(y)
+        y = y +  x_cf
+        y = self.forecast_fc(y)
         # y = y.unsqueeze(2) # (B, N, T) -->  (B, N, 1, T)
 
         return y  # (B, N, 1, T)
@@ -293,7 +294,7 @@ class TreeConvLeaf(nn.Module):
 
 
 @torch.no_grad()
-def decomp_haar(x, levels=3):
+def decomp_haar(x, levels=None):
     return dwt_haar_bands_full(x, levels)                       # [B,C,levels+1,L]
 
 
@@ -373,7 +374,7 @@ def dwt_haar_bands_full(x, levels):
         y = y[..., :lens[lvl]]
     bands.append(y)                               # [B,C,L0]
 
-    return torch.stack(bands, dim=2)              # [B,C,levels+1,L0]
+    return torch.stack(bands, dim=2)  
 @torch.no_grad()
 def diffuse_multiscale_plus(x, K=8, steps0=1, grow=2,
                             ks0=3, kgrow=2,          # kernel size growth
