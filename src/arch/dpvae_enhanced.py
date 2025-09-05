@@ -7,7 +7,6 @@ from typing import Optional
 from src.arch.fast_backbone_TD import  TimeSplitBackbone
 
 
-
 class god_dynamight(nn.Module):
     """
     Proper DPVAE model with mixture modeling and SSM backbone.
