@@ -1,3 +1,4 @@
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -451,10 +452,6 @@ class BackboneModel(nn.Module):
         return out
 
 
-
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
 
 class ChannelMLP(nn.Module):
     """Shared per-channel MLP: R^L -> R^H (applied to each channel independently)."""
