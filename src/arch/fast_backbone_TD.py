@@ -5,9 +5,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-import math
-import torch
-import torch.nn.functional as F
 
 # ---- (A) Gaussian DoG in time domain ----
 def _gauss1d_kernel(sigma: float, device, dtype):
@@ -188,6 +185,7 @@ class TimeSplitBackbone(nn.Module):
         self.init_skip = init_skip
         self.hidden_dim = hidden_dim
         self.num_features = num_features
+        self.norm = SeriesNorm()
         
 
         # channel-separable expand: [B,C,L] -> [B*C, H, L]
@@ -220,16 +218,68 @@ class TimeSplitBackbone(nn.Module):
             nn.Linear(hidden_dim, 1),
         )
 
-    def forward(self, x, t=None, features=None,mode="route"):   # t ignored by design
+    # def forward(self, x, t=None, features=None,mode="route"):   # t ignored by design
+    #     B, L, C = x.shape
+    #     x = x.transpose(1, 2).contiguous()
+
+    #     out = self.tree(x, mode=mode)                          # [B*C, H, L]
+    #     if mode == "forecast":
+    #         return out.transpose(1, 2).contiguous()  # [B,L,C]
+        
+    #     out = out + x
+    #     return out.transpose(1, 2).contiguous()  # [B,L,C]
+    def forward(self, x, t=None, features=None, mode="route"):   # x: [B,L,C]
         B, L, C = x.shape
-        x = x.transpose(1, 2).contiguous()
-        out = self.tree(x, mode=mode)                          # [B*C, H, L]
+        x_c = x.transpose(1, 2).contiguous()   # [B,C,L]
+
+        if self.norm:
+            # normalize per (B,C) over time
+            x_in, stats = self.norm(x_c)
+        else:
+            x_in, stats = x_c, None
+
+        out = self.tree(x_in, mode=mode)       # forecast: [B,C,H], else: [B,C,L]
+
         if mode == "forecast":
-            return out.transpose(1, 2).contiguous()  # [B,L,C]
-        out = out + x
-        return out.transpose(1, 2).contiguous()  # [B,L,C]
+            if self.norm:                      # invert to original scale
+                out = self.norm.invert(out, stats)   # [B,C,H]
+            return out.transpose(1, 2).contiguous()  # [B,H,C]
+
+        # route/reconstruct: residual in normalized space, then invert
+        out = out + x_in                       # [B,C,L]
+        if self.norm:
+            out = self.norm.invert(out, stats) # back to original scale
+        return out.transpose(1, 2).contiguous()      # [B,L,C]
 
 
+def get_seq_len(seq_len: int, overlap: int, depth: int, policy: str = "max") -> int:
+    """
+    Return a single local length at `depth` given root `seq_len` and `overlap`,
+    without specifying a left/right path.
+
+    policy:
+      - "max"  : always take ceil-half (right child) → largest length at that depth
+      - "min"  : always take floor-half (left child) → smallest length at that depth
+      - "ceil" : alias of "max"
+      - "floor": alias of "min"
+      - "round": round-half + overlap (middle-of-the-road)
+
+    Example:
+      Ld = get_seq_len(336, overlap=8, depth=3, policy="max")
+    """
+    L = int(seq_len)
+    depth = int(depth)
+    for _ in range(depth):
+        if policy in ("max", "ceil"):
+            L = math.ceil(L / 2) + overlap
+        elif policy in ("min", "floor"):
+            L = L // 2 + overlap
+        elif policy == "round":
+            L = int(round(L / 2.0)) + overlap
+        else:
+            # default to max for safety
+            L = math.ceil(L / 2) + overlap
+    return L
 
 
 # -------------------------
@@ -240,7 +290,7 @@ class TimeTree(nn.Module):
                  kernel_size=7, overlap=8, dropout=0.0, causal=False,
                  K_imf=6, steps0=1, grow=2, temperature=0.7,
                  router_type="linear", selector_hidden=32, seq_len=336,        # NEW
-                 pred_len=None, forecast_hidden=64                 # NEW
+                 pred_len=None, forecast_hidden=128                 # NEW
                  ):
         super().__init__()
         self.depth = int(depth)
@@ -279,7 +329,7 @@ class TimeTree(nn.Module):
             # self.band_stats = BandStats() 
             self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
 
-            self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
+            self.mlp_score = BandSelectorMLP(F=C,input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
 
             self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
@@ -309,7 +359,7 @@ class TimeTree(nn.Module):
             )
             self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
 
-            self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
+            self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
             self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
                                   kernel_size=kernel_size, overlap=overlap,
@@ -406,11 +456,9 @@ class TimeTree(nn.Module):
         # ---- internal node: decompose once, route each child by band-softmax ----
         xL_raw, xR_raw, meta = self._split_with_overlap(x)
         l0, l1, r0, r1, ov, L = meta
-
         with torch.no_grad():
             imfsL = self._decompose(xL_raw)                     # [B,C,K,L]
             imfsR = self._decompose(xR_raw)                     # [B,C,K,L]
-
             # scores -> global softmax over K (one weight per band)
             # forward (before routing)
             featsL = self.band_feat(imfsL)   # [B,C,K,feat_ch]
@@ -664,10 +712,17 @@ class BandPool(nn.Module):
 
 
 class BandSelectorMLP(nn.Module):
-    def __init__(self, F, hidden=32, temperature=0.7):
+    def __init__(self, F, input_dim, hidden=32, temperature=0.7):
         super().__init__()
         self.temperature = temperature
-        self.net = nn.Sequential(nn.Linear(F, hidden), nn.SiLU(), nn.Linear(hidden, 1))
+        #self.net = nn.Sequential(nn.Linear(F, hidden), nn.SiLU(), nn.Linear(hidden, 1))
+        self.net = nn.Sequential(
+            nn.Linear(F, hidden),
+            # nn.BatchNorm2d(F, affine=False),
+            nn.LeakyReLU(),
+            nn.Linear(hidden, 1),
+        )
+
     def forward(self, feats):                    # [B,C,K,F] -> [B,C,K] (softmax over K)
         B,C,K,F = feats.shape
         logits = self.net(feats.view(B*C*K, F)).view(B, C, K)
