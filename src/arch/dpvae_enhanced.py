@@ -3,9 +3,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from typing import Optional
-from src.arch.fast_backbone import FastBackbone, MLPForecastBackbone
+# from src.arch.fast_backbone import FastBackbone, MLPForecastBackbone
 from src.arch.fast_backbone_TD import  TimeSplitBackbone
-
+#from src.arch.fast_backbone_MT import TimeSplitBackboneHMT
 
 class god_dynamight(nn.Module):
     """
@@ -65,7 +65,7 @@ class god_dynamight(nn.Module):
             tree_depth=3,     # try 2–3 for ETTx
             leaf_kernel=5,
             overlap=8,
-            causal=True,
+            causal=False,
         )
         # self.backbone = MLPForecastBackbone(
         #     input_dim=self.input_dim,        # C
