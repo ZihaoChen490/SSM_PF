@@ -159,7 +159,32 @@ def fft_butterworth_diff_bands(x, K=4, order=4, w0=None):
 # -------------------------
 # Minimal dispatcher for your TimeTree._decompose
 # -------------------------
+class SeriesNorm(nn.Module):
+    """
+    Per-(B,C) z-norm over the *time* axis.
+    layout='BCL'  -> expects x:[B,C,L]  (time is last dim)
+    layout='BLC'  -> expects x:[B,L,C]  (time is middle dim)
+    """
+    def __init__(self, eps: float = 1e-5, layout: str = "BCL"):
+        super().__init__()
+        assert layout in ("BCL", "BLC")
+        self.eps = eps
+        self.layout = layout
 
+    def forward(self, x):
+        if self.layout == "BCL":
+            # x: [B,C,L], time = -1
+            mu  = x.mean(dim=-1, keepdim=True)
+            sig = x.std (dim=-1, keepdim=True).clamp_min(self.eps)
+        else:
+            # x: [B,L,C], time = 1
+            mu  = x.mean(dim=1, keepdim=True)
+            sig = x.std (dim=1, keepdim=True).clamp_min(self.eps)
+        return (x - mu) / sig, (mu, sig)
+
+    def invert(self, y, stats):
+        mu, sig = stats
+        return y * sig + mu
 
 
 class TimeSplitBackbone(nn.Module):
@@ -327,8 +352,8 @@ class TimeTree(nn.Module):
             # self.band_stats = BandStats() 
             self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
 
-            self.left_mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
-            self.right_mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
+            self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
+            #self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
 
             self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
@@ -358,8 +383,8 @@ class TimeTree(nn.Module):
             )
             self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
 
-            self.left_mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
-            self.right_mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
+            self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
+            #self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
             self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
                                   kernel_size=kernel_size, overlap=overlap,
