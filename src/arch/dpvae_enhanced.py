@@ -62,7 +62,7 @@ class god_dynamight(nn.Module):
             dropout=self.dropout,
             init_skip=self.init_skip,
             pred_len=self.pred_len,
-            tree_depth=2,     # try 2–3 for ETTx
+            tree_depth=3,     # try 2–3 for ETTx
             leaf_kernel=5,
             overlap=8,
             causal=False,
