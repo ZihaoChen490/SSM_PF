@@ -58,7 +58,6 @@ class TimeSplitBackbone(nn.Module):
             overlap=overlap,
             dropout=dropout,
             causal=causal,
-            # new decomposition/router knobs:
             pred_len=pred_len,
             K_imf=leaf_kernel,        # number of bands
             steps0=1,       # smoothing steps for first low-pass
@@ -162,7 +161,6 @@ class TimeTree(nn.Module):
         # forecast head (root only uses it)
         self.pred_len = None if pred_len is None else int(pred_len)
         self.seq_len = int(seq_len)
-        # self.forecast_head = IMFResidualHead(pred_len=self.seq_len, tail=64, hidden=64, dropout=0.1)
         self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
 
         if self.depth == 0:
@@ -173,7 +171,8 @@ class TimeTree(nn.Module):
             # self.band_stats = BandStats() 
             self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
 
-            self.mlp_score = BandSelectorMLP(F=C,input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
+            self.left_mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
+            self.right_mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
 
             self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
@@ -203,7 +202,8 @@ class TimeTree(nn.Module):
             )
             self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
 
-            self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
+            self.left_mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
+            self.right_mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
 
             self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
@@ -262,10 +262,10 @@ class TimeTree(nn.Module):
 
         # ---- leaf behavior ----
         if self.depth == 0:
-            # with torch.no_grad():
-            #     imfs_leaf = self._decompose(x)          # [B,C,K,L]
-            # y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
-            return self.leaf(x)
+            with torch.no_grad():
+                imfs_leaf = self._decompose(x)          # [B,C,K,L]
+            y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
+            return y_leaf #self.leaf(x)
             #return #y_leaf
 
         # ---- internal node: decompose once, route each child by band-softmax ----
@@ -278,8 +278,8 @@ class TimeTree(nn.Module):
             # forward (before routing)
             featsL = self.band_feat(imfsL)   # [B,C,K,feat_ch]
             featsR = self.band_feat(imfsR)
-            wL = self.mlp_score(featsL)      # [B,C,K]
-            wR = self.mlp_score(featsR)
+            wL = self.left_mlp_score(featsL)      # [B,C,K]
+            wR = self.right_mlp_score(featsR)
             # band-weighted inputs per child
             xL = self._sum_bands(imfsL, wL)               # [B,C,LL]
             xR = self._sum_bands(imfsR, wR)               # [B,C,LR]

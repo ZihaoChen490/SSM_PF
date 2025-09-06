@@ -102,72 +102,72 @@ class god_dynamight(nn.Module):
         return out.view(-1, 1, 1).expand(x_shape)
 
 
-    def _compute_stick_breaking_weights(self, ssm, imf_bands=None, mode: str = "imf", tau: float = 1.0):
-        """Compute mixture weights using Kumaraswamy stick-breaking."""
-        B, T, C = ssm.shape
-        ssm = ssm.transpose(1, 2)  # [B, C, T]
-        # Kumaraswamy parameters
-        a = F.softplus(self.v_a(ssm))
-        b = F.softplus(self.v_b(ssm))
-        a = a.permute(0, 2, 1).contiguous().view(B, T, C, self.K)  # [B,T,C,K]
-        b = b.permute(0, 2, 1).contiguous().view(B, T, C, self.K)  # [B,T,C,K]
-        # Sample from Kumaraswamy distribution
-        u = torch.rand_like(a)
-        v = (1 - u.pow(1.0 / b)).pow(1.0 / a)
-        # Stick-breaking construction
-        one_minus_v = 1 - v
-        cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)
-        denom = torch.cat([torch.ones_like(cumprod_1mv[..., :1]), cumprod_1mv[..., :-1]], dim=-1)
-        #pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
-        #denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
-        pi = v * denom
-        pi = pi / pi.sum(dim=-1, keepdim=True)
-        return pi
+    # def _compute_stick_breaking_weights(self, ssm, imf_bands=None, mode: str = "imf", tau: float = 1.0):
+    #     """Compute mixture weights using Kumaraswamy stick-breaking."""
+    #     B, T, C = ssm.shape
+    #     ssm = ssm.transpose(1, 2)  # [B, C, T]
+    #     # Kumaraswamy parameters
+    #     a = F.softplus(self.v_a(ssm))
+    #     b = F.softplus(self.v_b(ssm))
+    #     a = a.permute(0, 2, 1).contiguous().view(B, T, C, self.K)  # [B,T,C,K]
+    #     b = b.permute(0, 2, 1).contiguous().view(B, T, C, self.K)  # [B,T,C,K]
+    #     # Sample from Kumaraswamy distribution
+    #     u = torch.rand_like(a)
+    #     v = (1 - u.pow(1.0 / b)).pow(1.0 / a)
+    #     # Stick-breaking construction
+    #     one_minus_v = 1 - v
+    #     cumprod_1mv = torch.cumprod(one_minus_v, dim=-1)
+    #     denom = torch.cat([torch.ones_like(cumprod_1mv[..., :1]), cumprod_1mv[..., :-1]], dim=-1)
+    #     #pad = torch.ones(B, T, 1, device=v.device, dtype=v.dtype)
+    #     #denom = torch.cat([pad, cumprod_1mv[..., :-1]], dim=-1)
+    #     pi = v * denom
+    #     pi = pi / pi.sum(dim=-1, keepdim=True)
+    #     return pi
         
-    def encode(self, x, t=None, features=None):
-        ssm = self.backbone(x, t, features)        # → [B, T, output_dim]
-        ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
-        z, pi, mu_flat, logvar_flat, comp_idx = self.ssm_to_latent(ssm_f)  # → [B, T, K * latent_dim]
-        return z, pi, mu_flat, logvar_flat, comp_idx
+    # def encode(self, x, t=None, features=None):
+    #     ssm = self.backbone(x, t, features)        # → [B, T, output_dim]
+    #     ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
+    #     z, pi, mu_flat, logvar_flat, comp_idx = self.ssm_to_latent(ssm_f)  # → [B, T, K * latent_dim]
+    #     return z, pi, mu_flat, logvar_flat, comp_idx
     
 
 
-    def ssm_to_latent(self, ssm, pi=None):
-        """
-        Convert SSM features to latent space.
-        This is a simplified version for compatibility with the original DPVAE.
-        """
-        B, T, C = ssm.shape
-        if pi is None:
-            # imf_bands = self.ssm2imf(ssm)      # → [B, T, C, K_IMP]
-            pi = self._compute_stick_breaking_weights(ssm,imf_bands=None, mode="sb")  # → [B, T, K]
-        # imf_bands = self.ssm2imf(ssm)  # you already have this; returns [B,T,C,K]
-        # 3) Reorder to feed per-component heads: [B,T,K,C]
-        # imf_kc = imf_bands.permute(0, 1, 3, 2).contiguous()
-        # # 4) Run the simple heads **per k** (vectorized by reshaping)
-        # x_flat = imf_kc.view(B*T*self.K, C)                 # [B*T*K, C]
-        # mu_flat     = self.mu_head(x_flat).view(B, T, self.K, C)      # [B,T,K,C]
-        # logvar_flat = self.logvar_head(x_flat).view(B, T, self.K, C)  # [B,T,K,C]
+    # def ssm_to_latent(self, ssm, pi=None):
+    #     """
+    #     Convert SSM features to latent space.
+    #     This is a simplified version for compatibility with the original DPVAE.
+    #     """
+    #     B, T, C = ssm.shape
+    #     if pi is None:
+    #         # imf_bands = self.ssm2imf(ssm)      # → [B, T, C, K_IMP]
+    #         pi = self._compute_stick_breaking_weights(ssm,imf_bands=None, mode="sb")  # → [B, T, K]
+    #     # imf_bands = self.ssm2imf(ssm)  # you already have this; returns [B,T,C,K]
+    #     # 3) Reorder to feed per-component heads: [B,T,K,C]
+    #     # imf_kc = imf_bands.permute(0, 1, 3, 2).contiguous()
+    #     # # 4) Run the simple heads **per k** (vectorized by reshaping)
+    #     # x_flat = imf_kc.view(B*T*self.K, C)                 # [B*T*K, C]
+    #     # mu_flat     = self.mu_head(x_flat).view(B, T, self.K, C)      # [B,T,K,C]
+    #     # logvar_flat = self.logvar_head(x_flat).view(B, T, self.K, C)  # [B,T,K,C]
 
-        # 3) Gaussian heads: get μ and log σ² for each component
-        mu_flat    = self.mu_head(ssm)               # → [B, T, K * latent_dim]
-        logvar_flat= self.logvar_head(ssm)           # → [B, T, K * latent_dim]
-        mu_flat    = mu_flat.view(B, T, self.K, self.input_dim)
-        logvar_flat= logvar_flat.view(B, T, self.K, self.input_dim)
-        # mu_flat     = self.cbam_K_mu(mu_flat)          # [B,T,K,C] gated over K
-        # logvar_flat = self.cbam_K_lv(logvar_flat)
-        #logvar_flat= torch.clamp(logvar_flat, min=-32.0, max=32.0)
-        std_flat   = (0.5 * logvar_flat).exp()       # → [B, T, K, latent_dim]        
-        # 4) Sample component index per timestep
-        #comp_idx   = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
-        comp_idx = torch.multinomial(pi.reshape(-1, self.K), 1).view(B,T,C) 
-        #    expand for gather:
-        idx = comp_idx.unsqueeze(-1)#.expand(B, T, 1, self.input_dim)
-        # # 5) Gather chosen μ and σ, then reparameterize
-        mu_c = torch.gather(mu_flat.permute(0,1,3,2), 3, idx).squeeze(-1)            # [B,T,C]
-        sd_c = torch.gather(std_flat.permute(0,1,3,2), 3, idx).squeeze(-1)           # [B,T,C]
-        z = mu_c + sd_c * torch.randn_like(sd_c)
-        return z, pi, mu_flat, logvar_flat, comp_idx
+    #     # 3) Gaussian heads: get μ and log σ² for each component
+    #     mu_flat    = self.mu_head(ssm)               # → [B, T, K * latent_dim]
+    #     logvar_flat= self.logvar_head(ssm)           # → [B, T, K * latent_dim]
+    #     mu_flat    = mu_flat.view(B, T, self.K, self.input_dim)
+    #     logvar_flat= logvar_flat.view(B, T, self.K, self.input_dim)
+    #     # mu_flat     = self.cbam_K_mu(mu_flat)          # [B,T,K,C] gated over K
+    #     # logvar_flat = self.cbam_K_lv(logvar_flat)
+    #     #logvar_flat= torch.clamp(logvar_flat, min=-32.0, max=32.0)
+    #     std_flat   = (0.5 * logvar_flat).exp()       # → [B, T, K, latent_dim]        
+    #     # 4) Sample component index per timestep
+    #     #comp_idx   = torch.multinomial(pi.view(-1, self.K), 1).view(B, T)
+    #     comp_idx = torch.multinomial(pi.reshape(-1, self.K), 1).view(B,T,C) 
+    #     #    expand for gather:
+    #     idx = comp_idx.unsqueeze(-1)#.expand(B, T, 1, self.input_dim)
+    #     # # 5) Gather chosen μ and σ, then reparameterize
+    #     mu_c = torch.gather(mu_flat.permute(0,1,3,2), 3, idx).squeeze(-1)            # [B,T,C]
+    #     sd_c = torch.gather(std_flat.permute(0,1,3,2), 3, idx).squeeze(-1)           # [B,T,C]
+    #     z = mu_c + sd_c * torch.randn_like(sd_c)
+    #     return z, pi, mu_flat, logvar_flat, comp_idx
     
 
 
