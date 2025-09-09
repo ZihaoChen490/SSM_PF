@@ -498,8 +498,8 @@ class TimeTree(nn.Module):
             xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
 
         # recurse with same mode (route vs reconstruct differs only at leaves)
-        yL = self.left(xL,  node_id * 2,     mode=mode)
-        yR = self.right(xR, node_id * 2 + 1, mode=mode)
+        yL = self.left(xL+xL_raw,  node_id * 2,     mode=mode)
+        yR = self.right(xR+xR_raw, node_id * 2 + 1, mode=mode)
 
 
         # stitch siblings
