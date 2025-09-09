@@ -202,7 +202,7 @@ class TimeSplitBackbone(nn.Module):
                  dropout=0.0,
                  init_skip=True,
                  tree_depth=2,        # tune 1..4
-                 leaf_kernel=7,
+                 leaf_kernel=6,
                  overlap=8,
                  pred_len=None,       # forecast horizon; None to disable
                  causal=False):
@@ -270,7 +270,7 @@ class TimeSplitBackbone(nn.Module):
             return out.transpose(1, 2).contiguous()  # [B,H,C]
 
         # route/reconstruct: residual in normalized space, then invert
-        out = out + x_in                       # [B,C,L]
+        # out = out + x_in                       # [B,C,L]
         if self.norm:
             out = self.norm.invert(out, stats) # back to original scale
         return out.transpose(1, 2).contiguous()      # [B,L,C]
@@ -330,7 +330,7 @@ class TimeTree(nn.Module):
         self.temperature = float(temperature)
 
         # decomposition kind (set in _decompose)
-        self.decomp_kind = "ema"  # or: "haar","dog","fft_dycos","fft_rect","fft_butter","ema","binom"
+        self.decomp_kind = "diffuse"  # or: "haar","dog","fft_dycos","fft_rect","fft_butter","ema","binom"
         # optional knobs:
         self.dog_sig0, self.dog_ratio = 1.0, 1.6
         self.fft_transition = 0.1
@@ -343,16 +343,17 @@ class TimeTree(nn.Module):
         self.pred_len = None if pred_len is None else int(pred_len)
         self.seq_len = int(seq_len)
         self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
-
+        self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+        self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
         if self.depth == 0:
             self.leaf = leaf_factory(C)
             self.left = self.right = None
         elif self.depth!=0 and self.total_depth > self.depth:
             # router: either your linear W,b or an MLP on band stats
             # self.band_stats = BandStats() 
-            self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+            # self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
 
-            self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
+            # self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
             #self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
 
@@ -381,9 +382,9 @@ class TimeTree(nn.Module):
                 [nn.Linear(forecast_hidden, self.seq_len)
                  for i in range(2*self.K)]
             )
-            self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+            # self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
 
-            self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
+            # self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
             #self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
             self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
@@ -472,10 +473,10 @@ class TimeTree(nn.Module):
 
         # ---- leaf behavior ----
         if self.depth == 0:
-            with torch.no_grad():
-                 imfs_leaf = self._decompose(x)          # [B,C,K,L]
-            y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
-            return self.leaf(y_leaf)
+            # with torch.no_grad():
+            #      imfs_leaf = self._decompose(x)          # [B,C,K,L]
+            # y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
+            return self.leaf(x)
             #return #y_leaf
 
         # ---- internal node: decompose once, route each child by band-softmax ----
@@ -498,8 +499,8 @@ class TimeTree(nn.Module):
             xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
 
         # recurse with same mode (route vs reconstruct differs only at leaves)
-        yL = self.left(xL,  node_id * 2,     mode=mode)
-        yR = self.right(xR, node_id * 2 + 1, mode=mode)
+        yL = self.left(xL,   mode=mode)
+        yR = self.right(xR, mode=mode)
 
 
         # stitch siblings
@@ -526,7 +527,7 @@ class TimeTree(nn.Module):
             else:
                 y_imf = torch.cat((y_imf, y_current_imf), axis=2)
         y = torch.sum(y_imf, 2)  # (B, N, T)
-        y = y +  x_cf
+        # y = y +  x_cf
         y = self.forecast_fc(y)
         # y = y.unsqueeze(2) # (B, N, T) -->  (B, N, 1, T)
 
@@ -702,20 +703,6 @@ def diffuse_multiscale_plus(x, K=8, steps0=1, grow=2,
 
     return imfs
 
-# class DiffuseIMF(nn.Module):
-#     def __init__(self, K, steps0=1, grow=2.0, causal=False):
-#         super().__init__()
-#         self.K = int(K)
-#         self.steps0 = int(steps0)
-#         self.grow = float(grow)
-#         self.causal = bool(causal)
-
-#     def forward(self, x):  # x: [B,C,L]
-#         with torch.no_grad():
-#             imfs = diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0,
-#                                       grow=self.grow, causal=self.causal)  # [B,C,K,L]
-#         return imfs
-
 class BandPool(nn.Module):
     """
     Compute lightweight band features from x_imf: [B,C,K,L] -> feats: [B,C,K,F]
@@ -734,10 +721,24 @@ class BandPool(nn.Module):
         else:
             feats = e.unsqueeze(-1)                    # [B,C,K,1]
         return feats
+class BranchSelect(nn.Module):
+    def __init__(self, proj_len=64):
+        super().__init__()
+        self.pool = nn.AdaptiveAvgPool1d(proj_len)
+        self.net = nn.Sequential(
+            nn.Linear(proj_len, 64),
+            nn.BatchNorm1d(64, affine=False),
+            nn.LeakyReLU(inplace=True),
+            nn.Linear(64, 1),  # 1 logit per band
+        )
+    def forward(self, x):  # x: [B,C,K,L] or [B,C,K,F]
+        B,C,K,F = x.shape
+        z = self.pool(x.reshape(B*C*K,1,F)).squeeze(1)  # [B*C*K, proj_len]
+        return self.net(z).view(B,C,K)
 
 
 class BandSelectorMLP(nn.Module):
-    def __init__(self, F, input_dim, hidden=32, temperature=0.7):
+    def __init__(self, F, hidden=32, temperature=0.7):
         super().__init__()
         self.temperature = temperature
         #self.net = nn.Sequential(nn.Linear(F, hidden), nn.SiLU(), nn.Linear(hidden, 1))
@@ -750,6 +751,7 @@ class BandSelectorMLP(nn.Module):
 
     def forward(self, feats):                    # [B,C,K,F] -> [B,C,K] (softmax over K)
         B,C,K,F = feats.shape
+        # print('feats shape:', feats.shape)
         logits = self.net(feats.view(B*C*K, F)).view(B, C, K)
         return torch.softmax(logits / self.temperature, dim=2)
 
@@ -815,17 +817,6 @@ class IMFResidualHead(nn.Module):
         contrib = (y_band * w.unsqueeze(-1)).sum(dim=2)                  # [B,C,H]
         return contrib    
 
-
-# class BandStats(nn.Module):
-#     def __init__(self, use_abs_mean=True):
-#         super().__init__()
-#         self.use_abs_mean = use_abs_mean
-#     def forward(self, imfs):                  # imfs: [B,C,K,L] -> [B,C,K,F]
-#         e = (imfs**2).mean(dim=-1)
-#         if self.use_abs_mean:
-#             a = imfs.abs().mean(dim=-1)
-#             return torch.stack([e, a], dim=-1)   # F=2
-#         return e.unsqueeze(-1)                   # F=1
 
 class MLPScore(nn.Module):
     def __init__(self, in_features=2, hidden=32, tau=1.0):

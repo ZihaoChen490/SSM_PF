@@ -8,7 +8,8 @@ import argparse
 from src.arch.layers.MCD import MCD
 from src.arch.layers.SEBlock import SEBlock
 from src.utils.gumbel_softmax import gumbel_softmax
-
+#Mutltiple seeds/error bars, Ablation: thresholding/sparinensing the wavewelt representation, Ablation: Shared MLPs for wavelet importatnce scoring.
+#
 
 class TreeBlock(nn.Module):
     def __init__(self, input_dim, input_len, total_level, current_level, dropout, enc_hidden, dec_hidden, output_len, K_IMP):
