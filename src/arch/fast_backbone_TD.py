@@ -330,7 +330,7 @@ class TimeTree(nn.Module):
         self.temperature = float(temperature)
 
         # decomposition kind (set in _decompose)
-        self.decomp_kind = "diffuse"  # or: "haar","dog","fft_dycos","fft_rect","fft_butter","ema","binom"
+        self.decomp_kind = "haar"  # or: "haar","dog","fft_dycos","fft_rect","fft_butter","ema","binom"
         # optional knobs:
         self.dog_sig0, self.dog_ratio = 1.0, 1.6
         self.fft_transition = 0.1
@@ -343,17 +343,16 @@ class TimeTree(nn.Module):
         self.pred_len = None if pred_len is None else int(pred_len)
         self.seq_len = int(seq_len)
         self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
-        self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
-        self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
+        # self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+        # self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
         if self.depth == 0:
             self.leaf = leaf_factory(C)
             self.left = self.right = None
         elif self.depth!=0 and self.total_depth > self.depth:
             # router: either your linear W,b or an MLP on band stats
-            # self.band_stats = BandStats() 
-            # self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+            self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
 
-            # self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
+            self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
             #self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
 
@@ -382,9 +381,9 @@ class TimeTree(nn.Module):
                 [nn.Linear(forecast_hidden, self.seq_len)
                  for i in range(2*self.K)]
             )
-            # self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+            self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
 
-            # self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
+            self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
             #self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
             self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
@@ -476,7 +475,7 @@ class TimeTree(nn.Module):
             # with torch.no_grad():
             #      imfs_leaf = self._decompose(x)          # [B,C,K,L]
             # y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
-            return self.leaf(x)
+            return x #self.leaf(x)
             #return #y_leaf
 
         # ---- internal node: decompose once, route each child by band-softmax ----
