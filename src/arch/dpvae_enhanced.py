@@ -6,6 +6,7 @@ from typing import Optional
 # from src.arch.fast_backbone import FastBackbone, MLPForecastBackbone
 from src.arch.fast_backbone_TD import  TimeSplitBackbone
 #from src.arch.fast_backbone_MT import TimeSplitBackboneHMT
+# from src.arch.fast_backbone_DFT import  TimeSplitBackbone
 
 class god_dynamight(nn.Module):
     """
@@ -203,7 +204,6 @@ class god_dynamight(nn.Module):
         # Handle different batch structures
         # self.mask_step += 1
         # tk = torch.zeros(batch_x.size(0), dtype=torch.long, device=batch_x.device)
-        # tk = None
         forecast = self.forecast(batch_x)  # Forecast future
         forecast_loss = F.mse_loss(forecast, batch_y, reduction='mean')  # MSE loss for reconstruction
         recon = self.reconstruct(batch_x)  # Forecast future
