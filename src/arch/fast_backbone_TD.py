@@ -270,7 +270,7 @@ class TimeSplitBackbone(nn.Module):
             return out.transpose(1, 2).contiguous()  # [B,H,C]
 
         # route/reconstruct: residual in normalized space, then invert
-        out = out + x_in                       # [B,C,L]
+        # out = out + x_in                       # [B,C,L]
         if self.norm:
             out = self.norm.invert(out, stats) # back to original scale
         return out.transpose(1, 2).contiguous()      # [B,L,C]
@@ -330,7 +330,7 @@ class TimeTree(nn.Module):
         self.temperature = float(temperature)
 
         # decomposition kind (set in _decompose)
-        self.decomp_kind = "ema"  # or: "haar","dog","fft_dycos","fft_rect","fft_butter","ema","binom"
+        self.decomp_kind = "diffuse"  # or: "haar","dog","fft_dycos","fft_rect","fft_butter","ema","binom"
         # optional knobs:
         self.dog_sig0, self.dog_ratio = 1.0, 1.6
         self.fft_transition = 0.1
@@ -472,10 +472,10 @@ class TimeTree(nn.Module):
 
         # ---- leaf behavior ----
         if self.depth == 0:
-            with torch.no_grad():
-                 imfs_leaf = self._decompose(x)          # [B,C,K,L]
-            y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
-            return self.leaf(y_leaf)
+            # with torch.no_grad():
+            #      imfs_leaf = self._decompose(x)          # [B,C,K,L]
+            # y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
+            return self.leaf(x)
             #return #y_leaf
 
         # ---- internal node: decompose once, route each child by band-softmax ----
@@ -526,7 +526,7 @@ class TimeTree(nn.Module):
             else:
                 y_imf = torch.cat((y_imf, y_current_imf), axis=2)
         y = torch.sum(y_imf, 2)  # (B, N, T)
-        y = y +  x_cf
+        # y = y +  x_cf
         y = self.forecast_fc(y)
         # y = y.unsqueeze(2) # (B, N, T) -->  (B, N, 1, T)
 

@@ -6,6 +6,7 @@ from typing import Optional
 # from src.arch.fast_backbone import FastBackbone, MLPForecastBackbone
 from src.arch.fast_backbone_TD import  TimeSplitBackbone
 #from src.arch.fast_backbone_MT import TimeSplitBackboneHMT
+# from src.arch.fast_backbone_DFT import  TimeSplitBackbone
 
 class god_dynamight(nn.Module):
     """
@@ -62,7 +63,7 @@ class god_dynamight(nn.Module):
             dropout=self.dropout,
             init_skip=self.init_skip,
             pred_len=self.pred_len,
-            tree_depth=3,     # try 2–3 for ETTx
+            tree_depth=2,     # try 2–3 for ETTx
             leaf_kernel=5,
             overlap=8,
             causal=False,
@@ -191,8 +192,8 @@ class god_dynamight(nn.Module):
     def reconstruct(
             self,
             x: torch.Tensor,
-            tk: Optional[torch.Tensor],
-            bxm: Optional[torch.Tensor]
+            tk: Optional[torch.Tensor]=None,
+            bxm: Optional[torch.Tensor]=None
         ) -> torch.Tensor:
             ssm = self.backbone(x, tk, features=bxm)  # [B, seq_len, input_dim]
             #bands = self.ssm2imf(ssm)  
@@ -206,10 +207,9 @@ class god_dynamight(nn.Module):
         # Handle different batch structures
         # self.mask_step += 1
         # tk = torch.zeros(batch_x.size(0), dtype=torch.long, device=batch_x.device)
-        tk = None
-        forecast = self.forecast(batch_x, tk, bxm, bym)  # Forecast future
+        forecast = self.forecast(batch_x)  # Forecast future
         forecast_loss = F.mse_loss(forecast, batch_y, reduction='mean')  # MSE loss for reconstruction
-        recon = self.reconstruct(batch_x, tk, bxm)  # Forecast future
+        recon = self.reconstruct(batch_x)  # Forecast future
         recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
         # recon_y = self.reconstruct(batch_y, tk, bym)  # Forecast future
         # recon_y_loss = F.mse_loss(recon_y, batch_y, reduction='mean')
