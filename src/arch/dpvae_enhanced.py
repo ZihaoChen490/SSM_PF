@@ -79,9 +79,6 @@ class god_dynamight(nn.Module):
         # )
 
 
-        # Kumaraswamy stick-breaking parameters
-        hidden_dim = max(hidden_dim, 4 * self.K)
-        hidden_dim = 512
 
         self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
         self.C = None
