@@ -174,13 +174,14 @@ class god_dynamight(nn.Module):
             x: torch.Tensor,
             tk: Optional[torch.Tensor]=None,
             bxm: Optional[torch.Tensor]=None,
-            bym: Optional[torch.Tensor] = None
+            bym: Optional[torch.Tensor] = None,
+            y: Optional[torch.Tensor] = None
         ) -> torch.Tensor:
             """
             Generate only the future horizon from pooled latent z.
             Returns x_fore: [B, pred_len, input_dim]
             """
-            ssm = self.backbone(x,mode="forecast")        # → [B, T, output_dim]
+            ssm = self.backbone(x, mode="forecast", y=y)        # → [B, T, output_dim]
             # ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
             #z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
             # seq = self.decoder(z, bym)
@@ -204,7 +205,7 @@ class god_dynamight(nn.Module):
         # Handle different batch structures
         # self.mask_step += 1
         # tk = torch.zeros(batch_x.size(0), dtype=torch.long, device=batch_x.device)
-        forecast = self.forecast(batch_x)  # Forecast future
+        forecast = self.forecast(batch_x,y=batch_y)  # Forecast future
         forecast_loss = F.mse_loss(forecast, batch_y, reduction='mean')  # MSE loss for reconstruction
         recon = self.reconstruct(batch_x)  # Forecast future
         recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
