@@ -6,6 +6,139 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+
+
+@torch.no_grad()
+def decomp_haar(x, levels=None):
+    return dwt_haar_bands_full(x, levels)                       # [B,C,levels+1,L]
+
+
+
+def _haar_filters(C, dev, dt):
+    s = 2**-0.5
+    # analysis (down, stride=2)
+    h0 = torch.tensor([s,  s], device=dev, dtype=dt).view(1,1,2).repeat(C,1,1)  # low
+    h1 = torch.tensor([-s, s], device=dev, dtype=dt).view(1,1,2).repeat(C,1,1)  # high
+    # synthesis (up, stride=2)
+    g0 = torch.tensor([s,  s], device=dev, dtype=dt).view(1,1,2).repeat(C,1,1)  # low
+    g1 = torch.tensor([s, -s], device=dev, dtype=dt).view(1,1,2).repeat(C,1,1)  # high
+    return h0, h1, g0, g1
+
+@torch.no_grad()
+def dwt_haar_multilevel(x, levels):
+    """
+    x: [B,C,L]  →  approx: [B,C,L/2^levels], details: list of length `levels` with shapes [B,C,L/2^(ℓ+1)]
+    Saves per-level lengths for exact inverse.
+    """
+    B, C, L0 = x.shape
+    dev, dt = x.device, x.dtype
+    h0, h1, g0, g1 = _haar_filters(C, dev, dt)
+
+    details, lengths = [], [L0]
+    a = x
+    for _ in range(levels):
+        if a.size(-1) & 1:                        # pad 1 on the right if odd
+            a = F.pad(a, (0,1), mode='reflect')
+        lo = F.conv1d(a, h0, stride=2, groups=C)
+        hi = F.conv1d(a, h1, stride=2, groups=C)
+        details.append(hi)                        # d1, d2, ..., d_levels
+        a = lo
+        lengths.append(a.size(-1))                # L after this level
+    return a, details, lengths, (g0, g1)          # keep g0/g1 for synthesis
+
+@torch.no_grad()
+def idwt_haar_multilevel(approx, details, lengths, g0g1):
+    """
+    exact inverse; returns [B,C,L0]
+    """
+    g0, g1 = g0g1
+    a = approx
+    # go back from deepest to root
+    for lvl in range(len(details)-1, -1, -1):
+        d = details[lvl]
+        y_lo = F.conv_transpose1d(a, g0, stride=2, groups=a.size(1))
+        y_hi = F.conv_transpose1d(d, g1, stride=2, groups=a.size(1))
+        a = (y_lo + y_hi)[..., :lengths[lvl]]     # crop to pre-downsample length
+    return a
+
+@torch.no_grad()
+def dwt_haar_bands_full(x, levels):
+    """
+    Get crisp, same-length bands that sum to x:
+    returns bands: [B,C,levels+1,L]  where bands[...,0] is detail@level1, ..., bands[...,-2] detail@level=levels, bands[...,-1] final approx.
+    """
+    a, ds, lens, (g0, g1) = dwt_haar_multilevel(x, levels)
+    B, C, L0 = x.shape
+    bands = []
+
+    # contribution of detail at level `j` up to original length
+    for j in range(levels):
+        y = ds[j]
+        # first upsample with high-pass synth once (its own level),
+        # then low-pass synth all the way to the top
+        for lvl in range(j, -1, -1):
+            filt = g1 if lvl == j else g0
+            y = F.conv_transpose1d(y, filt, stride=2, groups=C)
+            y = y[..., :lens[lvl]]
+        bands.append(y)                           # [B,C,L0]
+
+    # contribution of final approximation
+    y = a
+    for lvl in range(levels-1, -1, -1):
+        y = F.conv_transpose1d(y, g0, stride=2, groups=C)
+        y = y[..., :lens[lvl]]
+    bands.append(y)                               # [B,C,L0]
+
+    return torch.stack(bands, dim=2)  
+@torch.no_grad()
+def diffuse_multiscale_plus(x, K=8, steps0=1, grow=2,
+                            ks0=3, kgrow=2,          # kernel size growth
+                            dil0=1, dilgrow=1,       # dilation growth (set 2 for wavelet-y)
+                            schedule=None,           # e.g., [1,1,2,3,5,8,...]
+                            causal=False, renorm=False):
+    B, C, L = x.shape
+    dev, dt = x.device, x.dtype
+
+    def make_kernel(k):
+        k = int(k) | 1                 # force odd
+        w = torch.ones(1, 1, k, device=dev, dtype=dt)
+        w = w / w.sum()
+        return w.repeat(C, 1, 1)       # depthwise
+
+    def smooth(inp, w, dil, n):
+        y = inp
+        for _ in range(n):
+            if causal:
+                pad = dil * (w.size(-1) - 1)
+                y = F.conv1d(F.pad(y, (pad, 0), mode='replicate'),
+                              w, dilation=dil, groups=C)
+            else:
+                pad = dil * (w.size(-1) - 1) // 2
+                y = F.conv1d(F.pad(y, (pad, pad), mode='reflect'),
+                              w, dilation=dil, groups=C)
+        return y
+
+    lows, low_prev = [], x
+    for lvl in range(max(1, K - 1)):
+        steps = schedule[lvl] if schedule is not None else max(1, int(steps0 * (grow ** lvl)))
+        ks    = max(3, int(round(ks0 * (kgrow ** lvl))) | 1)
+        dil   = max(1, int(round(dil0 * (dilgrow ** lvl))))
+        w     = make_kernel(ks)
+        low   = smooth(low_prev, w, dil, steps)
+        lows.append(low); low_prev = low
+
+    # bands
+    bands = [x - lows[0]]
+    for i in range(1, len(lows)): bands.append(lows[i-1] - lows[i])
+    bands.append(lows[-1])
+    imfs = torch.stack(bands, dim=2)  # [B,C,K,L]
+
+    if renorm:
+        s = imfs.flatten(-1).std(dim=-1, keepdim=True).clamp_min(1e-5)
+        imfs = imfs / s
+
+    return imfs
+
 # ---- (A) Gaussian DoG in time domain ----
 def _gauss1d_kernel(sigma: float, device, dtype):
     rad = int(3 * sigma) + 1
@@ -234,12 +367,6 @@ class TimeSplitBackbone(nn.Module):
             steps0=1,       # smoothing steps for first low-pass
             grow=4,         # multiplicative growth of steps per deeper band
             temperature=0.2 # Gumbel-softmax routing temp
-        )
-
-        self.out_linear = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.SiLU(),
-            nn.Linear(hidden_dim, 1),
         )
 
     # def forward(self, x, t=None, features=None,mode="route"):   # t ignored by design
@@ -481,27 +608,25 @@ class TimeTree(nn.Module):
         # ---- internal node: decompose once, route each child by band-softmax ----
         xL_raw, xR_raw, meta = self._split_with_overlap(x)
         l0, l1, r0, r1, ov, L = meta
-        with torch.no_grad():
-            imfsL = self._decompose(xL_raw)                     # [B,C,K,L]
-            imfsR = self._decompose(xR_raw)                     # [B,C,K,L]
+        #with torch.no_grad():
+        imfsL = self._decompose(xL_raw).detach()                     # [B,C,K,L]
+        imfsR = self._decompose(xR_raw).detach()                     # [B,C,K,L]
             # scores -> global softmax over K (one weight per band)
             # forward (before routing)
-            featsL = self.band_feat(imfsL)   # [B,C,K,feat_ch]
-            featsR = self.band_feat(imfsR)
-            wL = self.mlp_score(featsL)      # [B,C,K]
-            wR = self.mlp_score(featsR)
-            # print(wL.shape)
-            # print(wR.shape)
+        featsL = self.band_feat(imfsL)   # [B,C,K,feat_ch]
+        featsR = self.band_feat(imfsR)
+        wL = self.mlp_score(featsL)      # [B,C,K]
+        wR = self.mlp_score(featsR)
+        # print(wL.shape)
+        # print(wR.shape)
 
-            # band-weighted inputs per child
-            xL = (imfsL*wL.unsqueeze(-1)).sum(dim=2)               # [B,C,LL]
-            xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
+        # band-weighted inputs per child
+        xL = (imfsL*wL.unsqueeze(-1)).sum(dim=2)               # [B,C,LL]
+        xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
 
         # recurse with same mode (route vs reconstruct differs only at leaves)
         yL = self.left(xL,   mode=mode)
         yR = self.right(xR, mode=mode)
-
-
         # stitch siblings
         y = self._stitch(yL, yR, meta)
         # ---- forecast at root ----
@@ -570,137 +695,6 @@ class TreeConvLeaf(nn.Module):
         h = self.drop(h)
         return x + h                      # residual
 
-
-@torch.no_grad()
-def decomp_haar(x, levels=None):
-    return dwt_haar_bands_full(x, levels)                       # [B,C,levels+1,L]
-
-
-
-def _haar_filters(C, dev, dt):
-    s = 2**-0.5
-    # analysis (down, stride=2)
-    h0 = torch.tensor([s,  s], device=dev, dtype=dt).view(1,1,2).repeat(C,1,1)  # low
-    h1 = torch.tensor([-s, s], device=dev, dtype=dt).view(1,1,2).repeat(C,1,1)  # high
-    # synthesis (up, stride=2)
-    g0 = torch.tensor([s,  s], device=dev, dtype=dt).view(1,1,2).repeat(C,1,1)  # low
-    g1 = torch.tensor([s, -s], device=dev, dtype=dt).view(1,1,2).repeat(C,1,1)  # high
-    return h0, h1, g0, g1
-
-@torch.no_grad()
-def dwt_haar_multilevel(x, levels):
-    """
-    x: [B,C,L]  →  approx: [B,C,L/2^levels], details: list of length `levels` with shapes [B,C,L/2^(ℓ+1)]
-    Saves per-level lengths for exact inverse.
-    """
-    B, C, L0 = x.shape
-    dev, dt = x.device, x.dtype
-    h0, h1, g0, g1 = _haar_filters(C, dev, dt)
-
-    details, lengths = [], [L0]
-    a = x
-    for _ in range(levels):
-        if a.size(-1) & 1:                        # pad 1 on the right if odd
-            a = F.pad(a, (0,1), mode='reflect')
-        lo = F.conv1d(a, h0, stride=2, groups=C)
-        hi = F.conv1d(a, h1, stride=2, groups=C)
-        details.append(hi)                        # d1, d2, ..., d_levels
-        a = lo
-        lengths.append(a.size(-1))                # L after this level
-    return a, details, lengths, (g0, g1)          # keep g0/g1 for synthesis
-
-@torch.no_grad()
-def idwt_haar_multilevel(approx, details, lengths, g0g1):
-    """
-    exact inverse; returns [B,C,L0]
-    """
-    g0, g1 = g0g1
-    a = approx
-    # go back from deepest to root
-    for lvl in range(len(details)-1, -1, -1):
-        d = details[lvl]
-        y_lo = F.conv_transpose1d(a, g0, stride=2, groups=a.size(1))
-        y_hi = F.conv_transpose1d(d, g1, stride=2, groups=a.size(1))
-        a = (y_lo + y_hi)[..., :lengths[lvl]]     # crop to pre-downsample length
-    return a
-
-@torch.no_grad()
-def dwt_haar_bands_full(x, levels):
-    """
-    Get crisp, same-length bands that sum to x:
-    returns bands: [B,C,levels+1,L]  where bands[...,0] is detail@level1, ..., bands[...,-2] detail@level=levels, bands[...,-1] final approx.
-    """
-    a, ds, lens, (g0, g1) = dwt_haar_multilevel(x, levels)
-    B, C, L0 = x.shape
-    bands = []
-
-    # contribution of detail at level `j` up to original length
-    for j in range(levels):
-        y = ds[j]
-        # first upsample with high-pass synth once (its own level),
-        # then low-pass synth all the way to the top
-        for lvl in range(j, -1, -1):
-            filt = g1 if lvl == j else g0
-            y = F.conv_transpose1d(y, filt, stride=2, groups=C)
-            y = y[..., :lens[lvl]]
-        bands.append(y)                           # [B,C,L0]
-
-    # contribution of final approximation
-    y = a
-    for lvl in range(levels-1, -1, -1):
-        y = F.conv_transpose1d(y, g0, stride=2, groups=C)
-        y = y[..., :lens[lvl]]
-    bands.append(y)                               # [B,C,L0]
-
-    return torch.stack(bands, dim=2)  
-@torch.no_grad()
-def diffuse_multiscale_plus(x, K=8, steps0=1, grow=2,
-                            ks0=3, kgrow=2,          # kernel size growth
-                            dil0=1, dilgrow=1,       # dilation growth (set 2 for wavelet-y)
-                            schedule=None,           # e.g., [1,1,2,3,5,8,...]
-                            causal=False, renorm=False):
-    B, C, L = x.shape
-    dev, dt = x.device, x.dtype
-
-    def make_kernel(k):
-        k = int(k) | 1                 # force odd
-        w = torch.ones(1, 1, k, device=dev, dtype=dt)
-        w = w / w.sum()
-        return w.repeat(C, 1, 1)       # depthwise
-
-    def smooth(inp, w, dil, n):
-        y = inp
-        for _ in range(n):
-            if causal:
-                pad = dil * (w.size(-1) - 1)
-                y = F.conv1d(F.pad(y, (pad, 0), mode='replicate'),
-                              w, dilation=dil, groups=C)
-            else:
-                pad = dil * (w.size(-1) - 1) // 2
-                y = F.conv1d(F.pad(y, (pad, pad), mode='reflect'),
-                              w, dilation=dil, groups=C)
-        return y
-
-    lows, low_prev = [], x
-    for lvl in range(max(1, K - 1)):
-        steps = schedule[lvl] if schedule is not None else max(1, int(steps0 * (grow ** lvl)))
-        ks    = max(3, int(round(ks0 * (kgrow ** lvl))) | 1)
-        dil   = max(1, int(round(dil0 * (dilgrow ** lvl))))
-        w     = make_kernel(ks)
-        low   = smooth(low_prev, w, dil, steps)
-        lows.append(low); low_prev = low
-
-    # bands
-    bands = [x - lows[0]]
-    for i in range(1, len(lows)): bands.append(lows[i-1] - lows[i])
-    bands.append(lows[-1])
-    imfs = torch.stack(bands, dim=2)  # [B,C,K,L]
-
-    if renorm:
-        s = imfs.flatten(-1).std(dim=-1, keepdim=True).clamp_min(1e-5)
-        imfs = imfs / s
-
-    return imfs
 
 class BandPool(nn.Module):
     """

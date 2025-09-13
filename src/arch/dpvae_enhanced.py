@@ -192,7 +192,7 @@ class god_dynamight(nn.Module):
             tk: Optional[torch.Tensor]=None,
             bxm: Optional[torch.Tensor]=None
         ) -> torch.Tensor:
-            ssm = self.backbone(x, tk, features=bxm)  # [B, seq_len, input_dim]
+            ssm = self.backbone(x)  # [B, seq_len, input_dim]
             #bands = self.ssm2imf(ssm)  
             # pi_imf = self._compute_stick_breaking_weights(ssm, imf_bands=bands, mode="imf", tau=1.0)  # [B,T,C,K]
             # z, _, _, _, _ = self.ssm_to_latent(ssm)#, pi_imf)  # [B, seq_len, latent_dim]

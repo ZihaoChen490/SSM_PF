@@ -348,11 +348,12 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             print("Epoch: {} cost time: {}".format(epoch+1, time.time()-epoch_time))
             avg_train = np.average(train_loss)
             print(f"[epoch {epoch}] train_loss={avg_train:.4f}")
-            # Validation
             avg_val = self.vali(val_loader, mode=mode)
             print(f"[epoch {epoch}] val_loss={avg_val:.4f}")
-            test_mse,test_mae = self.test(test_loader, mode=mode)
-            print(f"[epoch {epoch}] test_mse={test_mse:.4f}, test_mae={test_mae:.4f}")
+            if avg_val < best_val:
+                best_val = avg_val                    
+                test_mse,test_mae = self.test(test_loader, mode=mode)
+                print(f"[epoch {epoch}] test_mse={test_mse:.4f}, test_mae={test_mae:.4f}")
             t0 = toc(t0, "validation_time")
             early_stopping(avg_val, self.model, self.save_dir)
             # early_stopping(test_loss, self.model, path)
