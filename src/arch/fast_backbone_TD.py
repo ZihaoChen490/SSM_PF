@@ -344,8 +344,6 @@ class TimeSplitBackbone(nn.Module):
         self.hidden_dim = hidden_dim
         self.num_features = num_features
         self.norm = SeriesNorm()
-        
-
         # channel-separable expand: [B,C,L] -> [B*C, H, L]
         # self.cs_init = nn.Conv1d(input_dim, input_dim*hidden_dim, 1, groups=input_dim, bias=True)
         self.feat_proj = None
@@ -381,7 +379,7 @@ class TimeSplitBackbone(nn.Module):
     #     return out.transpose(1, 2).contiguous()  # [B,L,C]
     def forward(self, x, t=None, features=None, mode="route"):   # x: [B,L,C]
         B, L, C = x.shape
-        x_c = x.transpose(1, 2).contiguous()   # [B,C,L]
+        x_c = x.transpose(1, 2)   # [B,C,L]
 
         if self.norm:
             # normalize per (B,C) over time
@@ -389,18 +387,18 @@ class TimeSplitBackbone(nn.Module):
         else:
             x_in, stats = x_c, None
 
-        out = self.tree(x_in, mode=mode)       # forecast: [B,C,H], else: [B,C,L]
+        out, _ = self.tree(x_in, mode=mode)       # forecast: [B,C,H], else: [B,C,L]
 
         if mode == "forecast":
             if self.norm:                      # invert to original scale
                 out = self.norm.invert(out, stats)   # [B,C,H]
-            return out.transpose(1, 2).contiguous()  # [B,H,C]
+            return out.transpose(1, 2)  # [B,H,C]
 
         # route/reconstruct: residual in normalized space, then invert
         # out = out + x_in                       # [B,C,L]
         if self.norm:
             out = self.norm.invert(out, stats) # back to original scale
-        return out.transpose(1, 2).contiguous()      # [B,L,C]
+        return out.transpose(1, 2)      # [B,L,C]
 
 
 def get_seq_len(seq_len: int, overlap: int, depth: int, policy: str = "max") -> int:
@@ -441,7 +439,9 @@ class TimeTree(nn.Module):
                  kernel_size=7, overlap=8, dropout=0.0, causal=False,
                  K_imf=6, steps0=1, grow=2, temperature=0.7,
                  router_type="linear", selector_hidden=32, seq_len=336,        # NEW
-                 pred_len=None, forecast_hidden=128                 # NEW
+                 pred_len=None, forecast_hidden=128,               # NEW
+                 use_xpatch_forecast=False, xpatch_patch_size=8,   # NEW xPatch forecast params
+                 xpatch_num_heads=4, xpatch_hidden_dim=128, xpatch_num_layers=2 # NEW xPatch forecast params
                  ):
         super().__init__()
         self.depth = int(depth)
@@ -470,14 +470,24 @@ class TimeTree(nn.Module):
         self.pred_len = None if pred_len is None else int(pred_len)
         self.seq_len = int(seq_len)
         self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
-        # self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+        
+        # Initialize xPatch forecast head if requested
+        if use_xpatch_forecast and self.pred_len is not None:
+            self.xpatch_forecast_head = xPatchForecastHead(
+                C=C, K=self.K, seq_len=self.seq_len, pred_len=self.pred_len,
+                patch_size=xpatch_patch_size, num_heads=xpatch_num_heads,
+                hidden_dim=xpatch_hidden_dim, num_layers=xpatch_num_layers,
+                dropout=dropout
+            )
+        
+        # self.band_feat = IMFTimeFeat(feat_ch=C)
         # self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
         if self.depth == 0:
             self.leaf = leaf_factory(C)
             self.left = self.right = None
         elif self.depth!=0 and self.total_depth > self.depth:
             # router: either your linear W,b or an MLP on band stats
-            self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+            self.band_feat = IMFTimeFeat(feat_ch=C)
 
             self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
             #self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
@@ -500,15 +510,15 @@ class TimeTree(nn.Module):
             self.mix = nn.Identity()
         else:
             self.forecast_proj1 = nn.ModuleList(
-                [nn.Linear(self.seq_len//2+overlap, forecast_hidden)
-                 for i in range(2*self.K)]
+                [nn.Linear(96, forecast_hidden)
+                 for i in range(4*self.K)]
             )
             self.activate = nn.LeakyReLU()
             self.forecast_proj2 = nn.ModuleList(
                 [nn.Linear(forecast_hidden, self.seq_len)
-                 for i in range(2*self.K)]
+                 for i in range(4*self.K)]
             )
-            self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+            self.band_feat = IMFTimeFeat(feat_ch=C)
 
             self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
             #self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
@@ -555,14 +565,6 @@ class TimeTree(nn.Module):
             y[..., r0:l1] = left_seg * wL + right_seg * wR
         return y
 
-    # @torch.no_grad()
-    # def _decompose(self, x, levels=None):  # [B,C,L] -> [B,C,K,L]
-    #     levels = self.K - 1 if levels is None else int(levels)
-    #     # Use your diffusion decomposer here:
-    #     imfs = diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0,
-    #                               grow=self.grow, causal=self.causal)
-    #     #imfs = decomp_haar(x, levels)
-    #     return imfs
 
 
     @torch.no_grad()
@@ -595,51 +597,66 @@ class TimeTree(nn.Module):
         raise ValueError(f"unknown decomp_kind={kind}")
 
 
-    def forward(self, x, node_id=1, mode="route"):  # mode ∈ {'route','reconstruct','forecast'}
-
+    def forward(self, x, node_id=1,level=0, mode="route", bands_all=None):  # mode ∈ {'route','reconstruct','forecast'}
+        if bands_all is None:
+            bands_all = []
         # ---- leaf behavior ----
         if self.depth == 0:
-            # with torch.no_grad():
-            #      imfs_leaf = self._decompose(x)          # [B,C,K,L]
-            # y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
-            return x #self.leaf(x)
+            with torch.no_grad():
+                imfs_leaf = self._decompose(x)          # [B,C,K,L]
+            y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon by summing bands
+            # print('y_leaf shape:',y_leaf.shape)
+            bands_all.append(imfs_leaf)
+            return y_leaf,bands_all
             #return #y_leaf
 
         # ---- internal node: decompose once, route each child by band-softmax ----
         xL_raw, xR_raw, meta = self._split_with_overlap(x)
-        l0, l1, r0, r1, ov, L = meta
-        #with torch.no_grad():
-        imfsL = self._decompose(xL_raw).detach()                     # [B,C,K,L]
-        imfsR = self._decompose(xR_raw).detach()                     # [B,C,K,L]
-            # scores -> global softmax over K (one weight per band)
-            # forward (before routing)
+
+        with torch.no_grad():
+            imfsL = self._decompose(xL_raw)                     # [B,C,K,L]
+            imfsR = self._decompose(xR_raw)                     # [B,C,K,L]
+                # scores -> global softmax over K (one weight per band)
+                # forward (before routing)
+
+        # collect ALL bands for the eventual root forecast
+        bands_all.append(imfsL)
+        bands_all.append(imfsR)
         featsL = self.band_feat(imfsL)   # [B,C,K,feat_ch]
         featsR = self.band_feat(imfsR)
         wL = self.mlp_score(featsL)      # [B,C,K]
         wR = self.mlp_score(featsR)
         # print(wL.shape)
-        # print(wR.shape)
+        # pt(wR.shape)
 
-        # band-weighted inputs per child
+        # # band-weighted inputs per child
         xL = (imfsL*wL.unsqueeze(-1)).sum(dim=2)               # [B,C,LL]
         xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
-
+        #stitch siblings
         # recurse with same mode (route vs reconstruct differs only at leaves)
-        yL = self.left(xL,   mode=mode)
-        yR = self.right(xR, mode=mode)
-        # stitch siblings
-        y = self._stitch(yL, yR, meta)
+        yL, bands_all = self.left (xL, mode=mode, level=level+1, bands_all=bands_all)
+        yR, bands_all = self.right(xR, mode=mode, level=level+1, bands_all=bands_all)
         # ---- forecast at root ----
         if mode == "forecast" and self.depth == self.total_depth:
-
-            return self.forecast(torch.cat([imfsL * wL.unsqueeze(-1), imfsR * wR.unsqueeze(-1)],dim=2), x)               # [B,C,H]
-        return self.mix(y)
+            print('total_imf:',len(bands_all))
+            return self.forecast(bands_all)               # [B,C,H]
+        print('yL shape:',yL.shape)
+        print('yR shape:',yR.shape)
+        print('depth:',self.depth,'total_depth:',self.total_depth)
+        y = self._stitch(yL, yR, meta)
+        return self.mix(y), bands_all
 
     def _sum_bands(self, imfs, w):        # [B,C,K,L] x [B,C,K] -> [B,C,L]
         return (imfs * w.unsqueeze(-1)).sum(dim=2)
 
-    def forecast(self, total_imf, x_cf):
-        for i in range(2*self.K):
+    def forecast(self, total_imf):
+        # # Use xPatch-based forecast head instead of simple linear projections
+        # if hasattr(self, 'xpatch_forecast_head'):
+        #     return self.xpatch_forecast_head(total_imf, x_cf)
+        # Fallback to original linear projections
+        # print('total_imf shape:',total_imf.shape)
+        print('total_imf:',len(total_imf))
+        for i in range(4*self.K):
             y_current_imf = self.forecast_proj2[i](
                 self.activate(
                     self.forecast_proj1[i](total_imf[:, :, i, :])
@@ -655,7 +672,113 @@ class TimeTree(nn.Module):
         y = self.forecast_fc(y)
         # y = y.unsqueeze(2) # (B, N, T) -->  (B, N, 1, T)
 
-        return y  # (B, N, 1, T)
+        return y, None  # (B, N, 1, T)
+
+
+class xPatchForecastHead(nn.Module):
+    """
+    xPatch-based forecast head for time series prediction.
+    Processes IMF bands with patch-based attention for better temporal modeling.
+    """
+    def __init__(self, C, K, seq_len, pred_len, patch_size=8, num_heads=4, 
+                 hidden_dim=128, num_layers=2, dropout=0.1):
+        super().__init__()
+        self.C = C
+        self.K = K
+        self.seq_len = seq_len
+        self.pred_len = pred_len
+        self.patch_size = patch_size
+        self.hidden_dim = hidden_dim
+        
+        # Input projection for IMF bands
+        self.imf_proj = nn.Linear(seq_len, hidden_dim)
+        
+        # Patch embedding
+        self.patch_embed = nn.Linear(patch_size, hidden_dim)
+        
+        # Positional encoding
+        self.pos_embed = nn.Parameter(torch.randn(1, 1, hidden_dim))
+        
+        # Multi-layer transformer for temporal modeling
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=hidden_dim,
+            nhead=num_heads,
+            dim_feedforward=hidden_dim * 4,
+            dropout=dropout,
+            batch_first=True
+        )
+        self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
+        
+        # Output projections
+        self.output_proj = nn.Linear(hidden_dim, pred_len)
+        self.final_proj = nn.Linear(C, C)  # Channel-wise projection
+        
+        # Dropout
+        self.dropout = nn.Dropout(dropout)
+        
+    def forward(self, total_imf, x_cf):
+        """
+        Args:
+            total_imf: [B, C, K, L] - IMF bands from decomposition
+            x_cf: [B, C, L] - original context (optional)
+        Returns:
+            y: [B, C, pred_len] - forecasted values
+        """
+        B, C, K, L = total_imf.shape
+        
+        # Process each IMF band
+        imf_features = []
+        for k in range(K):
+            # Get current IMF band: [B, C, L]
+            imf_band = total_imf[:, :, k, :]
+            
+            # Project to hidden dimension
+            imf_proj = self.imf_proj(imf_band.transpose(1, 2))  # [B, L, hidden_dim]
+            
+            # Create patches
+            if L % self.patch_size != 0:
+                # Pad to make divisible
+                pad_length = self.patch_size - (L % self.patch_size)
+                imf_proj = F.pad(imf_proj, (0, 0, 0, pad_length), mode='replicate')
+                L_padded = imf_proj.shape[1]
+            else:
+                L_padded = L
+            
+            # Reshape to patches: [B, L, hidden_dim] -> [B, num_patches, patch_size, hidden_dim]
+            num_patches = L_padded // self.patch_size
+            patches = imf_proj.view(B, num_patches, self.patch_size, self.hidden_dim)
+            
+            # Process patches with attention
+            patches_flat = patches.view(B * num_patches, self.patch_size, self.hidden_dim)
+            patches_embedded = self.patch_embed(patches_flat)  # [B*num_patches, patch_size, hidden_dim]
+            
+            # Add positional encoding
+            patches_embedded = patches_embedded + self.pos_embed
+            
+            # Reshape back for transformer
+            patches_embedded = patches_embedded.view(B, num_patches, self.hidden_dim)
+            
+            # Apply transformer
+            patches_out = self.transformer(patches_embedded)  # [B, num_patches, hidden_dim]
+            
+            # Global average pooling over patches
+            imf_feature = patches_out.mean(dim=1)  # [B, hidden_dim]
+            imf_features.append(imf_feature)
+        
+        # Combine all IMF features
+        combined_features = torch.stack(imf_features, dim=1)  # [B, K, hidden_dim]
+        combined_features = combined_features.mean(dim=1)  # [B, hidden_dim]
+        
+        # Project to prediction length
+        pred_features = self.output_proj(combined_features)  # [B, pred_len]
+        
+        # Expand to all channels
+        pred_expanded = pred_features.unsqueeze(1).expand(B, C, self.pred_len)  # [B, C, pred_len]
+        
+        # Final channel-wise projection
+        y = self.final_proj(pred_expanded.transpose(1, 2)).transpose(1, 2)  # [B, C, pred_len]
+        
+        return y
 
 
 def _same_pad_1d(k, d=1):
@@ -751,65 +874,6 @@ class BandSelectorMLP(nn.Module):
 
 
 
-# -------------------------
-# Small per-IMF forecast head
-# -------------------------
-class IMFResidualHead(nn.Module):
-    """
-    Deterministic: forecast = baseline + sum_k gate_k * contrib_k
-    - Uses only IMFs from the context window.
-    - Shared tiny conv encodes each IMF's tail (few params).
-    - Soft gates across IMFs to prevent overfitting.
-    """
-    def __init__(self, pred_len: int, tail: int = 64, hidden: int = 64,
-                 dropout: float = 0.1, gate_tau: float = 1.0, band_dropout_p: float = 0.1):
-        super().__init__()
-        self.H = pred_len
-        self.tail = tail
-        self.band_dropout_p = band_dropout_p
-        self.gate_tau = gate_tau
-
-        # shared per-IMF encoder (very small)
-        self.enc = nn.Sequential(
-            nn.Conv1d(1, hidden, 3, padding=1, bias=False),
-            nn.SiLU(),
-            nn.Conv1d(hidden, hidden, 3, padding=1, bias=False),
-            nn.SiLU(),
-        )
-        self.readout = nn.Linear(hidden, self.H)  # per-IMF contribution to horizon
-        self.drop = nn.Dropout(dropout)
-
-        # soft gate across IMFs from simple tail stats (energy + abs-mean)
-        self.gate = nn.Sequential(nn.Linear(2, 32), nn.SiLU(), nn.Linear(32, 1))
-
-    def forward(self, imfs: torch.Tensor) -> torch.Tensor:
-        # imfs: [B,C,K,L], x_cf: [B,C,L]
-        B, C, K, L = imfs.shape
-        T = min(self.tail, L)
-        tail_imf = imfs[..., -T:]                     # [B,C,K,T]
-
-        # (optional) band dropout to regularize
-        if self.training and self.band_dropout_p > 0:
-            mask = (torch.rand(B, C, K, 1, device=imfs.device) > self.band_dropout_p).float()
-            tail_imf = tail_imf * mask
-
-        # encode each IMF tail with shared conv
-        z = tail_imf.reshape(B*C*K, 1, T)             # [B*C*K,1,T]
-        h = self.enc(z).mean(-1)                      # global avg -> [B*C*K, hidden]
-        h = self.drop(h).view(B, C, K, -1)            # [B,C,K,hidden]
-
-        # per-IMF contribution
-        y_band = self.readout(h.view(B*C*K, -1)).view(B, C, K, self.H)  # [B,C,K,H]
-
-        # soft gates from stats
-        e = tail_imf.pow(2).mean(-1)                  # [B,C,K]
-        a = tail_imf.abs().mean(-1)                   # [B,C,K]
-        g = self.gate(torch.stack([e, a], dim=-1)).squeeze(-1)          # [B,C,K]
-        w = torch.softmax(g / self.gate_tau, dim=2)                      # [B,C,K]
-
-        contrib = (y_band * w.unsqueeze(-1)).sum(dim=2)                  # [B,C,H]
-        return contrib    
-
 
 class MLPScore(nn.Module):
     def __init__(self, in_features=2, hidden=32, tau=1.0):
@@ -826,18 +890,87 @@ class MLPScore(nn.Module):
         return weights                                        # [B,C,K]
 
   
+# class IMFTimeFeat(nn.Module):
+#     def __init__(self, feat_ch=16, k=5):
+#         super().__init__()
+#         self.net = nn.Sequential(
+#             nn.Conv1d(1, feat_ch, k, padding=k//2, bias=False), nn.SiLU(),
+#             nn.Conv1d(feat_ch, feat_ch, 1, bias=False),         nn.SiLU(),
+#             nn.AdaptiveAvgPool1d(1)
+#         )
+#     def forward(self, imfs):                     # [B,C,K,L] -> [B,C,K,feat_ch]
+#         B,C,K,L = imfs.shape
+#         z = imfs.reshape(B*C*K, 1, L)
+#         f = self.net(z).squeeze(-1).view(B, C, K, -1)
+#         return f
+
 class IMFTimeFeat(nn.Module):
-    def __init__(self, feat_ch=16, k=5):
+    """
+    Simple band feature extractor:
+      1) Upsample each IMF to target_len (e.g., 336) with linear interpolation
+      2) Pool into patches (avg or max) -> length M
+      3) Tiny conv+avg over time to produce feat vector
+      4) Append a relative high-frequency score (|∇x| energy / (|x| energy + eps))
+
+    Input : imfs  [B, C, K, L]
+    Output: feats [B, C, K, out_dim]   where out_dim = feat_ch + 1 (HF score)
+    """
+    def __init__(self,
+                 target_len: int = 336,
+                 feat_ch: int = 16,
+                 pool_kind: str = "avg",   # "avg" or "max"
+                 patch_len: int = 16,
+                 stride: int = 8):
         super().__init__()
-        self.net = nn.Sequential(
-            nn.Conv1d(1, feat_ch, k, padding=k//2, bias=False), nn.SiLU(),
-            nn.Conv1d(feat_ch, feat_ch, 1, bias=False),         nn.SiLU(),
-            nn.AdaptiveAvgPool1d(1)
+        assert pool_kind in ("avg", "max")
+        self.target_len = int(target_len)
+        self.feat_ch    = int(feat_ch)
+        self.pool_kind  = pool_kind
+        self.patch_len  = int(patch_len)
+        self.stride     = int(stride)
+
+        # conv at patch resolution (very small)
+        self.conv = nn.Sequential(
+            nn.Conv1d(1, feat_ch, 3, padding=1, bias=False),
+            nn.SiLU(),
+            nn.Conv1d(feat_ch, feat_ch, 1, bias=False),
+            nn.SiLU(),
         )
-    def forward(self, imfs):                     # [B,C,K,L] -> [B,C,K,feat_ch]
-        B,C,K,L = imfs.shape
-        z = imfs.reshape(B*C*K, 1, L)
-        f = self.net(z).squeeze(-1).view(B, C, K, -1)
-        return f
 
+        # expose the output feature dimension for your gate MLP
+        self.out_dim = self.feat_ch  # +1 for hf_score
 
+    def _pool(self, x: torch.Tensor) -> torch.Tensor:
+        # x: [BCK, 1, L]  ->  [BCK, 1, M]
+        if self.pool_kind == "avg":
+            pool = nn.AvgPool1d(self.patch_len, stride=self.stride, ceil_mode=True)
+        else:
+            pool = nn.MaxPool1d(self.patch_len, stride=self.stride, ceil_mode=True)
+        return pool(x)
+
+    def _hf_score(self, x_up: torch.Tensor) -> torch.Tensor:
+        """
+        x_up: [BCK, 1, L*] (upsampled)
+        Returns: [BCK, 1]  = mean(|∇x|) / (mean(|x|) + eps)
+        """
+        # finite difference gradient
+        grad = F.pad(x_up[..., 1:] - x_up[..., :-1], (0,1))
+        num  = grad.abs().mean(dim=-1, keepdim=True)
+        den  = x_up.abs().mean(dim=-1, keepdim=True).clamp_min(1e-6)
+        return (num / den)  # [BCK, 1]
+
+    def forward(self, imfs: torch.Tensor) -> torch.Tensor:
+        # imfs: [B, C, K, L]
+        B, C, K, L = imfs.shape
+        z = imfs.reshape(B*C*K, 1, L)  # [BCK, 1, L]
+
+        # 1) upsample to a global length
+        x_up = F.interpolate(z, size=self.target_len, mode="linear", align_corners=False)  # [BCK,1,L*]
+
+        # 2) pool into patches
+        x_patch = self._pool(x_up)  # [BCK, 1, M]
+
+        # 3) tiny conv then global avg at patch resolution -> [BCK, feat_ch]
+        h = self.conv(x_patch).mean(dim=-1)  # global avg over M
+
+        return h.view(B, C, K, self.out_dim)

@@ -220,11 +220,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             timeenc = 0 if args.data.embed != 'timeF' else 1
 
             if flag == 'test':
-                shuffle_flag = False; drop_last = True; batch_size = 256
+                shuffle_flag = False; drop_last = True; batch_size = 512
             else:
                 shuffle_flag = True; drop_last = True; batch_size = args.data.batch_size #args.data.batch_size 
             if flag == "val":
-                batch_size = 256
+                batch_size = 512
             data_set = Data(
                 root_path=args.data.root_path,
                 data_path=args.data.data_path,
@@ -324,13 +324,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             for step, (bx,by) in enumerate(train_loader):
                 optimizer.zero_grad()
                 bx = bx.float().to(self.args.rank, non_blocking=True); by = by.float().to(self.args.rank, non_blocking=True)
-                # bxm = bxm.float().to(self.args.rank) if bxm is not None else None
-                # bym = bym.float().to(self.args.rank) if bym is not None else None
-                # bx = rearrange(bx, "B L C -> (B C) L 1")  # Flatten for reconstruction
-                # by = rearrange(by, "B L C -> (B C) L 1")
-                # bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
-                # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
-                loss, loss_dict = self.model(bx,by)
+                loss = self.model(bx,by)
                 # backward
                 if self.args.train.use_amp:
                     scaler.scale(loss).backward()
@@ -352,8 +346,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             print(f"[epoch {epoch}] val_loss={avg_val:.4f}")
             if avg_val < best_val:
                 best_val = avg_val                    
-                test_mse,test_mae = self.test(test_loader, mode=mode)
-                print(f"[epoch {epoch}] test_mse={test_mse:.4f}, test_mae={test_mae:.4f}")
+            test_mse,test_mae = self.test(test_loader, mode=mode)
+            print(f"[epoch {epoch}] test_mse={test_mse:.4f}, test_mae={test_mae:.4f}")
             t0 = toc(t0, "validation_time")
             early_stopping(avg_val, self.model, self.save_dir)
             # early_stopping(test_loss, self.model, path)

@@ -236,15 +236,15 @@ class god_dynamight(nn.Module):
             # + λ_adv * adv_G_loss_t \
             # + 0.2 * adv_D_loss_t
 
-        loss_dict = {
-            'total_loss': loss,
-            # 'recon_x_loss': recon_x_loss,
-              # 'recon_y_loss': recon_y_loss,
-            # 'adv_loss': adv_loss,
-            #'kl_loss': kl
-        }
+        # loss_dict = {
+        #     'total_loss': loss,
+        #     # 'recon_x_loss': recon_x_loss,
+        #     # 'recon_y_loss': recon_y_loss,
+        #     # 'adv_loss': adv_loss,
+        #     #'kl_loss': kl
+        # }
         
-        return loss, loss_dict
+        return loss
  
 
 
