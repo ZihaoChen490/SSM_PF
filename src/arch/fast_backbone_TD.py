@@ -343,27 +343,7 @@ class TimeTree(nn.Module):
         self.pred_len = None if pred_len is None else int(pred_len)
         self.seq_len = int(seq_len)
         self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
-        # self.level_proj = nn.ModuleDict()  # key=str(Ls), value: nn.Linear(Ls, pred_len, bias=False)
-        def _all_lengths(seq_len, overlap, depth):
-            # 每一层 split 后的长度：ceil(L/2) + overlap
-            lens = set()
-            L = int(seq_len)
-            for _ in range(int(depth)):
-                mid = L // 2
-                ov  = min(overlap, mid, L - mid)
-                L   = mid + ov
-                lens.add(int(L))
-            return sorted(lens)
 
-        if self.pred_len is not None and self.depth == self.total_depth:
-            lengths = _all_lengths(self.seq_len, self.overlap, self.total_depth)
-            self.level_proj = nn.ModuleDict({
-                str(Ls): nn.Linear(Ls, self.pred_len, bias=False)
-                for Ls in lengths
-            })
-        else:
-            # 非 root 也需要有这个属性，避免属性缺失
-            self.level_proj = nn.ModuleDict()
         # self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
         # self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
         if self.depth == 0:
@@ -448,24 +428,7 @@ class TimeTree(nn.Module):
             wR = t.view(1, 1, len_ov)
             y[..., r0:l1] = left_seg * wL + right_seg * wR
         return y
-    def _get_proj(self, Ls: int):
-        key = str(int(Ls))
-        if key not in self.level_proj:
-            raise KeyError(
-                f"[TimeTree] Missing projection for length {Ls}. "
-                f"Make sure __init__ pre-built all lengths at root."
-            )
-        return self.level_proj[key]
-    def _project_bands_to_h(self, bands: torch.Tensor) -> torch.Tensor:
-        """
-        bands: [B, C, K, Ls] → 每个 band 独立映射到 H，然后对 K 求和 → [B, C, H]
-        （这里不再创建新层，直接用 __init__ 里预注册好的层）
-        """
-        B, C, K, Ls = bands.shape
-        proj = self._get_proj(Ls)                     # Linear(Ls→H)（已在正确device上）
-        y = proj(bands.reshape(B * C * K, Ls))        # [B*C*K, H]
-        y = y.view(B, C, K, self.pred_len).sum(dim=2) # sum over K → [B, C, H]
-        return y
+
     # @torch.no_grad()
     # def _decompose(self, x, levels=None):  # [B,C,L] -> [B,C,K,L]
     #     levels = self.K - 1 if levels is None else int(levels)
@@ -474,53 +437,8 @@ class TimeTree(nn.Module):
     #                               grow=self.grow, causal=self.causal)
     #     #imfs = decomp_haar(x, levels)
     #     return imfs
-    def _forecast_from_bands(self, bands_all: list) -> torch.Tensor:
-        """
-        输入：bands_all = [ [B,C,K,L1], [B,C,K,L2], ... ] （不同节点/不同长度）
-        做法：每个tensor按长度Ls共享 Linear(Ls→H) 投影到H，然后 across 所有元素求和。
-        输出：[B, C, H]
-        """
-        assert self.pred_len is not None, "pred_len must be set for forecasting."
-        yhat = None
-        for bands in bands_all:
-            part = self._project_bands_to_h(bands)    # [B, C, H]
-            yhat = part if yhat is None else (yhat + part)
-        return yhat
-    def _route_and_collect(self, x: torch.Tensor, bands_all: list):
-        """
-        只做“路由/重构”，并把每个节点分支的IMFs（按子段原始长度）收集进 bands_all。
-        返回：y_same_len  [B, C, L]
-        """
-        # ---- leaf ----
-        if self.depth == 0:
-            # 叶子只走浅卷积/恒等，保持长度不变，不做分裂；若你想叶子也分解，也可在这里分解并append
-            return x
 
-        # ---- internal: split & decompose once per child ----
-        xL_raw, xR_raw, meta = self._split_with_overlap(x)
-        with torch.no_grad():
-            imfsL = self._decompose(xL_raw)   # [B, C, K, LL]
-            imfsR = self._decompose(xR_raw)   # [B, C, K, LR]
 
-        # 收集“未加权”的IMFs，保留各自原生长度
-        bands_all.append(imfsL)
-        bands_all.append(imfsR)
-
-        # 路由混合（只用于往下传特征，确保形状对齐）
-        featsL = self.band_feat(imfsL)        # [B, C, K, F]
-        featsR = self.band_feat(imfsR)
-        wL = self.mlp_score(featsL)           # [B, C, K]
-        wR = self.mlp_score(featsR)
-        xL = (imfsL * wL.unsqueeze(-1)).sum(dim=2)  # [B, C, LL]
-        xR = (imfsR * wR.unsqueeze(-1)).sum(dim=2)  # [B, C, LR]
-
-        # 递归（注意：这里不做forecast，保证返回的 yL/yR 与 xL_raw/xR_raw 同长度）
-        yL = self.left._route_and_collect(xL, bands_all)
-        yR = self.right._route_and_collect(xR, bands_all)
-
-        # 拼回父节点长度
-        y = self._stitch(yL, yR, meta)
-        return self.mix(y)
     @torch.no_grad()
     def _decompose(self, x, levels=None):  # [B,C,L] -> [B,C,K,L]
         K = self.K if levels is None else int(levels) + 1
@@ -549,72 +467,49 @@ class TimeTree(nn.Module):
             return fft_butterworth_diff_bands(x, K=self.K, order=getattr(self, "butter_order", 4),
                                             w0=getattr(self, "butter_w0", None))
         raise ValueError(f"unknown decomp_kind={kind}")
-    def forward(self, x, node_id=1, mode="route"):
-        """
-        mode ∈ {'route','reconstruct','forecast'}
-        - 'route' / 'reconstruct': 返回与输入同长度的序列（供上层拼接）
-        - 'forecast'（只在root调用）：先“路由+收集”，再用所有bands映射到H。
-        """
-        # 正常训练/特征抽取：只做路由与重构
-        if mode != "forecast":
-            bands_all = []                          # 仍然收集，但不使用
-            return self._route_and_collect(x, bands_all)  # [B, C, L]
-
-        # 预测：仅在 root（depth == total_depth）触发
-        if self.depth != self.total_depth:
-            # 非root收到 forecast 请求时，回退为route，保证形状不乱
-            bands_all = []
-            return self._route_and_collect(x, bands_all)
-
-        # root 的 forecast：
-        bands_all = []
-        _ = self._route_and_collect(x, bands_all)  # 走一遍树，保证每层长度一致地拼接，同时把IMFs都收集好
-
-        # 用全部bands做“多尺度→统一H”的映射与求和（避免你之前的list索引报错）
-        yhat = self._forecast_from_bands(bands_all)  # [B, C, H]
-        return yhat
-
-    # def forward(self, x, node_id=1, mode="route"):  # mode ∈ {'route','reconstruct','forecast'}
-
-    #     # ---- leaf behavior ----
-    #     if self.depth == 0:
-    #         # with torch.no_grad():
-    #         #      imfs_leaf = self._decompose(x)          # [B,C,K,L]
-    #         # y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
-    #         return x #self.leaf(x)
-    #         #return #y_leaf
-
-    #     # ---- internal node: decompose once, route each child by band-softmax ----
-    #     xL_raw, xR_raw, meta = self._split_with_overlap(x)
-    #     l0, l1, r0, r1, ov, L = meta
-    #     with torch.no_grad():
-    #         imfsL = self._decompose(xL_raw)                     # [B,C,K,L]
-    #         imfsR = self._decompose(xR_raw)                     # [B,C,K,L]
-    #         # scores -> global softmax over K (one weight per band)
-    #         # forward (before routing)
-    #         featsL = self.band_feat(imfsL)   # [B,C,K,feat_ch]
-    #         featsR = self.band_feat(imfsR)
-    #         wL = self.mlp_score(featsL)      # [B,C,K]
-    #         wR = self.mlp_score(featsR)
-    #         # print(wL.shape)
-    #         # print(wR.shape)
-
-    #         # band-weighted inputs per child
-    #         xL = (imfsL*wL.unsqueeze(-1)).sum(dim=2)               # [B,C,LL]
-    #         xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
-
-    #     # recurse with same mode (route vs reconstruct differs only at leaves)
-    #     yL = self.left(xL,   mode=mode)
-    #     yR = self.right(xR, mode=mode)
 
 
-    #     # stitch siblings
-    #     y = self._stitch(yL, yR, meta)
-    #     # ---- forecast at root ----
-    #     if mode == "forecast" and self.depth == self.total_depth:
+    def forward(self, x, node_id=1, mode="route"):  # mode ∈ {'route','reconstruct','forecast'}
 
-    #         return self.forecast(torch.cat([imfsL * wL.unsqueeze(-1), imfsR * wR.unsqueeze(-1)],dim=2), x)               # [B,C,H]
-    #     return self.mix(y)
+        # ---- leaf behavior ----
+        if self.depth == 0:
+            # with torch.no_grad():
+            #      imfs_leaf = self._decompose(x)          # [B,C,K,L]
+            # y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
+            return x #self.leaf(x)
+            #return #y_leaf
+
+        # ---- internal node: decompose once, route each child by band-softmax ----
+        xL_raw, xR_raw, meta = self._split_with_overlap(x)
+        l0, l1, r0, r1, ov, L = meta
+        with torch.no_grad():
+            imfsL = self._decompose(xL_raw)                     # [B,C,K,L]
+            imfsR = self._decompose(xR_raw)                     # [B,C,K,L]
+            # scores -> global softmax over K (one weight per band)
+            # forward (before routing)
+            featsL = self.band_feat(imfsL)   # [B,C,K,feat_ch]
+            featsR = self.band_feat(imfsR)
+            wL = self.mlp_score(featsL)      # [B,C,K]
+            wR = self.mlp_score(featsR)
+            # print(wL.shape)
+            # print(wR.shape)
+
+            # band-weighted inputs per child
+            xL = (imfsL*wL.unsqueeze(-1)).sum(dim=2)               # [B,C,LL]
+            xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
+
+        # recurse with same mode (route vs reconstruct differs only at leaves)
+        yL = self.left(xL,   mode=mode)
+        yR = self.right(xR, mode=mode)
+
+
+        # stitch siblings
+        y = self._stitch(yL, yR, meta)
+        # ---- forecast at root ----
+        if mode == "forecast" and self.depth == self.total_depth:
+
+            return self.forecast(torch.cat([imfsL * wL.unsqueeze(-1), imfsR * wR.unsqueeze(-1)],dim=2), x)               # [B,C,H]
+        return self.mix(y)
 
     def _sum_bands(self, imfs, w):        # [B,C,K,L] x [B,C,K] -> [B,C,L]
         return (imfs * w.unsqueeze(-1)).sum(dim=2)
@@ -862,65 +757,6 @@ class BandSelectorMLP(nn.Module):
 
 
 
-
-# -------------------------
-# Small per-IMF forecast head
-# -------------------------
-class IMFResidualHead(nn.Module):
-    """
-    Deterministic: forecast = baseline + sum_k gate_k * contrib_k
-    - Uses only IMFs from the context window.
-    - Shared tiny conv encodes each IMF's tail (few params).
-    - Soft gates across IMFs to prevent overfitting.
-    """
-    def __init__(self, pred_len: int, tail: int = 64, hidden: int = 64,
-                 dropout: float = 0.1, gate_tau: float = 1.0, band_dropout_p: float = 0.1):
-        super().__init__()
-        self.H = pred_len
-        self.tail = tail
-        self.band_dropout_p = band_dropout_p
-        self.gate_tau = gate_tau
-
-        # shared per-IMF encoder (very small)
-        self.enc = nn.Sequential(
-            nn.Conv1d(1, hidden, 3, padding=1, bias=False),
-            nn.SiLU(),
-            nn.Conv1d(hidden, hidden, 3, padding=1, bias=False),
-            nn.SiLU(),
-        )
-        self.readout = nn.Linear(hidden, self.H)  # per-IMF contribution to horizon
-        self.drop = nn.Dropout(dropout)
-
-        # soft gate across IMFs from simple tail stats (energy + abs-mean)
-        self.gate = nn.Sequential(nn.Linear(2, 32), nn.SiLU(), nn.Linear(32, 1))
-
-    def forward(self, imfs: torch.Tensor) -> torch.Tensor:
-        # imfs: [B,C,K,L], x_cf: [B,C,L]
-        B, C, K, L = imfs.shape
-        T = min(self.tail, L)
-        tail_imf = imfs[..., -T:]                     # [B,C,K,T]
-
-        # (optional) band dropout to regularize
-        if self.training and self.band_dropout_p > 0:
-            mask = (torch.rand(B, C, K, 1, device=imfs.device) > self.band_dropout_p).float()
-            tail_imf = tail_imf * mask
-
-        # encode each IMF tail with shared conv
-        z = tail_imf.reshape(B*C*K, 1, T)             # [B*C*K,1,T]
-        h = self.enc(z).mean(-1)                      # global avg -> [B*C*K, hidden]
-        h = self.drop(h).view(B, C, K, -1)            # [B,C,K,hidden]
-
-        # per-IMF contribution
-        y_band = self.readout(h.view(B*C*K, -1)).view(B, C, K, self.H)  # [B,C,K,H]
-
-        # soft gates from stats
-        e = tail_imf.pow(2).mean(-1)                  # [B,C,K]
-        a = tail_imf.abs().mean(-1)                   # [B,C,K]
-        g = self.gate(torch.stack([e, a], dim=-1)).squeeze(-1)          # [B,C,K]
-        w = torch.softmax(g / self.gate_tau, dim=2)                      # [B,C,K]
-
-        contrib = (y_band * w.unsqueeze(-1)).sum(dim=2)                  # [B,C,H]
-        return contrib    
 
 
 class MLPScore(nn.Module):
