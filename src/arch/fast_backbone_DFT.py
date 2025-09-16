@@ -505,25 +505,38 @@ class TimeTree(nn.Module):
 
     @torch.no_grad()
     def _decompose(self, x, levels=None):          # [B,C,L] -> [B,C,K,L]
+        # NaN检测和修复
+        if not torch.isfinite(x).all():
+            print(f"[_decompose] Input contains NaN/Inf, cleaning...")
+            x = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+        
         lv = self.K if levels is None else int(levels)
         kind = self.decomp_kind
         if kind == "diffuse":
-            return diffuse_multiscale_plus(x, K=self.K, steps0=1, grow=2, causal=self.causal)
-        if kind == "haar":
-            return dwt_haar_bands_full(x, self.K-1)
-        if kind == "dog":
-            return dog_gauss_bands(x, K=self.K, sig0=1.0, ratio=1.6, causal=self.causal)
-        if kind == "ema":
-            return ema_ladder_bands(x, K=self.K, tau0=8.0, grow=3.0)
-        if kind == "binom":
-            return binomial_pyramid_bands(x, K=self.K, k0=3, kgrow=2)
-        if kind == "fft_dycos":
-            return fft_dyadic_cosine_bands(x, K=self.K, transition=0.1)
-        if kind == "fft_rect":
-            return fft_dyadic_rect_bands(x, K=self.K)
-        if kind == "fft_butter":
-            return fft_butterworth_diff_bands(x, K=self.K, order=4, w0=None)
-        raise ValueError(f"unknown decomp_kind={kind}")
+            result = diffuse_multiscale_plus(x, K=self.K, steps0=1, grow=2, causal=self.causal)
+        elif kind == "haar":
+            result = dwt_haar_bands_full(x, self.K-1)
+        elif kind == "dog":
+            result = dog_gauss_bands(x, K=self.K, sig0=1.0, ratio=1.6, causal=self.causal)
+        elif kind == "ema":
+            result = ema_ladder_bands(x, K=self.K, tau0=8.0, grow=3.0)
+        elif kind == "binom":
+            result = binomial_pyramid_bands(x, K=self.K, k0=3, kgrow=2)
+        elif kind == "fft_dycos":
+            result = fft_dyadic_cosine_bands(x, K=self.K, transition=0.1)
+        elif kind == "fft_rect":
+            result = fft_dyadic_rect_bands(x, K=self.K)
+        elif kind == "fft_butter":
+            result = fft_butterworth_diff_bands(x, K=self.K, order=4, w0=None)
+        else:
+            raise ValueError(f"unknown decomp_kind={kind}")
+        
+        # 检查分解结果并修复NaN
+        if not torch.isfinite(result).all():
+            print(f"[_decompose] Output contains NaN/Inf, cleaning...")
+            result = torch.nan_to_num(result, nan=0.0, posinf=0.0, neginf=0.0)
+        
+        return result
 
     # ---------- forward ----------
     def forward(self, x, node_id=1, mode="reconstruct"):  # mode ∈ {'reconstruct','forecast'}

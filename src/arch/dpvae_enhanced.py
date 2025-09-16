@@ -3,10 +3,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from typing import Optional
-# from src.arch.fast_backbone import FastBackbone, MLPForecastBackbone
 from src.arch.fast_backbone_TD import  TimeSplitBackbone
-#from src.arch.fast_backbone_MT import TimeSplitBackboneHMT
-# from src.arch.fast_backbone_DFT import  TimeSplitBackbone
+
 
 class god_dynamight(nn.Module):
     """
@@ -31,6 +29,7 @@ class god_dynamight(nn.Module):
         pred_len: int = 96,
         latent_dim: int = 32,
         pretrain_mode: bool = True,
+        save_dir: Optional[str] = None,
     ):
         super().__init__()
         
@@ -50,6 +49,7 @@ class god_dynamight(nn.Module):
         self.K = num_components
         self.alpha = stick_alpha
         self.pretrain_mode = pretrain_mode
+        self.save_dir = save_dir
         # Import proper components        
         # 1) Backbone: the core SSM feature extractor
         self.residual_block = "dwglu"
@@ -62,11 +62,13 @@ class god_dynamight(nn.Module):
             num_features=self.num_features,
             dropout=self.dropout,
             init_skip=self.init_skip,
+            seq_len=self.seq_len,
             pred_len=self.pred_len,
             tree_depth=2,     # try 2–3 for ETTx
             leaf_kernel=5,
             overlap=8,
-            causal=False,
+            causal=True,
+            save_dir=save_dir
         )
         # self.backbone = MLPForecastBackbone(
         #     input_dim=self.input_dim,        # C
@@ -181,10 +183,9 @@ class god_dynamight(nn.Module):
             Generate only the future horizon from pooled latent z.
             Returns x_fore: [B, pred_len, input_dim]
             """
+            # print(f"[ForecastDebug] Calling backbone with mode='forecast'...")
             ssm = self.backbone(x, mode="forecast", y=y)        # → [B, T, output_dim]
-            # ssm_f = self.forecast_fc(ssm.transpose(1, 2)).transpose(1, 2)  # → [B, T, pred_len] 
-            #z, _, _, _, _ = self.encode(x, tk, features=bxm)  # [B, seq_len, latent_dim]
-            # seq = self.decoder(z, bym)
+            # Final sanitization before return
             return ssm#.reshape(B, self.pred_len, C)            # last P steps
 
     def reconstruct(
