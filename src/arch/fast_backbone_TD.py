@@ -752,7 +752,7 @@ class TimeSplitBackbone(nn.Module):
             pred_len=pred_len,
             K_imf=leaf_kernel,        # number of bands
             steps0=1,       # smoothing steps for first low-pass
-            grow=4,         # multiplicative growth of steps per deeper band
+            grow=1.5,         # multiplicative growth of steps per deeper band
             temperature=0.7 # Gumbel-softmax routing temp
         )
 
@@ -1217,7 +1217,7 @@ class TimeTree(nn.Module):
         y = self.forecast_fc(y)
         # y = y.unsqueeze(2) # (B, N, T) -->  (B, N, 1, T)
 
-        return y, None  # (B, N, 1, T)
+        return y  # (B, N, 1, T)
 
 
 
