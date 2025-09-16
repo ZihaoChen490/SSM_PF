@@ -87,15 +87,14 @@ class god_dynamight(nn.Module):
             tk: Optional[torch.Tensor]=None,
             bxm: Optional[torch.Tensor]=None
         ) -> torch.Tensor:
-            ssm = self.backbone(x, tk, features=bxm)  # [B, seq_len, input_dim]
+            ssm = self.backbone(x)  # [B, seq_len, input_dim]
             return ssm
 
     def forward(self, batch_x, batch_y, bxm=None, bym=None):
         """Pretrain forward pass with proper feature extraction and masking"""
         forecast = self.forecast(batch_x)  # Forecast future
         forecast_loss = F.mse_loss(forecast, batch_y, reduction='mean')  # MSE loss for reconstruction
-        recon = self.reconstruct(batch_x)  # Forecast future
-        recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
-        loss = forecast_loss + recon_x_loss 
-        loss_dict = {'total_loss': loss,}
-        return loss, loss_dict
+        # recon = self.reconstruct(batch_x)  # Forecast future
+        # recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
+        loss = forecast_loss # + recon_x_loss 
+        return loss

@@ -166,7 +166,7 @@ class SeriesNorm(nn.Module):
     layout='BCL'  -> expects x:[B,C,L]  (time is last dim)
     layout='BLC'  -> expects x:[B,L,C]  (time is middle dim)
     """
-    def __init__(self, eps: float = 1e-5, layout: str = "BCL"):
+    def __init__(self, eps: float = 1e-8, layout: str = "BCL"):
         super().__init__()
         assert layout in ("BCL", "BLC")
         self.eps = eps
@@ -228,8 +228,8 @@ class TimeSplitBackbone(nn.Module):
             pred_len=pred_len,
             K_imf=leaf_kernel,        # number of bands
             steps0=1,       # smoothing steps for first low-pass
-            grow=2,         # multiplicative growth of steps per deeper band
-            temperature=0.7 # Gumbel-softmax routing temp
+            grow=4,         # multiplicative growth of steps per deeper band
+            temperature=1.0 # Gumbel-softmax routing temp
         )
 
         self.out_linear = nn.Sequential(
@@ -238,12 +238,13 @@ class TimeSplitBackbone(nn.Module):
             nn.Linear(hidden_dim, 1),
         )
 
-    def forward(self, x, t=None, features=None, mode="route"):   # x: [B,L,C]
-        x_in, stats = self.norm(x.transpose(1,2))  # [B,C,L] and stats
+    def forward(self, x, mode="route"):   # x: [B,L,C]
+        x = x.permute(0, 2, 1)  # [B,L,C] -> [B,C,L]
+        x_in, stats = self.norm(x)  # [B,C,L] and stats
         out = self.tree(x_in, mode=mode)       # forecast: [B,C,H], else: [B,C,L]
         if self.norm:
             out = self.norm.invert(out, stats) # back to original scale
-        return out.transpose(1, 2)     # [B,L,C]
+        return out.permute(0, 2, 1)  # [B,C,L] -> [B,L,C]
 
 
 def get_seq_len(seq_len: int, overlap: int, depth: int, policy: str = "max") -> int:
@@ -263,23 +264,6 @@ def get_seq_len(seq_len: int, overlap: int, depth: int, policy: str = "max") -> 
             L = math.ceil(L / 2) + overlap
     return L
 
-
-
-# class IMFMorphoFeatScalar(nn.Module):
-#     """
-#     imfs: [B,C,K,L] → scalar feature per band: [B,C,K,F], here F=2 (avg/max).
-#     Keeps morphology; tiny memory.
-#     """
-#     def __init__(self, kernel_size=5, soft_max=True, beta=20):
-#         super().__init__()
-#         self.morph = MorphoEMP1D(kernel_size=kernel_size, soft_max=soft_max, beta=beta)
-
-#     def forward(self, imfs):
-#         B,C,K,L = imfs.shape
-#         z = imfs.view(B*C*K, L).unsqueeze(1)       # [B*C*K,1,L]
-#         m = self.morph(z).squeeze(1)               # [B*C*K, L]
-#         m = m.view(B, C, K, L)                     # [B,C,K,L]
-#         return m  # [B,C,K,2]
 
 
 # -------------------------
@@ -306,7 +290,7 @@ class TimeTree(nn.Module):
         self.temperature = float(temperature)
 
         # decomposition kind (set in _decompose)
-        self.decomp_kind = "diffuse"  # or: "haar","dog","fft_dycos","fft_rect","fft_butter","ema","binom"
+        self.decomp_kind = "haar"  # or: "haar","dog","fft_dycos","fft_rect","fft_butter","ema","binom"
         # optional knobs:
         self.dog_sig0, self.dog_ratio = 1.0, 1.6
         self.fft_transition = 0.1
@@ -449,7 +433,7 @@ class TimeTree(nn.Module):
 
 
     def forward(self, x, node_id=1, mode="route"):  # mode ∈ {'route','reconstruct','forecast'}
-
+        
         # ---- leaf behavior ----
         if self.depth == 0:
             with torch.no_grad():
@@ -471,6 +455,7 @@ class TimeTree(nn.Module):
             featsR = self.band_feat(imfsR)
             wL = self.mlp_score(featsL)      # [B,C,K]
             wR = self.mlp_score(featsR)
+        # print('wL:', wL[0,0,:], 'wR:', wR[0,0,:], self.depth, 'node_id',node_id)
         # band-weighted inputs per child
         xL = (imfsL*wL.unsqueeze(-1)).sum(dim=2)               # [B,C,LL]
         xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
@@ -498,7 +483,7 @@ class TimeTree(nn.Module):
             if i == 0:
                 y_imf = y_current_imf
             else:
-                y_imf = torch.cat((y_imf, y_current_imf), axis=2)
+                y_imf = torch.cat((y_imf, y_current_imf), axis=2)    
         y = torch.sum(y_imf, 2)  # (B, N, T)
         # y = y +  x_cf
         y = self.forecast_fc(y)
@@ -509,7 +494,6 @@ class TimeTree(nn.Module):
 
 def _same_pad_1d(k, d=1):
     return (k - 1) * d // 2
-
 
 class TreeConvLeaf(nn.Module):
     """
