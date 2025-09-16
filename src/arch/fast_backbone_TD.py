@@ -4,6 +4,7 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from src.arch.layers.MCD import MorphoEMP1D
 
 
 # ---- (A) Gaussian DoG in time domain ----
@@ -195,24 +196,19 @@ class TimeSplitBackbone(nn.Module):
     def __init__(self,
                  input_dim,
                  hidden_dim,
-                 output_dim,          # kept for API symmetry
-                 step_emb,
                  num_features=0,      # optional side features; simple add
-                 num_residual_blocks=2,
                  dropout=0.0,
                  init_skip=True,
                  tree_depth=2,        # tune 1..4
                  leaf_kernel=6,
                  overlap=8,
                  pred_len=None,       # forecast horizon; None to disable
-                 causal=False):
+                 causal=True):
         super().__init__()
         self.init_skip = init_skip
         self.hidden_dim = hidden_dim
         self.num_features = num_features
-        self.norm = SeriesNorm()
-        
-
+        self.norm = SeriesNorm()        
         # channel-separable expand: [B,C,L] -> [B*C, H, L]
         # self.cs_init = nn.Conv1d(input_dim, input_dim*hidden_dim, 1, groups=input_dim, bias=True)
         self.feat_proj = None
@@ -232,8 +228,8 @@ class TimeSplitBackbone(nn.Module):
             pred_len=pred_len,
             K_imf=leaf_kernel,        # number of bands
             steps0=1,       # smoothing steps for first low-pass
-            grow=4,         # multiplicative growth of steps per deeper band
-            temperature=0.2 # Gumbel-softmax routing temp
+            grow=2,         # multiplicative growth of steps per deeper band
+            temperature=0.7 # Gumbel-softmax routing temp
         )
 
         self.out_linear = nn.Sequential(
@@ -242,54 +238,16 @@ class TimeSplitBackbone(nn.Module):
             nn.Linear(hidden_dim, 1),
         )
 
-    # def forward(self, x, t=None, features=None,mode="route"):   # t ignored by design
-    #     B, L, C = x.shape
-    #     x = x.transpose(1, 2).contiguous()
-
-    #     out = self.tree(x, mode=mode)                          # [B*C, H, L]
-    #     if mode == "forecast":
-    #         return out.transpose(1, 2).contiguous()  # [B,L,C]
-        
-    #     out = out + x
-    #     return out.transpose(1, 2).contiguous()  # [B,L,C]
     def forward(self, x, t=None, features=None, mode="route"):   # x: [B,L,C]
-        B, L, C = x.shape
-        x_c = x.transpose(1, 2).contiguous()   # [B,C,L]
-
-        if self.norm:
-            # normalize per (B,C) over time
-            x_in, stats = self.norm(x_c)
-        else:
-            x_in, stats = x_c, None
-
+        x_in, stats = self.norm(x.transpose(1,2))  # [B,C,L] and stats
         out = self.tree(x_in, mode=mode)       # forecast: [B,C,H], else: [B,C,L]
-
-        if mode == "forecast":
-            if self.norm:                      # invert to original scale
-                out = self.norm.invert(out, stats)   # [B,C,H]
-            return out.transpose(1, 2).contiguous()  # [B,H,C]
-
-        # route/reconstruct: residual in normalized space, then invert
-        # out = out + x_in                       # [B,C,L]
         if self.norm:
             out = self.norm.invert(out, stats) # back to original scale
-        return out.transpose(1, 2).contiguous()      # [B,L,C]
+        return out.transpose(1, 2)     # [B,L,C]
 
 
 def get_seq_len(seq_len: int, overlap: int, depth: int, policy: str = "max") -> int:
     """
-    Return a single local length at `depth` given root `seq_len` and `overlap`,
-    without specifying a left/right path.
-
-    policy:
-      - "max"  : always take ceil-half (right child) → largest length at that depth
-      - "min"  : always take floor-half (left child) → smallest length at that depth
-      - "ceil" : alias of "max"
-      - "floor": alias of "min"
-      - "round": round-half + overlap (middle-of-the-road)
-
-    Example:
-      Ld = get_seq_len(336, overlap=8, depth=3, policy="max")
     """
     L = int(seq_len)
     depth = int(depth)
@@ -304,6 +262,24 @@ def get_seq_len(seq_len: int, overlap: int, depth: int, policy: str = "max") -> 
             # default to max for safety
             L = math.ceil(L / 2) + overlap
     return L
+
+
+
+# class IMFMorphoFeatScalar(nn.Module):
+#     """
+#     imfs: [B,C,K,L] → scalar feature per band: [B,C,K,F], here F=2 (avg/max).
+#     Keeps morphology; tiny memory.
+#     """
+#     def __init__(self, kernel_size=5, soft_max=True, beta=20):
+#         super().__init__()
+#         self.morph = MorphoEMP1D(kernel_size=kernel_size, soft_max=soft_max, beta=beta)
+
+#     def forward(self, imfs):
+#         B,C,K,L = imfs.shape
+#         z = imfs.view(B*C*K, L).unsqueeze(1)       # [B*C*K,1,L]
+#         m = self.morph(z).squeeze(1)               # [B*C*K, L]
+#         m = m.view(B, C, K, L)                     # [B,C,K,L]
+#         return m  # [B,C,K,2]
 
 
 # -------------------------
@@ -330,7 +306,7 @@ class TimeTree(nn.Module):
         self.temperature = float(temperature)
 
         # decomposition kind (set in _decompose)
-        self.decomp_kind = "haar"  # or: "haar","dog","fft_dycos","fft_rect","fft_butter","ema","binom"
+        self.decomp_kind = "diffuse"  # or: "haar","dog","fft_dycos","fft_rect","fft_butter","ema","binom"
         # optional knobs:
         self.dog_sig0, self.dog_ratio = 1.0, 1.6
         self.fft_transition = 0.1
@@ -351,9 +327,10 @@ class TimeTree(nn.Module):
             self.left = self.right = None
         elif self.depth!=0 and self.total_depth > self.depth:
             # router: either your linear W,b or an MLP on band stats
-            self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
-
-            self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
+            # self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+            # self.band_feat = IMFMorphoFeatScalar(kernel_size=(1,3), soft_max=True, beta=20)
+            self.band_feat = IMFSharpFeatTiny()
+            self.mlp_score = BandSelectorMLP(F=6, hidden=selector_hidden, temperature=self.temperature)
             #self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
 
@@ -382,9 +359,11 @@ class TimeTree(nn.Module):
                 [nn.Linear(forecast_hidden, self.seq_len)
                  for i in range(2*self.K)]
             )
-            self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+            # self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
+            # self.band_feat = IMFMorphoFeatScalar(kernel_size=(1,3), soft_max=True, beta=20)
+            self.band_feat = IMFSharpFeatTiny()
 
-            self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
+            self.mlp_score = BandSelectorMLP(F=6, hidden=selector_hidden, temperature=self.temperature)
             #self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
             self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
@@ -473,10 +452,11 @@ class TimeTree(nn.Module):
 
         # ---- leaf behavior ----
         if self.depth == 0:
-            # with torch.no_grad():
-            #      imfs_leaf = self._decompose(x)          # [B,C,K,L]
-            # y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
-            return x #self.leaf(x)
+            with torch.no_grad():
+                 imfs_leaf = self._decompose(x)          # [B,C,K,L]
+            y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
+            # print('x shape:', x.shape, 'imfs_leaf shape:', imfs_leaf.shape, 'y_leaf shape:', y_leaf.shape)
+            return y_leaf #self.leaf(x)
             #return #y_leaf
 
         # ---- internal node: decompose once, route each child by band-softmax ----
@@ -491,30 +471,23 @@ class TimeTree(nn.Module):
             featsR = self.band_feat(imfsR)
             wL = self.mlp_score(featsL)      # [B,C,K]
             wR = self.mlp_score(featsR)
-            # print(wL.shape)
-            # print(wR.shape)
-
-            # band-weighted inputs per child
-            xL = (imfsL*wL.unsqueeze(-1)).sum(dim=2)               # [B,C,LL]
-            xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
-
+        # band-weighted inputs per child
+        xL = (imfsL*wL.unsqueeze(-1)).sum(dim=2)               # [B,C,LL]
+        xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
         # recurse with same mode (route vs reconstruct differs only at leaves)
         yL = self.left(xL,   mode=mode)
         yR = self.right(xR, mode=mode)
-
-
         # stitch siblings
         y = self._stitch(yL, yR, meta)
         # ---- forecast at root ----
         if mode == "forecast" and self.depth == self.total_depth:
-
-            return self.forecast(torch.cat([imfsL * wL.unsqueeze(-1), imfsR * wR.unsqueeze(-1)],dim=2), x)               # [B,C,H]
+            return self.forecast(torch.cat([imfsL * wL.unsqueeze(-1), imfsR * wR.unsqueeze(-1)],dim=2))               # [B,C,H]
         return self.mix(y)
 
     def _sum_bands(self, imfs, w):        # [B,C,K,L] x [B,C,K] -> [B,C,L]
         return (imfs * w.unsqueeze(-1)).sum(dim=2)
 
-    def forecast(self, total_imf, x_cf):
+    def forecast(self, total_imf):
         for i in range(2*self.K):
             y_current_imf = self.forecast_proj2[i](
                 self.activate(
@@ -788,4 +761,36 @@ class IMFTimeFeat(nn.Module):
         f = self.net(z).squeeze(-1).view(B, C, K, -1)
         return f
 
+class IMFSharpFeatTiny(nn.Module):
+    """
+    imfs: [B,C,K,L] -> [B,C,K,F] with very small F (default 6).
+    Sharp but cheap band descriptors (no convs, no params).
+    """
+    def __init__(self, eps: float = 1e-6, use_no_grad: bool = True):
+        super().__init__()
+        self.eps = eps
+        self.use_no_grad = use_no_grad
+
+    def forward(self, imfs: torch.Tensor) -> torch.Tensor:
+        # imfs: [B,C,K,L]
+        ctx = torch.no_grad() if self.use_no_grad else torch.enable_grad()
+        with ctx:
+            # 1) amplitude & spread
+            mean  = imfs.mean(dim=-1)                        # [B,C,K]
+            std   = imfs.std(dim=-1, unbiased=False)         # [B,C,K]
+            amax  = imfs.abs().amax(dim=-1)                  # [B,C,K]
+
+            # 2) “sharpness” via finite differences
+            d1    = torch.diff(imfs, dim=-1)                 # [B,C,K,L-1]
+            d2    = torch.diff(d1,  dim=-1)                  # [B,C,K,L-2]
+            rough = d1.abs().mean(dim=-1)                    # [B,C,K]
+            bend  = d2.abs().mean(dim=-1)                    # [B,C,K]
+
+            # 3) burstiness / contrast (dimensionless)
+            burst = amax / (std + self.eps)                  # [B,C,K]
+
+            feats = torch.stack([mean, std, amax, rough, bend, burst], dim=-1)  # [B,C,K,6]
+            # (Optional) light normalization for numerical stability:
+            feats = torch.nan_to_num(feats, nan=0.0, posinf=1e4, neginf=-1e4)
+        return feats
 

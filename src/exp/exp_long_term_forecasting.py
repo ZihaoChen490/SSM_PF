@@ -220,11 +220,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             timeenc = 0 if args.data.embed != 'timeF' else 1
 
             if flag == 'test':
-                shuffle_flag = False; drop_last = True; batch_size = 256
+                shuffle_flag = False; drop_last = False; batch_size = 512
             else:
-                shuffle_flag = True; drop_last = True; batch_size = args.data.batch_size #args.data.batch_size 
+                shuffle_flag = True; drop_last = False; batch_size = args.data.batch_size #args.data.batch_size 
             if flag == "val":
-                batch_size = 256
+                batch_size = 512
             data_set = Data(
                 root_path=args.data.root_path,
                 data_path=args.data.data_path,

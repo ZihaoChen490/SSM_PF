@@ -13,16 +13,8 @@ import torch.nn as nn
 from torch.utils.data import Dataset as TorchDataset, DataLoader
 
 # ---- import Gift-Eval loader ----
-try:
-    from gifteval.dataset import Dataset  # pip name
-except Exception:
-    try:
-        from gift_eval.data import Dataset  # local fork name
-    except Exception:
-        repo_root = os.path.dirname(os.path.abspath(__file__))
-        sys.path.append(os.path.join(repo_root, "external", "gift-eval"))
-        from gift_eval.data import Dataset
 
+from src.gift_eval.data import Dataset  # local fork name
 # ---- import your model ----
 # Adjust this import to YOUR actual file name/module path.
 from src.arch.dpvae_enhanced import god_dynamight
@@ -32,26 +24,47 @@ from gluonts.time_feature import get_seasonality
 # ----------------------------
 # Utilities
 # ----------------------------
-def parse_task(s: str) -> Tuple[str, str, str]:
+def parse_task(s: str):
+    """
+    Supports:
+      - name/freq/term (e.g., electricity/15T/short)
+      - name/term      (e.g., m4_daily/short)
+    Returns: (name, freq_or_None, term)
+    """
     parts = s.split("/")
-    if len(parts) != 3:
-        raise ValueError(f"Task must be name/freq/term, got: {s}")
-    return parts[0], parts[1], parts[2]
-
+    if len(parts) == 3:
+        return parts[0], parts[1], parts[2]
+    if len(parts) == 2:
+        return parts[0], None, parts[1]
+    raise ValueError(f"Task must be name/freq/term or name/term, got: {s}")
 
 def to_tensor_target(item) -> np.ndarray:
     """
-    Gift-Eval items are dicts with 'target' (T,) or (C,T).
-    Return np.ndarray with shape (T,C).
+    Works for dict rows (GiftEval) and tuple rows (HF cached).
+    Returns (T, C) float32.
     """
-    tgt = np.asarray(item["target"])
-    if tgt.ndim == 1:         # (T,)
-        tgt = tgt[:, None]    # (T,1)
+    if isinstance(item, dict) and "target" in item:
+        tgt = np.asarray(item["target"])
+    else:
+        # fall back: last array-like field
+        tgt = None
+        if isinstance(item, (list, tuple)):
+            for f in reversed(item):
+                if isinstance(f, (list, tuple, np.ndarray)):
+                    arr = np.asarray(f)
+                    if arr.ndim >= 1:
+                        tgt = arr
+                        break
+        if tgt is None:
+            raise TypeError("Could not locate target in item.")
+    # sanitize
+    tgt = np.asarray(tgt, dtype=np.float32)
+    # shape to (T, C)
+    if tgt.ndim == 1:
+        tgt = tgt[:, None]
     elif tgt.shape[0] <= tgt.shape[1]:
-        # Often (C,T); transpose to (T,C)
         tgt = tgt.T
-    return tgt.astype(np.float32)  # (T,C)
-
+    return tgt
 
 def make_windows(ts: np.ndarray, seq_len: int, pred_len: int, stride: int) -> List[Tuple[np.ndarray, np.ndarray]]:
     """
@@ -81,17 +94,24 @@ class GiftWindows(TorchDataset):
     def __init__(self, glt_dataset, seq_len: int, pred_len: int, stride: int):
         self.X, self.Y = [], []
         for item in glt_dataset:
-            ts = to_tensor_target(item)  # (T,C)
+            ts = to_tensor_target(item)  # (T, C)
+            # forward-fill per channel, then 0-backfill
+            ts = pd.DataFrame(ts).ffill().bfill().to_numpy(dtype=np.float32)
+            ts = np.nan_to_num(ts, nan=0.0, posinf=0.0, neginf=0.0)
+
             for x, y in make_windows(ts, seq_len, pred_len, stride):
+                if not np.isfinite(x).all() or not np.isfinite(y).all():
+                    continue
+                # (optional) clip extreme outliers to stabilize training
+                x = np.clip(x, -1e6, 1e6)
+                y = np.clip(y, -1e6, 1e6)
                 self.X.append(torch.from_numpy(x))  # (L,C)
                 self.Y.append(torch.from_numpy(y))  # (H,C)
         if not self.X:
-            # Fallback: if dataset empty
-            raise RuntimeError("No training windows could be built.")
-    def __len__(self):
-        return len(self.X)
-    def __getitem__(self, idx):
-        return self.X[idx], self.Y[idx]
+            raise RuntimeError("No training windows could be built (all invalid).")
+
+    def __len__(self): return len(self.X)
+    def __getitem__(self, idx): return self.X[idx], self.Y[idx]
 
 
 # ----------------------------
@@ -158,22 +178,28 @@ def train_model(model: nn.Module,
                 train_loader: DataLoader,
                 device: torch.device,
                 epochs: int = 5,
-                lr: float = 1e-3) -> None:
-    model.to(device)
-    model.train()
-    opt = torch.optim.AdamW(model.parameters(), lr=lr)
-    for ep in range(epochs):
-        total = 0.0
+                lr: float = 1e-4):          # a bit lower for stability
+    model.to(device).train()
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    clip = 1.0
+
+    for ep in range(1, epochs + 1):
+        total, n = 0.0, 0
         for X, Y in train_loader:
-            X = X.to(device)         # [B,L,C]
-            Y = Y.to(device)         # [B,H,C]
-            opt.zero_grad()
-            # your model.forward returns (loss, dict)
-            loss, _ = model(X, Y)
+            X = torch.nan_to_num(X.to(device), nan=0.0, posinf=0.0, neginf=0.0)
+            Y = torch.nan_to_num(Y.to(device), nan=0.0, posinf=0.0, neginf=0.0)
+
+            opt.zero_grad(set_to_none=True)
+            loss, _ = model(X, Y)          # your model returns (loss, metrics)
+            if not torch.isfinite(loss):
+                continue
             loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), clip)
             opt.step()
-            total += float(loss.item())
-        print(f"[train] epoch {ep+1}/{epochs} loss={total/len(train_loader):.4f}")
+            total += float(loss.item()); n += 1
+
+        mean_loss = total / max(1, n)
+        print(f"[train] epoch {ep}/{epochs} loss={mean_loss:.6f}")
 
 
 @torch.no_grad()
@@ -181,27 +207,29 @@ def infer_point_forecast(model: nn.Module,
                          series_list,
                          seq_len: int,
                          pred_len: int,
-                         device: torch.device) -> Tuple[List[np.ndarray], List[np.ndarray]]:
-    """
-    For each test item, use last seq_len as context and forecast pred_len steps.
-    Returns (y_true_list, y_hat_list), each list length = num_series.
-    """
+                         device: torch.device):
     model.eval().to(device)
     y_true_all, y_hat_all = [], []
     for item in series_list:
         ts = to_tensor_target(item)  # (T, C)
+        # clean the full series
+        ts = pd.DataFrame(ts).ffill().bfill().to_numpy(dtype=np.float32)
+        ts = np.nan_to_num(ts, nan=0.0, posinf=0.0, neginf=0.0)
+
         T, C = ts.shape
-        # ground truth last H
-        y_true = ts[-pred_len:, :]              # (H,C)
-        # context last L (left-pad if needed)
+        if T < 1:
+            continue
+        y_true = ts[-pred_len:, :] if T >= pred_len else np.zeros((pred_len, C), np.float32)
+
         ctx = np.zeros((seq_len, C), dtype=np.float32)
         take = min(seq_len, max(T - pred_len, 0))
         if take > 0:
             ctx[-take:, :] = ts[T - pred_len - take:T - pred_len, :]
         x = torch.from_numpy(ctx).unsqueeze(0).to(device)  # [1,L,C]
-        y_hat = model.forecast(x).squeeze(0).detach().cpu().numpy()  # (H,C)
-        y_true_all.append(y_true)
-        y_hat_all.append(y_hat)
+        out = model.forecast(x)                            # [1,H,C] or (y, _)
+        if isinstance(out, (list, tuple)): out = out[0]
+        y_hat = out.squeeze(0).detach().cpu().numpy()
+        y_true_all.append(y_true); y_hat_all.append(y_hat)
     return y_true_all, y_hat_all
 
 
@@ -297,7 +325,10 @@ def main():
             return float(np.mean(vals)) if vals else float("nan")
 
         # MASE needs insample + seasonality
-        season_len = getattr(ds, "seasonality", 1)
+        try:
+            season_len = int(getattr(ds, "seasonality", 0)) or int(get_seasonality(ds.freq))
+        except Exception:
+            season_len = 1
         mase_vals = []
         for item, y, yhat in zip(test_list, y_true_list, y_hat_list):
             full = to_tensor_target(item)           # (T,C)

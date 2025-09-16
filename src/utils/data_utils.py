@@ -2,7 +2,7 @@ import torch
 from pathlib import Path
 
 from src import diff_configs
-from src.arch.god_dynamight import god_dynamight
+from great_explosion_murder_god_dynamight.temp.z_old_temp.god_dynamight import god_dynamight
 from src.utils.train_utils import create_transforms_multifeatures,create_transforms
 from src.data.data_factory import data_provider
 from src.data.datasets import get_gts_dataset, timestamp_to_index, get_gts_dataset_csv
