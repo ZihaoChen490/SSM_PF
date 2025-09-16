@@ -57,6 +57,11 @@ class SeriesNorm(nn.Module):
         self.layout = layout
 
     def forward(self, x):
+        # NaN检测和修复
+        if not torch.isfinite(x).all():
+            print(f"[SeriesNorm] Input contains NaN/Inf, cleaning...")
+            x = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+        
         if self.layout == "BCL":
             # x: [B,C,L], time = -1
             mu  = x.mean(dim=-1, keepdim=True)
@@ -65,11 +70,32 @@ class SeriesNorm(nn.Module):
             # x: [B,L,C], time = 1
             mu  = x.mean(dim=1, keepdim=True)
             sig = x.std (dim=1, keepdim=True).clamp_min(self.eps)
-        return (x - mu) / sig, (mu, sig)
+        
+        # 检查统计量是否有效
+        if not torch.isfinite(mu).all() or not torch.isfinite(sig).all():
+            print(f"[SeriesNorm] Statistics contain NaN/Inf, using fallback...")
+            mu = torch.zeros_like(mu)
+            sig = torch.ones_like(sig)
+        
+        normalized = (x - mu) / sig
+        
+        # 检查归一化结果
+        if not torch.isfinite(normalized).all():
+            print(f"[SeriesNorm] Normalized output contains NaN/Inf, using identity...")
+            normalized = x  # 如果归一化失败，返回原始数据
+        
+        return normalized, (mu, sig)
 
     def invert(self, y, stats):
         mu, sig = stats
-        return y * sig + mu
+        result = y * sig + mu
+        
+        # 检查反归一化结果
+        if not torch.isfinite(result).all():
+            print(f"[SeriesNorm] Invert output contains NaN/Inf, using y...")
+            result = y  # 如果反归一化失败，返回y
+        
+        return result
 
 
 class ChannelMLP(nn.Module):
@@ -237,7 +263,19 @@ class TimeTreeHMT(nn.Module):
 
     # ----- decomposition -----
     def _decompose(self, x):                 # [B,C,L] -> [B,C,K,L]
-        return diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0, grow=self.grow, causal=self.causal)
+        # NaN检测和修复
+        if not torch.isfinite(x).all():
+            print(f"[_decompose] Input contains NaN/Inf, cleaning...")
+            x = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+        
+        result = diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0, grow=self.grow, causal=self.causal)
+        
+        # 检查分解结果并修复NaN
+        if not torch.isfinite(result).all():
+            print(f"[_decompose] Output contains NaN/Inf, cleaning...")
+            result = torch.nan_to_num(result, nan=0.0, posinf=0.0, neginf=0.0)
+        
+        return result
 
     # ----- upward messages -----
     def _upward(self, x):

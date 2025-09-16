@@ -1,0 +1,8 @@
+{
+  "model": "god-dynamight",
+  "model_type": "deep-learning",
+  "model_dtype": "float32",
+  "model_link": "",
+  "org": "local",
+  "testdata_leakage": "No"
+}

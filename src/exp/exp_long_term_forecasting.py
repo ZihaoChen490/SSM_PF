@@ -47,86 +47,13 @@ residual_block_s4_backbone = {
     "residual_block": "s4",
 }
 
-#         # Checkpointing (rank-0 only)
-# def is_dist():
-#     return dist.is_available() and dist.is_initialized()
-# def is_rank0():
-#     return (not is_dist()) or dist.get_rank() == 0
+import os, math
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
 
-# def _get_mode_config(args: Any, mode: str, save_dir: Path) -> Dict[str, Any]:
-#     """Get configuration for specific mode - centralized logic."""
-#     if mode == MODES['pretrain']:
-#         monitor = ("val_forecast_loss" if args.model.type == MODEL_TYPES['dpad_imf_tree'] 
-#                   else "val_pretrain_loss")
-#         max_epochs = args.pretrain.get("epochs", 1000)
-#         ckpt_pattern = save_dir / "pretrain" / "pretrain-epoch={:02d}.ckpt"
-#         load_epoch = args.pretrain.get("load_pretrain_epochs")
-#         return {
-#             'monitor': monitor,
-#             'max_epochs': max_epochs,
-#             'ckpt_pattern': ckpt_pattern,
-#             'load_epoch': load_epoch,
-#             'ckpt_pattern_dif': None,
-#             'load_diff_epoch': None
-#         }
-    
-#     elif mode in (MODES['diffusion'], MODES['finetune']):
-#         monitor = ("val_diffusion_loss" if mode == MODES['diffusion'] 
-#                   else "val_finetune_loss")
-#         max_epochs = (args.diffusion.get("epochs", 1000) if mode == MODES['diffusion'] 
-#                      else args.finetune.get("epochs", 1000))
-#         ckpt_pattern = save_dir / "pretrain" / "pretrain-epoch={:02d}.ckpt"
-#         ckpt_pattern_dif = save_dir / f"diffusion_{args.diffusion.mode}-epoch={{:02d}}.ckpt"
-#         load_epoch = args.pretrain.get("load_pretrain_epochs")
-#         load_diff_epoch = args.diffusion.get("load_pretrain", False)
-#         return {
-#             'monitor': monitor,
-#             'max_epochs': max_epochs,
-#             'ckpt_pattern': ckpt_pattern,
-#             'load_epoch': load_epoch,
-#             'ckpt_pattern_dif': ckpt_pattern_dif,
-#             'load_diff_epoch': load_diff_epoch
-#         }
-    
-#     else:
-#         raise ValueError(f"Unknown mode: {mode}")
 
-# def _get_resume_checkpoint(mode: str, mode_config: Dict[str, Any]) -> Optional[str]:
-#     """Get resume checkpoint path if needed."""
-#     if mode == MODES['pretrain'] and mode_config['load_epoch']:
-#         return str(mode_config['ckpt_pattern']).format(mode_config['load_epoch'] - 1)
-#     elif mode in (MODES['diffusion'], MODES['finetune']) and mode_config['load_diff_epoch']:
-#         return str(mode_config['ckpt_pattern_dif']).format(mode_config['load_diff_epoch'] - 1)
-#     return None
 
-# def _create_callbacks(args: Any, mode: str, monitor: str, save_dir: Path) -> List[pl.Callback]:
-#     """Create callbacks list - no more scattered callback creation."""
-#     callbacks = []
-
-    
-#     # Early stopping if AMP is enabled
-#     if args.train.use_amp:
-#         early_cb = EarlyStopping(
-#             monitor=monitor,
-#             patience=args.train.get('patience', 5),
-#             mode='min',
-#             verbose=True
-#         )
-#         callbacks.append(early_cb)
-    
-#     return callbacks
-
-# def _get_logger(args: Any, mode: str, save_dir: Path) -> Optional[WandbLogger]:
-#     """Get wandb logger if enabled."""
-#     if not args.wandb.enable or not _is_rank0():
-#         return None
-    
-#     return WandbLogger(
-#         entity=args.wandb.entity,
-#         project=args.wandb.project,
-#         name=f"{args.wandb.name}-{mode}",
-#         save_dir=str(save_dir)
-#     )
 def tic(): torch.cuda.synchronize(); return time.time()
 def toc(t0, tag): 
     torch.cuda.synchronize(); 
@@ -186,6 +113,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             seq_len=self.args.data.context_length,
             pred_len=self.args.data.prediction_length,
             pretrain_mode=True,
+            save_dir=self.args.log_dir
         )
         # Hook up save_dir if the base class set it
         model.save_dir = getattr(self, "save_dir", None)
@@ -220,11 +148,19 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             timeenc = 0 if args.data.embed != 'timeF' else 1
 
             if flag == 'test':
+<<<<<<< HEAD
                 shuffle_flag = False; drop_last = True; batch_size = 512
+=======
+                shuffle_flag = False; drop_last = False; batch_size = 512
+>>>>>>> e59486d9075cad5f8ea633cb6bd85c69a14d2ce9
             else:
-                shuffle_flag = True; drop_last = True; batch_size = args.data.batch_size #args.data.batch_size 
+                shuffle_flag = True; drop_last = False; batch_size = args.data.batch_size #args.data.batch_size 
             if flag == "val":
+<<<<<<< HEAD
                 batch_size = 512
+=======
+                shuffle_flag = False; drop_last = False; batch_size = 512
+>>>>>>> e59486d9075cad5f8ea633cb6bd85c69a14d2ce9
             data_set = Data(
                 root_path=args.data.root_path,
                 data_path=args.data.data_path,
@@ -252,51 +188,112 @@ class Exp_Long_Term_Forecast(Exp_Basic):
     def _select_criterion(self) -> nn.Module:
         """Select loss function."""
         return nn.MSELoss()
-    
     def vali(self, loader: Any, mode: str = MODES['pretrain']) -> Dict[str, float]:
-        """Validation method - based on original exp_dynamight implementation."""
+        """Validation method - plots bands once at i==5 (first epoch batch trigger)."""
         self.model.eval()
-        # autocast_dtype = torch.float16 if self.args.train.precision_mode == "mixed16" else torch.float32
-        total_loss =  []
-        num_batches = 0
-        mses =[]
-        maes = []
+        total_loss, mses, maes = [], [], []
+
         with torch.no_grad():
-            for i, (bx,by) in enumerate(loader):
-                # Move batch to device and convert to float
+            for i, (bx, by) in enumerate(loader):
                 bx = bx.float().to(self.args.rank)
                 by = by.float().to(self.args.rank)
-                # t0 = tic()
-                # bxm = bxm.float().to(self.args.rank) if bxm is not None else None
-                # bym = bym.float().to(self.args.rank) if bym is not None else None
-                # bx = rearrange(bx, "B L C -> (B C) L 1")
-                # by = rearrange(by, "B L C -> (B C) L 1")
-                # bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
-                # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
-                # Concatenate input
-                # Encode & decode
-                # tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
-                preds = self.model.module.forecast(bx)  # Forecast future
-                #recon_x = self.model.module.reconstruct(bx, tk, bxm)  # Forecast future
-                #recon_y = self.model.module.reconstruct(by, tk, bym)  # Forecast future
-                #recon_mse = F.mse_loss(recon_x, bx, reduction="mean") + F.mse_loss(recon_y, by, reduction="mean")
+
+                # ---- plot once per epoch on batch i==5 ----
+                preds = self.model.module.forecast(bx, y=by)  # Forecast future
+
+                # NaN/Inf diagnostics for validation
+                def _stat(t):
+                    t_cpu = t.detach().float().cpu()
+                    return dict(
+                        shape=tuple(t_cpu.shape),
+                        has_nan=torch.isnan(t_cpu).any().item(),
+                        has_inf=torch.isinf(t_cpu).any().item(),
+                        min=float(torch.nan_to_num(t_cpu).min().item()) if t_cpu.numel() > 0 else 0.0,
+                        max=float(torch.nan_to_num(t_cpu).max().item()) if t_cpu.numel() > 0 else 0.0,
+                        mean=float(torch.nan_to_num(t_cpu).mean().item()) if t_cpu.numel() > 0 else 0.0,
+                    )
+                pstat = _stat(preds)
+                ystat = _stat(by)
+                # Always dump first batch to log for visibility
+                if i == 0:
+                    pc = preds.detach().float().cpu(); yc = by.detach().float().cpu()
+                    print(f"[NaNDump][vali][batch {i}] (always) preds={pstat} by={ystat}")
+                    print(f"[NaNDump] preds[:16]={pc.reshape(-1)[:16].tolist()}")
+                    print(f"[NaNDump] by[:16]   ={yc.reshape(-1)[:16].tolist()}")
+                if pstat["has_nan"] or pstat["has_inf"] or ystat["has_nan"] or ystat["has_inf"]:
+                    print(f"[NaNDiag][vali][batch {i}] preds={pstat} by={ystat}")
+
                 val_loss = F.mse_loss(preds.detach().cpu(), by.detach().cpu(), reduction="mean")
-                # Combined loss with forecasting weight
-                #α = 0.8  # forecasting weight
-                #val_loss = fore_mse #+ (1 - α) * recon_mse
                 mse = MSE(preds.detach().cpu().numpy(), by.detach().cpu().numpy())
                 mae = MAE(preds.detach().cpu().numpy(), by.detach().cpu().numpy())
+
+                # If metrics are NaN, dump concrete numeric slices
+                if not np.isfinite(mse) or not np.isfinite(mae):
+                    pc = preds.detach().float().cpu()
+                    yc = by.detach().float().cpu()
+                    print(f"[NaNDump][vali][batch {i}] preds.shape={tuple(pc.shape)} by.shape={tuple(yc.shape)}")
+                    print(f"[NaNDump] preds: min={float(torch.nan_to_num(pc).min())} max={float(torch.nan_to_num(pc).max())} mean={float(torch.nan_to_num(pc).mean())} nan={torch.isnan(pc).sum().item()} inf={torch.isinf(pc).sum().item()} finite={torch.isfinite(pc).sum().item()}")
+                    print(f"[NaNDump] by   : min={float(torch.nan_to_num(yc).min())} max={float(torch.nan_to_num(yc).max())} mean={float(torch.nan_to_num(yc).mean())} nan={torch.isnan(yc).sum().item()} inf={torch.isinf(yc).sum().item()} finite={torch.isfinite(yc).sum().item()}")
+                    # Print small slices to see actual numbers
+                    ps = pc.reshape(-1)[:32].tolist()
+                    ys = yc.reshape(-1)[:32].tolist()
+                    print(f"[NaNDump] preds[:32] = {ps}")
+                    print(f"[NaNDump] by[:32]    = {ys}")
+
+                total_loss.append(val_loss)
                 mses.append(mse)
                 maes.append(mae)
-                total_loss.append(val_loss)
-                # num_batches += 1
-                # t1 = toc(t0, "val batch")
-        avg_loss = np.average(total_loss)
-        mse = np.average(mses)
-        mae = np.average(maes)
+
+        avg_loss = float(np.average(total_loss))
+        mse = float(np.average(mses))
+        mae = float(np.average(maes))
         print('-----------start to {} {}-----------\n|  Normed  | mse:{:5.4f} | mae:{:5.4f} |'.format(self.args.rank, avg_loss, mse, mae))
-        # avg_loss = total_loss / num_batches if num_batches > 0 else 0.0
         return avg_loss
+
+    # def vali(self, loader: Any, mode: str = MODES['pretrain']) -> Dict[str, float]:
+    #     """Validation method - based on original exp_dynamight implementation."""
+    #     self.model.eval()
+    #     # autocast_dtype = torch.float16 if self.args.train.precision_mode == "mixed16" else torch.float32
+    #     total_loss =  []
+    #     num_batches = 0
+    #     mses =[]
+    #     maes = []
+    #     with torch.no_grad():
+    #         for i, (bx,by) in enumerate(loader):
+    #             # Move batch to device and convert to float
+    #             bx = bx.float().to(self.args.rank)
+    #             by = by.float().to(self.args.rank)
+    #             # t0 = tic()
+    #             # bxm = bxm.float().to(self.args.rank) if bxm is not None else None
+    #             # bym = bym.float().to(self.args.rank) if bym is not None else None
+    #             # bx = rearrange(bx, "B L C -> (B C) L 1")
+    #             # by = rearrange(by, "B L C -> (B C) L 1")
+    #             # bxm = repeat(bxm, "B L F -> (B C) L F", C=C) if bxm is not None else None
+    #             # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
+    #             # Concatenate input
+    #             # Encode & decode
+    #             # tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
+    #             preds = self.model.module.forecast(bx)  # Forecast future
+    #             #recon_x = self.model.module.reconstruct(bx, tk, bxm)  # Forecast future
+    #             #recon_y = self.model.module.reconstruct(by, tk, bym)  # Forecast future
+    #             #recon_mse = F.mse_loss(recon_x, bx, reduction="mean") + F.mse_loss(recon_y, by, reduction="mean")
+    #             val_loss = F.mse_loss(preds.detach().cpu(), by.detach().cpu(), reduction="mean")
+    #             # Combined loss with forecasting weight
+    #             #α = 0.8  # forecasting weight
+    #             #val_loss = fore_mse #+ (1 - α) * recon_mse
+    #             mse = MSE(preds.detach().cpu().numpy(), by.detach().cpu().numpy())
+    #             mae = MAE(preds.detach().cpu().numpy(), by.detach().cpu().numpy())
+    #             mses.append(mse)
+    #             maes.append(mae)
+    #             total_loss.append(val_loss)
+    #             # num_batches += 1
+    #             # t1 = toc(t0, "val batch")
+    #     avg_loss = np.average(total_loss)
+    #     mse = np.average(mses)
+    #     mae = np.average(maes)
+    #     print('-----------start to {} {}-----------\n|  Normed  | mse:{:5.4f} | mae:{:5.4f} |'.format(self.args.rank, avg_loss, mse, mae))
+    #     # avg_loss = total_loss / num_batches if num_batches > 0 else 0.0
+    #     return avg_loss
         
     def train(self, mode: str = MODES["pretrain"]) -> Tuple[torch.nn.Module, Any, Any, torch.device, str]:
         """Minimal, sane training loop with optional AMP and rank-0 checkpointing."""
@@ -305,6 +302,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         train_loader = self._get_data("train")
         val_loader = self._get_data("val")
         test_loader = self._get_data('test')
+        # Configure bands plot output dir to match OUTDIR/WANDB_NAME convention
+        # Export envs used by plotting helper to avoid 'None' paths
         batch = next(iter(train_loader))[0]
         C = batch.size(2)
         self.model.module.C = C  # Get C from first batch
@@ -317,6 +316,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         best_val = float("inf")
         max_epochs = getattr(self.args.train, "max_epochs", getattr(self.args, "train_epochs", 1))
         for epoch in range(int(max_epochs)):
+            # Set current epoch for plotting
+            if hasattr(self.model, 'module') and hasattr(self.model.module, 'backbone') and hasattr(self.model.module.backbone, 'tree'):
+                self.model.module.backbone.tree.set_current_epoch(epoch)
+            
             self.model.train()
             epoch_time = time.time()
             train_loss = []
@@ -389,7 +392,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # bym = repeat(bym, "B L F -> (B C) L F", C=C) if bym is not None else None
                 # Handle optional features
                 #tk = torch.zeros(bx.size(0), dtype=torch.long, device=bx.device)
-                preds = self.model.module.forecast(bx)  # Forecast future
+                preds = self.model.module.forecast(bx, y=by)  # Forecast future
                 # Compute metrics
                 mse = F.mse_loss(preds.detach().cpu(), by.detach().cpu(), reduction="mean")
                 mae = F.l1_loss(preds.detach().cpu(), by.detach().cpu(), reduction="mean")
