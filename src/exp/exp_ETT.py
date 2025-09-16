@@ -113,7 +113,7 @@ class Exp_ETT(Exp_Basic):
         # Only support DPAD IMF Tree model for now
         model_name = getattr(self.args, 'model_name', 'DPAD_IMF_Tree')
         if 'DPAD_IMF_Tree' in model_name or 'exp_ETT' in model_name:
-            from src.arch.dpad_imf_tree import DPADIMFTree
+            from great_explosion_murder_god_dynamight.temp.z_old_temp.dpad_imf_tree import DPADIMFTree
             model = DPADIMFTree(
                 output_len=self.args.pred_len,
                 input_len=self.args.seq_len,

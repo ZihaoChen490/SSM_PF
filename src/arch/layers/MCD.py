@@ -79,6 +79,7 @@ class Morphology(nn.Module):
         type: str, dilation1d or erosion1d.
         '''
         super(Morphology, self).__init__()
+        self.optype = optype
         self.kernel_size = kernel_size
         self.soft_max = soft_max
         self.beta = beta

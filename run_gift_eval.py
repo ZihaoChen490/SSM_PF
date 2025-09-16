@@ -15,14 +15,8 @@ from torch.utils.data import Dataset as TorchDataset, DataLoader
 from gluonts.model import evaluate_model
 from gluonts.time_feature import get_seasonality
 
-# ----------------------------
-# Gift-Eval Dataset (本地 fork)
-# ----------------------------
-from src.gift_eval.data import Dataset  # 依赖你仓库里的 fork
 
-# ----------------------------
-# 你的模型
-# ----------------------------
+from src.gift_eval.data import Dataset  # 依赖你仓库里的 fork
 from src.arch.dpvae_enhanced import god_dynamight
 
 # ----------------------------

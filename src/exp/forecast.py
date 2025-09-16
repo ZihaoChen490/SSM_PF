@@ -19,7 +19,7 @@ import hydra
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
 from src.sampler import latentDDPMGuidance, latentDDIMGuidance # Ensure correct import path
-from src.arch.god_dynamight import god_dynamight
+from great_explosion_murder_god_dynamight.temp.z_old_temp.god_dynamight import god_dynamight
 from src.data import get_gts_dataset
 from src import diff_configs
 guidance_map = {
