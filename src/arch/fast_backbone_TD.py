@@ -753,7 +753,7 @@ class TimeSplitBackbone(nn.Module):
             K_imf=leaf_kernel,        # number of bands
             steps0=1,       # smoothing steps for first low-pass
             grow=4,         # multiplicative growth of steps per deeper band
-            temperature=1.0 # Gumbel-softmax routing temp
+            temperature=0.7 # Gumbel-softmax routing temp
         )
 
         self.out_linear = nn.Sequential(
@@ -818,7 +818,6 @@ class IMFSharpFeatTiny(nn.Module):
 
             feats = torch.stack([mean, std, amax, rough, bend, burst], dim=-1)  # [B,C,K,6]
             # (Optional) light normalization for numerical stability:
-            feats = torch.nan_to_num(feats, nan=0.0, posinf=1e4, neginf=-1e4)
         return feats
 
 
@@ -890,7 +889,7 @@ class TimeTree(nn.Module):
             self.mix = nn.Identity()
         else:
             self.forecast_proj1 = nn.ModuleList(
-                [nn.Linear(96, forecast_hidden)
+                [nn.Linear(self.seq_len//2+overlap, forecast_hidden)
                  for i in range(4*self.K)]
             )
             self.activate = nn.LeakyReLU()
