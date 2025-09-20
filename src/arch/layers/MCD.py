@@ -2,68 +2,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-# class Morphology(nn.Module):
-#     """
-#     Morphological 1D operator (dilation/erosion) along the last axis (time).
-#     Accepts kernel_size as int k or tuple (1, k).
-#     """
-#     def __init__(self, kernel_size=3, soft_max=True, beta=15, optype=None):
-#         super().__init__()
-#         assert optype in {"dilation1d", "erosion1d"}, "optype must be 'dilation1d' or 'erosion1d'"
-
-#         # normalize kernel_size
-#         if isinstance(kernel_size, int):
-#             klen = kernel_size
-#             k2d = (1, kernel_size)        # Unfold is 2D; we slide (1 x k)
-#         else:
-#             ks = list(kernel_size)
-#             if len(ks) == 1:
-#                 klen = int(ks[0])
-#                 k2d = (1, klen)
-#             elif len(ks) == 2:
-#                 assert ks[0] == 1, "kernel_size for 1D time should be (1, k)"
-#                 klen = int(ks[1])
-#                 k2d = (1, klen)
-#             else:
-#                 raise ValueError("kernel_size must be int or (1, k)")
-
-#         self.kernel_len = klen
-#         self.kernel_2d  = k2d
-#         self.soft_max = soft_max
-#         self.beta = beta
-#         self.optype = optype
-
-#         # fixed weight for morphological max/min combination (keep as non-trainable)
-#         self.weight = nn.Parameter(torch.zeros(1, self.kernel_len, 1), requires_grad=False)
-
-#         # unfold will take input [B, C=N, H=1, W=T] and extract (1 x k) patches
-#         self.unfold = nn.Unfold(kernel_size=self.kernel_2d, dilation=1, padding=0, stride=1)
-
-#     def fixed_padding(self, inputs):  # inputs: [B, N, T]
-#         pad = (self.kernel_len - 1) // 2
-#         return F.pad(inputs, (pad, pad, 0, 0))  # pad last dim (time)
-
-#     def forward(self, x):  # x: [B, N, T]
-#         B, N, L = x.shape
-#         x = self.fixed_padding(x)          # [B, N, T_pad]
-#         x = x.unsqueeze(2)                 # [B, N, 1, T_pad]
-#         patches = self.unfold(x)           # [B, N * 1 * kernel_len, T]
-#         patches = patches.view(B, N, self.kernel_len, -1)  # [B, N, K, T]
-
-#         if self.optype == 'erosion1d':
-#             patches = self.weight - patches
-#         else:  # dilation1d
-#             patches = self.weight + patches
-
-#         if self.soft_max:
-#             y = torch.logsumexp(patches * self.beta, dim=2) / self.beta  # [B, N, T]
-#         else:
-#             y, _ = patches.max(dim=2)                                    # [B, N, T]
-
-#         if self.optype == 'erosion1d':
-#             y = -y
-#         return y  # [B, N, T]
-
 class Morphology(nn.Module):
     '''
     Base class for morpholigical operators 
@@ -79,7 +17,6 @@ class Morphology(nn.Module):
         type: str, dilation1d or erosion1d.
         '''
         super(Morphology, self).__init__()
-        self.optype = optype
         self.kernel_size = kernel_size
         self.soft_max = soft_max
         self.beta = beta

@@ -217,7 +217,7 @@ class FastBackbone(nn.Module):
             nn.Linear(hidden_dim, 1),
         )
 
-    def forward(self, input, t=None, features=None):
+    def forward(self, input, t=None, features=None, mode=None):
         """
         input: [B,L,C]
         output: [B,L,C]  (same as your current backbone)

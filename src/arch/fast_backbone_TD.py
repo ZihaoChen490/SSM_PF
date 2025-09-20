@@ -2,390 +2,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
-import csv
-
-# --- minimal plotting util ---
-import os, math
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import torch.distributed as dist
-
-
-
-def _is_master():
-    return (not dist.is_available()) or (not dist.is_initialized()) or dist.get_rank() == 0
-
-def _mkdir_once(path):
-    if _is_master():
-        os.makedirs(path, exist_ok=True)
-
-
-
-def _to_np(x):
-    # x: torch tensor on any device -> np
-    return x.detach().float().cpu().numpy()
-
-# --------- NaN diagnostics (lightweight, capped prints) ---------
-# _NAN_DIAG_COUNT = {}
-# def _nan_diag(t: torch.Tensor, name: str, max_prints: int = 5):
-#     key = name
-#     cnt = _NAN_DIAG_COUNT.get(key, 0)
-#     tf = t.detach()
-#     has_nan = torch.isnan(tf).any().item()
-#     has_inf = torch.isinf(tf).any().item()
-#     fin = torch.isfinite(tf)
-#     if fin.any():
-#         ts = tf[fin]
-#         tmin = float(ts.min().item()); tmax = float(ts.max().item()); tmean = float(ts.mean().item())
-#     else:
-#         tmin = tmax = tmean = float('nan')
-#     if (has_nan or has_inf) and cnt < max_prints:
-#         print(f"[NaNDiag][backbone] {name}: nan={has_nan} inf={has_inf} min={tmin:.4g} max={tmax:.4g} mean={tmean:.4g} shape={tuple(t.shape)}")
-#         _NAN_DIAG_COUNT[key] = cnt + 1
-
- 
-
-def save_bands_plot_with_forecast(bands, x_ref=None,y=None, forecast_out=None, per_band_forecast=None, w=None, meta=None, 
-                                 side_tag="root", tag="", b_idx=0, c_idx=0, max_points=1200, cmap="viridis", 
-                                 original_future=None, stats=None,save_dir=None):
-    """
-    Enhanced plotting function that shows both reconstruction AND forecasting with band contributions.
-    
-    bands:   [B,C,K,Lp]  (aligned at this node's parent length if internal; at root Lp=L)
-    x_ref:   [B,C,Lp] or [B,C,L_local] (optional, to overlay recon vs original)
-    forecast_out: [B,C,pred_len] (optional, final forecast output)
-    per_band_forecast: [B,C,K,pred_len] (optional, per-band forecast contributions)
-    w:       [B,C,K] (optional weights used to mix)
-    meta:    tuple or None (we only use it to annotate overlap region)
-    side_tag:"root","L","R" — for filename clarity
-    tag:     extra label (e.g., f"d{depth}_node{node_id}")
-    """
-    if not _is_master():
-        return
-    _mkdir_once(save_dir)
-
-    B, C, K, Lp = bands.shape
-    b = min(b_idx, B-1); c = min(c_idx, C-1)
-
-    BcK = _to_np(bands[b, c])         # [K,Lp]
-    recon = BcK.sum(0)                # [Lp]
-    
-    # Convert weights to numpy
-    w_np = None
-    if w is not None:
-        w_np = _to_np(w[b, c])        # [K]
-    
-    # Convert forecast data to numpy (optionally invert to original scale if stats provided)
-    forecast_np = _to_np(forecast_out[b, c])  # [pred_len]
-    if stats is not None:
-        mu, sig = stats
-        mu_np = _to_np(mu[b, c])  # [1]
-        sig_np = _to_np(sig[b, c])  # [1]
-        # Invert forecast to original scale: y = y*sig + mu
-        forecast_np = forecast_np * float(sig_np.squeeze()) + float(mu_np.squeeze())
-    per_band_forecast_np = _to_np(per_band_forecast[b, c])  # [K,pred_len]
-
-    # Create figure with focused subplots for band analysis
-    fig = plt.figure(figsize=(28, 20))
-    
-    # Calculate grid layout: individual bands + weights + forecast
-    n_cols = min(6, K)  # Max 6 columns for individual bands
-    n_rows = (K + n_cols - 1) // n_cols  # Ceiling division
-    
-    # Create grid with proper 3-row layout
-    gs = fig.add_gridspec(n_rows + 1, n_cols, 
-                         height_ratios=[1] * n_rows + [1.5], 
-                         hspace=0.6, wspace=0.4)
-
-    # Individual Band Plots - Each band gets its own subplot
-    colors = plt.cm.tab10(np.linspace(0, 1, K))
-    band_strengths = np.abs(BcK).mean(axis=1)  # [K] - mean absolute strength per band
-    
-    for k in range(K):
-        row = k // n_cols
-        col = k % n_cols
-        ax_band = fig.add_subplot(gs[row, col])
-        
-        # Plot individual band
-        ax_band.plot(BcK[k], color=colors[k], linewidth=2, alpha=0.8)
-        ax_band.set_title(f'Band {k}\nStrength: {band_strengths[k]:.3f}', fontsize=11, fontweight='bold', pad=10)
-        ax_band.set_xlabel('Time Steps', fontsize=9)
-        ax_band.set_ylabel('Value', fontsize=9)
-        ax_band.grid(alpha=0.3)
-        ax_band.tick_params(labelsize=8)
-        
-        # Add band characteristics with better positioning
-        band_std = np.std(BcK[k])
-        band_range = np.max(BcK[k]) - np.min(BcK[k])
-        ax_band.text(0.02, 0.95, f'Std: {band_std:.3f}\nRange: {band_range:.3f}', 
-                    transform=ax_band.transAxes, verticalalignment='top', fontsize=8,
-                    bbox=dict(boxstyle='round', facecolor='white', alpha=0.9, pad=0.3))
-
-    # Band Selection Weights (as last subplot in bands grid)
-    if w_np is not None:
-        # Find the last available position in the bands grid
-        last_band_pos = K
-        last_row = last_band_pos // n_cols
-        last_col = last_band_pos % n_cols
-        
-        # If we need to wrap to next row, use the last row
-        if last_row >= n_rows:
-            last_row = n_rows - 1
-            last_col = n_cols - 1
-        
-        axw = fig.add_subplot(gs[last_row, last_col])
-        num_weight_bands = min(K, len(w_np))
-        weight_colors = ['red' if w > 0.5 else 'blue' for w in w_np[:num_weight_bands]]
-        bars = axw.bar(np.arange(num_weight_bands), w_np[:num_weight_bands], width=0.7, color=weight_colors, alpha=0.8)
-        axw.set_title(f'Band Weights\n({side_tag})', fontsize=10, fontweight='bold', pad=8)
-        axw.set_xticks(np.arange(num_weight_bands))
-        axw.set_xlabel('Band Index', fontsize=8)
-        axw.set_ylabel('Weight', fontsize=8)
-        axw.grid(alpha=0.2)
-        axw.tick_params(labelsize=7)
-        
-        # Add weight values with better positioning
-        for i, (bar, w) in enumerate(zip(bars, w_np[:num_weight_bands])):
-            axw.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.01, 
-                    f'{w:.2f}', ha='center', va='bottom', fontsize=7, fontweight='bold')
-
-
-    # Third row: Reconstruction and Forecasting Results (if available)
-    if forecast_np is not None and per_band_forecast_np is not None:
-        # Create three subplots spanning the full width of the bands grid
-        # Calculate proper column spans to ensure we use the full width
-        col_span = max(1, n_cols // 3)  # Ensure at least 1 column per subplot
-        
-        # First subplot: Combined Reconstruction (spans first portion)
-        ax_recon = fig.add_subplot(gs[n_rows, :col_span])
-        ax_recon.plot(recon, 'k-', linewidth=2, label='Combined Reconstruction', alpha=0.9)
-        if x_ref is not None:
-            x_ref_np = _to_np(x_ref[b, c])
-            ax_recon.plot(x_ref_np, 'r--', linewidth=1.5, label='Original Signal', alpha=0.8)
-        ax_recon.set_title(f'Reconstruction\n({side_tag} node)', fontsize=12, fontweight='bold', pad=10)
-        ax_recon.set_xlabel('Time Steps', fontsize=10)
-        ax_recon.set_ylabel('Signal Value', fontsize=10)
-        ax_recon.legend(fontsize=9, loc='upper right')
-        ax_recon.grid(alpha=0.2)
-        ax_recon.tick_params(labelsize=9)
-        
-        # Second subplot: Individual band contributions (spans middle portion)
-        ax_bands = fig.add_subplot(gs[n_rows, col_span:2*col_span])
-        
-        # per_band_forecast_np shape: [K, pred_len] - each band's forecast over future time
-        # forecast_np shape: [pred_len] - total forecast over future time
-        num_forecast_bands = per_band_forecast_np.shape[0]  # Number of bands
-        pred_len = per_band_forecast_np.shape[1]  # Prediction length
-        forecast_colors = plt.cm.tab10(np.linspace(0, 1, num_forecast_bands))
-        
-        # Create future time axis
-        future_time = np.arange(pred_len)
-        
-        # Plot individual band forecast contributions
-        for k in range(num_forecast_bands):
-            ax_bands.plot(future_time, per_band_forecast_np[k], color=forecast_colors[k], 
-                         linewidth=1.5, alpha=0.7, label=f'Band {k}')
-        
-        ax_bands.set_title(f'Individual Band Forecasts - Next {pred_len} Steps', 
-                          fontsize=12, fontweight='bold', pad=10)
-        ax_bands.set_xlabel('Future Time Steps', fontsize=10)
-        ax_bands.set_ylabel('Forecast Value', fontsize=10)
-        ax_bands.legend(bbox_to_anchor=(1.05, 1), loc='upper left', fontsize=9)
-        ax_bands.grid(alpha=0.2)
-        ax_bands.tick_params(labelsize=9)
-        
-        # Third subplot: Total forecast vs Original (spans remaining width)
-        ax_total = fig.add_subplot(gs[n_rows, 2*col_span:])
-        
-        # Plot total forecast
-        ax_total.plot(future_time, forecast_np, 'k-', linewidth=3, label='Model Forecast', alpha=0.9)
-        
-        # Plot baseline forecast for comparison (last value repeat)
-        if x_ref is not None:
-            x_ref_np = _to_np(x_ref[b, c])  # [Lp]
-            baseline_forecast = y  # keep as requested
-            # Convert baseline to NumPy [pred_len]
-            if isinstance(baseline_forecast, torch.Tensor):
-                bf = baseline_forecast[b, c] if baseline_forecast.dim() >= 3 else baseline_forecast
-                bf_np = _to_np(bf)
-            elif isinstance(baseline_forecast, np.ndarray):
-                bf_np = baseline_forecast
-            else:
-                bf_np = np.asarray(baseline_forecast)
-
-            # Ensure 1D and match prediction length
-            pred_len = forecast_np.shape[0]
-            bf_np = bf_np.reshape(-1)
-            if bf_np.shape[0] != pred_len:
-                if bf_np.shape[0] > pred_len:
-                    bf_np = bf_np[-pred_len:]
-                else:
-                    bf_np = np.pad(bf_np, (0, pred_len - bf_np.shape[0]), mode='edge')
-
-            ax_total.plot(future_time, bf_np, 'r--', linewidth=2, label='Baseline', alpha=0.8)
-            
-            # Calculate forecast vs baseline comparison (use NumPy baseline)
-            forecast_vs_baseline_mse = np.mean((forecast_np - bf_np) ** 2)
-            forecast_vs_baseline_mae = np.mean(np.abs(forecast_np - bf_np))
-            ax_total.text(0.02, 0.98, f'vs Baseline:\nMSE: {forecast_vs_baseline_mse:.4f}\nMAE: {forecast_vs_baseline_mae:.4f}', 
-                         transform=ax_total.transAxes, verticalalignment='top', fontsize=9,
-                         bbox=dict(boxstyle='round', facecolor='lightgreen', alpha=0.8))
-        
-        # Plot original future sequence for comparison (if available)
-        if original_future is not None:
-            original_future_np = _to_np(original_future[b, c])  # [pred_len]
-            ax_total.plot(future_time, original_future_np, 'g-', linewidth=2, 
-                         label='Ground Truth Future', alpha=0.8)
-            
-            # Calculate forecast vs ground truth comparison
-            forecast_vs_gt_mse = np.mean((forecast_np - original_future_np) ** 2)
-            forecast_vs_gt_mae = np.mean(np.abs(forecast_np - original_future_np))
-            ax_total.text(0.02, 0.85, f'vs Ground Truth:\nMSE: {forecast_vs_gt_mse:.4f}\nMAE: {forecast_vs_gt_mae:.4f}', 
-                         transform=ax_total.transAxes, verticalalignment='top', fontsize=9,
-                         bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
-        
-        ax_total.set_title(f'Model Forecast vs Baseline - Next {pred_len} Steps', 
-                          fontsize=12, fontweight='bold', pad=10)
-        ax_total.set_xlabel('Future Time Steps', fontsize=10)
-        ax_total.set_ylabel('Forecast Value', fontsize=10)
-        ax_total.legend(fontsize=9)
-        ax_total.grid(alpha=0.2)
-        ax_total.tick_params(labelsize=9)
-        
-        # Add forecast quality metrics
-        forecast_variance = np.var(forecast_np)
-        forecast_range = np.max(forecast_np) - np.min(forecast_np)
-        forecast_trend = np.polyfit(np.arange(len(forecast_np)), forecast_np, 1)[0]
-        
-        quality_text = f'Quality: Var={forecast_variance:.3f}, Range={forecast_range:.3f}, Trend={forecast_trend:.3f}'
-        ax_total.text(0.5, 0.95, quality_text, transform=ax_total.transAxes, 
-                     ha='center', fontsize=8, fontweight='bold', color='blue',
-                     bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
-
-    # Add overall title
-    fig.suptitle(f'Band Analysis - {side_tag.upper()} Node - {tag}', fontsize=16, fontweight='bold')
-
-    # Save the plot
-    out_path = f"{save_dir}/{side_tag}_{tag}_{side_tag}_B{b}_C{c}_K{K}_L{Lp}.png"
-    plt.savefig(out_path, dpi=150, bbox_inches='tight')
-    plt.close()
-    
-    print(f"[bands] Enhanced forecast plot saved: {out_path}")
-
-
-
-
-def plot_bands_time(x_node, imfs, w=None, y_equal=None, y_weighted=None, y_path=None, title="Bands (time)"):
-    """
-    x_node:     [L]
-    imfs:       [K,L]
-    w:          [K] or None
-    y_equal:    [L] or None
-    y_weighted: [L] or None
-    y_path:     [L] or None
-    """
-    x = x_node.detach().cpu().numpy()
-    bands = imfs.detach().cpu().numpy()        # [K,L]
-    K, L = bands.shape
-
-    fig, axes = plt.subplots(K+1, 1, figsize=(12, 1.5*(K+1)), sharex=True)
-    fig.suptitle(title)
-
-    for k in range(K):
-        axes[k].plot(bands[k], linewidth=0.9)
-        axes[k].set_ylabel(f"band {k}")
-        if w is not None:
-            axes[k].text(0.99, 0.7, f"w={float(w[k]):.3f}", transform=axes[k].transAxes, ha="right")
-
-    axes[K].plot(x, label="x", linewidth=1.2)
-    if y_equal is not None:    axes[K].plot(y_equal.detach().cpu().numpy(),    '--', label="sum(bands)")
-    if y_weighted is not None: axes[K].plot(y_weighted.detach().cpu().numpy(), '--', label="sum(w*bands)")
-    if y_path is not None:     axes[K].plot(y_path.detach().cpu().numpy(),     ':', label="path output")
-    axes[K].legend(loc="upper right")
-    axes[K].set_xlabel("time")
-    plt.tight_layout()
-    plt.show()
-
-
-def plot_energy_and_weights(imfs, w=None, title="Energy & Weights"):
-    bands = imfs.detach()                               # [K,L]
-    energy = (bands**2).mean(dim=-1).cpu().numpy()      # [K]
-    K = energy.shape[0]
-
-    fig, ax = plt.subplots(1, 1, figsize=(8, 3))
-    ax.bar(np.arange(K), energy, alpha=0.6, label="band energy")
-    if w is not None:
-        ax.plot(np.arange(K), w.detach().cpu().numpy(), marker='o', label="router weight")
-    ax.set_title(title)
-    ax.set_xlabel("band id")
-    ax.legend()
-    plt.tight_layout()
-    plt.show()
-
-def plot_fft_bands(imfs, fs=1.0, max_k=8, title="Band spectra"):
-    """
-    imfs: [K,L]
-    fs:   sampling rate (1.0 if unknown)
-    max_k: number of bands to show
-    """
-    K, L = imfs.shape
-    kk = min(K, max_k)
-    freqs = torch.fft.rfftfreq(L, d=1.0/fs).cpu().numpy()
-
-    fig, axes = plt.subplots(kk, 1, figsize=(10, 1.7*kk), sharex=True)
-    if kk == 1: axes = [axes]
-    for i in range(kk):
-        band = imfs[i]
-        spec = torch.fft.rfft(band).abs().cpu().numpy()
-        axes[i].plot(freqs, spec, linewidth=0.9)
-        axes[i].set_ylabel(f"K={i}")
-    axes[-1].set_xlabel("frequency (Hz)")
-    fig.suptitle(title)
-    plt.tight_layout()
-    plt.show()
-
-def recon_checks(x_node, imfs, w=None, y_path=None):
-    x   = x_node
-    y0  = imfs.sum(dim=0)                             # equal-sum recon
-    msg = {}
-    msg["rmse_equal"] = float((y0 - x).pow(2).mean().sqrt())
-
-    if w is not None:
-        y_w = (imfs * w.unsqueeze(-1)).sum(dim=0)
-        msg["rmse_weighted"] = float((y_w - x).pow(2).mean().sqrt())
-    if y_path is not None:
-        msg["rmse_path"] = float((y_path - x).pow(2).mean().sqrt())
-    return msg
-
-def plot_left_right_bands(full_bands_L, full_bands_R, title="Left/Right bands (padded to parent)"):
-    """
-    full_bands_L, full_bands_R: [K,L] already crossfaded into the parent span.
-    """
-    K, L = full_bands_L.shape
-    fig, axes = plt.subplots(2, 1, figsize=(12, 3.5), sharex=True)
-    axes[0].imshow(full_bands_L.cpu().numpy(), aspect='auto', origin='lower')
-    axes[0].set_title("Left bands heatmap (time x band)")
-    axes[1].imshow(full_bands_R.cpu().numpy(), aspect='auto', origin='lower')
-    axes[1].set_title("Right bands heatmap (time x band)")
-    plt.suptitle(title)
-    plt.tight_layout()
-    plt.show()
-
-def plot_forecast_contrib(y_band_pred, title="Forecast contribution per band"):
-    """
-    y_band_pred: [K, H] per-band contribution before summing, for a single (B,C).
-    """
-    K, H = y_band_pred.shape
-    fig, ax = plt.subplots(1,1, figsize=(10,3))
-    im = ax.imshow(y_band_pred.detach().cpu().numpy(), aspect='auto', origin='lower')
-    ax.set_xlabel("horizon t")
-    ax.set_ylabel("band k")
-    ax.set_title(title)
-    fig.colorbar(im, ax=ax)
-    plt.tight_layout()
-    plt.show()
-
+import math
+from src.arch.layers.MCD import MCD
+from src.arch.layers.SEBlock import SEBlock
+from src.utils.gumbel_softmax import gumbel_softmax
+from src.arch.visual_bands import save_bands_plot_with_forecast
 # ---- (A) Gaussian DoG in time domain ----
 def _gauss1d_kernel(sigma: float, device, dtype):
     rad = int(3 * sigma) + 1
@@ -394,7 +15,7 @@ def _gauss1d_kernel(sigma: float, device, dtype):
     k = (k / k.sum()).view(1, 1, -1)
     return k
 
-@torch.no_grad()
+#@torch.no_grad()
 def dog_gauss_bands(x, K=6, sig0=1.0, ratio=1.6, causal=False):
     B, C, L = x.shape
     sigmas = [sig0 * (ratio ** i) for i in range(K-1)]  # K-1 smooth levels
@@ -408,15 +29,13 @@ def dog_gauss_bands(x, K=6, sig0=1.0, ratio=1.6, causal=False):
         else:
             y = F.conv1d(F.pad(prev, (pad, pad), mode='reflect'), k, groups=C)
         smooth.append(y); prev = y
-    bands = [torch.nan_to_num(x - smooth[0])]
+    bands = [x - smooth[0]]
     for i in range(1, len(smooth)): bands.append(smooth[i-1] - smooth[i])
-    bands = [torch.nan_to_num(b) for b in bands]
-    bands.append(torch.nan_to_num(smooth[-1]))
-    y = torch.stack(bands, dim=2)
-    return y  # [B,C,K,L]
+    bands.append(smooth[-1])
+    return torch.stack(bands, dim=2)  # [B,C,K,L]
 
 # ---- (B) EMA ladder (causal IIR) ----
-@torch.no_grad()
+#@torch.no_grad()
 def ema_ladder_bands(x, K=4, tau0=8.0, grow=3.0):
     B,C,L = x.shape
     levels = K-1
@@ -445,7 +64,7 @@ def _binomial_kernel(k, device, dtype):
     taps = (taps / taps.sum()).view(1,1,-1)
     return taps
 
-@torch.no_grad()
+#@torch.no_grad()
 def binomial_pyramid_bands(x, K=4, k0=3, kgrow=2):
     B,C,L = x.shape
     levels = K-1
@@ -481,7 +100,7 @@ def _ensure_pu(W, eps=1e-8):  # partition of unity over freq
 
 
 
-@torch.no_grad()
+#@torch.no_grad()
 def decomp_haar(x, levels=None):
     return dwt_haar_bands_full(x, levels)                       # [B,C,levels+1,L]
 
@@ -497,7 +116,6 @@ def _haar_filters(C, dev, dt):
     g1 = torch.tensor([s, -s], device=dev, dtype=dt).view(1,1,2).repeat(C,1,1)  # high
     return h0, h1, g0, g1
 
-@torch.no_grad()
 def dwt_haar_multilevel(x, levels):
     """
     x: [B,C,L]  →  approx: [B,C,L/2^levels], details: list of length `levels` with shapes [B,C,L/2^(ℓ+1)]
@@ -519,7 +137,7 @@ def dwt_haar_multilevel(x, levels):
         lengths.append(a.size(-1))                # L after this level
     return a, details, lengths, (g0, g1)          # keep g0/g1 for synthesis
 
-@torch.no_grad()
+#@torch.no_grad()
 def idwt_haar_multilevel(approx, details, lengths, g0g1):
     """
     exact inverse; returns [B,C,L0]
@@ -534,7 +152,6 @@ def idwt_haar_multilevel(approx, details, lengths, g0g1):
         a = (y_lo + y_hi)[..., :lengths[lvl]]     # crop to pre-downsample length
     return a
 
-@torch.no_grad()
 def dwt_haar_bands_full(x, levels):
     """
     Get crisp, same-length bands that sum to x:
@@ -565,7 +182,7 @@ def dwt_haar_bands_full(x, levels):
     return torch.stack(bands, dim=2)  
 
 
-@torch.no_grad()
+#@torch.no_grad()
 def diffuse_multiscale_plus(x, K=8, steps0=1, grow=2,
                             ks0=3, kgrow=2,          # kernel size growth
                             dil0=1, dilgrow=1,       # dilation growth (set 2 for wavelet-y)
@@ -617,7 +234,7 @@ def diffuse_multiscale_plus(x, K=8, steps0=1, grow=2,
     return imfs
 
 
-@torch.no_grad()
+#@torch.no_grad()
 def fft_dyadic_cosine_bands(x, K=4, transition=0.1):
     B,C,L = x.shape
     w = _rfft_omega(L, x.device, x.dtype)
@@ -644,7 +261,7 @@ def fft_dyadic_cosine_bands(x, K=4, transition=0.1):
     W = _ensure_pu(torch.stack(W,0))            # [K,Lh]
     return _fft_apply(x, W)                     # [B,C,K,L]
 
-@torch.no_grad()
+# #@torch.no_grad()
 def fft_dyadic_rect_bands(x, K=4):
     B,C,L = x.shape
     w = _rfft_omega(L, x.device, x.dtype)
@@ -659,7 +276,6 @@ def fft_dyadic_rect_bands(x, K=4):
     W = _ensure_pu(torch.stack(W,0))
     return _fft_apply(x, W)
 
-@torch.no_grad()
 def fft_butterworth_diff_bands(x, K=4, order=4, w0=None):
     """
     Butterworth low-pass L(w; wc)=1/sqrt(1+(w/wc)^(2n)), then bands via differences:
@@ -728,11 +344,13 @@ class TimeSplitBackbone(nn.Module):
                  overlap=8,
                  seq_len=336,         # input length; None to infer at forward()
                  pred_len=None,       # forecast horizon; None to disable
-                 causal=True):
+                 causal=True,
+                 save_dir=None):
         super().__init__()
         self.init_skip = init_skip
         self.hidden_dim = hidden_dim
         self.num_features = num_features
+        self.save_dir = save_dir
         self.norm = SeriesNorm()        
         # channel-separable expand: [B,C,L] -> [B*C, H, L]
         # self.cs_init = nn.Conv1d(input_dim, input_dim*hidden_dim, 1, groups=input_dim, bias=True)
@@ -752,8 +370,10 @@ class TimeSplitBackbone(nn.Module):
             pred_len=pred_len,
             K_imf=leaf_kernel,        # number of bands
             steps0=1,       # smoothing steps for first low-pass
-            grow=1.5,         # multiplicative growth of steps per deeper band
-            temperature=0.7 # Gumbel-softmax routing temp
+            grow=4,         # multiplicative growth of steps per deeper band
+            temperature=0.2, # Gumbel-softmax routing temp
+            hidden_size=seq_len,
+            save_dir=save_dir
         )
 
         self.out_linear = nn.Sequential(
@@ -765,10 +385,71 @@ class TimeSplitBackbone(nn.Module):
     def forward(self, x, mode="route"):   # x: [B,L,C]
         x = x.permute(0, 2, 1)  # [B,L,C] -> [B,C,L]
         x_in, stats = self.norm(x)  # [B,C,L] and stats
-        out = self.tree(x_in, mode=mode)       # forecast: [B,C,H], else: [B,C,L]
+        tree_output = self.tree(x_in, mode=mode)       # forecast: (forecast_output, None), else: (y, bands)
+        
+        if mode == "forecast":
+            # In forecast mode, tree returns (forecast_output, None)
+            out, _ = tree_output
+        else:
+            # In other modes, tree returns (y, bands)
+            out, _ = tree_output
+            
         if self.norm:
             out = self.norm.invert(out, stats) # back to original scale
         return out.permute(0, 2, 1)  # [B,C,L] -> [B,L,C]
+
+    def plot_reconstruction(self, x, y=None, epoch=0):
+        """Plot reconstruction results separately from the tree."""
+        if self.save_dir is None:
+            return
+            
+        x = x.permute(0, 2, 1)  # [B,L,C] -> [B,C,L]
+        x_in, stats = self.norm(x)
+        
+        # Get reconstruction from tree
+        with torch.no_grad():
+            recon_output, bands = self.tree(x_in, mode="route")
+            if self.norm:
+                recon_output = self.norm.invert(recon_output, stats)
+            recon_output = recon_output.permute(0, 2, 1)  # [B,C,L] -> [B,L,C]
+            
+            # Plot reconstruction using dedicated function
+            from src.arch.visual_bands import save_bands_plot_reconstruction
+            save_bands_plot_reconstruction(
+                bands=bands, x_ref=x_in, w=None, meta=None,
+                side_tag="reconstruction", tag=f"epoch{epoch}",
+                b_idx=0, c_idx=0, stats=stats, save_dir=self.save_dir
+            )
+
+    def plot_forecast(self, x, y=None, epoch=0):
+        """Plot forecast results separately from the tree."""
+        if self.save_dir is None:
+            return
+            
+        x = x.permute(0, 2, 1)  # [B,L,C] -> [B,C,L]
+        x_in, stats = self.norm(x)
+        
+        # Get forecast from tree
+        with torch.no_grad():
+            forecast_output, _ = self.tree(x_in, mode="forecast")
+            if self.norm:
+                forecast_output = self.norm.invert(forecast_output, stats)
+            forecast_output = forecast_output.permute(0, 2, 1)  # [B,C,L] -> [B,L,C]
+            
+            # Extract original future sequence for comparison
+            original_future = None
+            if y is not None:
+                pred_len = forecast_output.shape[1]  # Get prediction length
+                original_future = y[:, -pred_len:, :]  # [B,pred_len,C] - last pred_len values of target
+            
+            # Plot forecast using dedicated function
+            from src.arch.visual_bands import save_forecast_plot
+            save_forecast_plot(
+                forecast_out=forecast_output.permute(0, 2, 1),  # [B,C,pred_len]
+                x_ref=x_in, original_future=original_future.permute(0, 2, 1) if original_future is not None else None,
+                side_tag="forecast", tag=f"epoch{epoch}",
+                b_idx=0, c_idx=0, stats=stats, save_dir=self.save_dir
+            )
 
 
 def get_seq_len(seq_len: int, overlap: int, depth: int, policy: str = "max") -> int:
@@ -828,7 +509,7 @@ class TimeTree(nn.Module):
     def __init__(self, C, total_depth, depth, leaf_factory,
                  kernel_size=7, overlap=8, dropout=0.0, causal=False,
                  K_imf=6, steps0=1, grow=2, temperature=0.7,
-                 router_type="linear", selector_hidden=32, seq_len=336,
+                 router_type="linear", hidden_size=32, seq_len=336,
                  pred_len=None, forecast_hidden=128, save_dir=None):
         super().__init__()
         self.depth = int(depth)
@@ -836,6 +517,9 @@ class TimeTree(nn.Module):
         self.C = C
         self.overlap = int(overlap)
         self.causal = bool(causal)
+        self.hidden_size = int(hidden_size)
+        self.dropout = float(dropout)
+        self.save_dir = save_dir
 
         # IMF/decomp params
         self.K = int(K_imf)
@@ -846,21 +530,19 @@ class TimeTree(nn.Module):
         # decomposition kind (set in _decompose)
         self.decomp_kind = "haar"  # or: "haar","dog","fft_dycos","fft_rect","fft_butter","ema","binom"
         # optional knobs:
-        self.dog_sig0, self.dog_ratio = 1.0, 1.6
-        self.fft_transition = 0.1
-        self.butter_order, self.butter_w0 = 4, None
-        self.ema_tau0, self.ema_grow = 8.0, 3.0
-        self.binom_k0, self.binom_kgrow = 3, 2
-
-
+        # self.dog_sig0, self.dog_ratio = 1.0, 1.6
+        # self.fft_transition = 0.1
+        # self.butter_order, self.butter_w0 = 4, None
+        # self.ema_tau0, self.ema_grow = 8.0, 3.0
+        # self.binom_k0, self.binom_kgrow = 3, 2
         # forecast head (root only uses it)
         self.pred_len = None if pred_len is None else int(pred_len)
         self.seq_len = int(seq_len)
-        self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
-
         # self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
         # self.mlp_score = BandSelectorMLP(F=C, hidden=selector_hidden, temperature=self.temperature)
         if self.depth == 0:
+            self.band_feat = IMFSharpFeatTiny()
+            self.mlp_score = BandSelectorMLP(F=6, hidden=self.hidden_size, temperature=self.temperature)
             self.leaf = leaf_factory(C)
             self.left = self.right = None
         elif self.depth!=0 and self.total_depth > self.depth:
@@ -868,7 +550,7 @@ class TimeTree(nn.Module):
             # self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
             # self.band_feat = IMFMorphoFeatScalar(kernel_size=(1,3), soft_max=True, beta=20)
             self.band_feat = IMFSharpFeatTiny()
-            self.mlp_score = BandSelectorMLP(F=6, hidden=selector_hidden, temperature=self.temperature)
+            self.mlp_score = BandSelectorMLP(F=6, hidden=self.hidden_size, temperature=self.temperature)
             #self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
 
 
@@ -877,46 +559,44 @@ class TimeTree(nn.Module):
                                   dropout=dropout, causal=causal,
                                   K_imf=self.K, steps0=self.steps0, grow=self.grow,
                                   temperature=self.temperature,
-                                  router_type=router_type, selector_hidden=selector_hidden, seq_len=seq_len,
+                                  router_type=router_type, hidden_size=hidden_size, seq_len=seq_len,
                                   pred_len=pred_len, forecast_hidden=forecast_hidden)
             self.right = TimeTree(C, total_depth, depth-1, leaf_factory,
                                   kernel_size=kernel_size, overlap=overlap,
                                   dropout=dropout, causal=causal,
                                   K_imf=self.K, steps0=self.steps0, grow=self.grow,
                                   temperature=self.temperature,
-                                  router_type=router_type, selector_hidden=selector_hidden, seq_len=seq_len,
+                                  router_type=router_type, hidden_size=hidden_size, seq_len=seq_len,
                                   pred_len=pred_len, forecast_hidden=forecast_hidden)
             self.mix = nn.Identity()
-        else:
+        else: #self.seq_len//2+overlap
             self.forecast_proj1 = nn.ModuleList(
-                [nn.Linear(self.seq_len//2+overlap, forecast_hidden)
-                 for i in range(4*self.K)]
+                [nn.Linear(self.seq_len//2+overlap, hidden_size) 
+                 for i in range(2**self.total_depth*self.K)]
             )
             self.activate = nn.LeakyReLU()
             self.forecast_proj2 = nn.ModuleList(
-                [nn.Linear(forecast_hidden, self.seq_len)
-                 for i in range(4*self.K)]
+                [nn.Linear(hidden_size, self.seq_len)
+                 for i in range(2**self.total_depth*self.K)]
             )
             # self.band_feat = IMFTimeFeat(feat_ch=C, k=self.K)
             # self.band_feat = IMFMorphoFeatScalar(kernel_size=(1,3), soft_max=True, beta=20)
             self.band_feat = IMFSharpFeatTiny()
-
-            self.mlp_score = BandSelectorMLP(F=6, hidden=selector_hidden, temperature=self.temperature)
-            #self.mlp_score = BandSelectorMLP(F=C, input_dim=get_seq_len(seq_len, overlap, depth), hidden=selector_hidden, temperature=self.temperature)
-
+            self.mlp_score = BandSelectorMLP(F=6, hidden=self.hidden_size, temperature=self.temperature)
+            self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
             self.left  = TimeTree(C, total_depth, depth-1, leaf_factory,
                                   kernel_size=kernel_size, overlap=overlap,
                                   dropout=dropout, causal=causal,
                                   K_imf=self.K, steps0=self.steps0, grow=self.grow,
                                   temperature=self.temperature,
-                                  router_type=router_type, selector_hidden=selector_hidden,
+                                  router_type=router_type, hidden_size=hidden_size,
                                   pred_len=pred_len, forecast_hidden=forecast_hidden,seq_len=seq_len)
             self.right = TimeTree(C, total_depth, depth-1, leaf_factory,
                                   kernel_size=kernel_size, overlap=overlap,
                                   dropout=dropout, causal=causal,
                                   K_imf=self.K, steps0=self.steps0, grow=self.grow,
                                   temperature=self.temperature,
-                                  router_type=router_type, selector_hidden=selector_hidden,
+                                  router_type=router_type, hidden_size=hidden_size,
                                   pred_len=pred_len, forecast_hidden=forecast_hidden,seq_len=seq_len)
             self.mix = nn.Identity()
 
@@ -949,12 +629,9 @@ class TimeTree(nn.Module):
 
 
 
-    @torch.no_grad()
+    #@torch.no_grad()
     def _decompose(self, x, levels=None):  # [B,C,L] -> [B,C,K,L]
-        
-        K = self.K if levels is None else int(levels) + 1
-        kind = getattr(self, "decomp_kind", "diffuse")  # set this attr in __init__
-        
+        kind = getattr(self, "decomp_kind", "diffuse")  # set this attr in __init__        
         if kind == "diffuse":
             result = diffuse_multiscale_plus(x, K=self.K, steps0=self.steps0, grow=self.grow, causal=self.causal)
         elif kind == "haar":
@@ -1037,187 +714,299 @@ class TimeTree(nn.Module):
         """Set the current epoch for plotting purposes."""
         self._current_epoch = epoch
 
-    def _place_bands(self, bands, meta, side: str):  # side in {"L","R"}
-        l0, l1, r0, r1, ov, Lp = meta
-        B,C,K,Lc = bands.shape
-        out = bands.new_zeros(B, C, K, Lp)
-        if side == "L":
-            out[..., l0:l1] = bands
-            if ov > 0:
-                len_ov = l1 - r0
-                t = torch.linspace(0, 1, steps=len_ov, device=bands.device, dtype=bands.dtype)
-                out[..., r0:l1] *= (1.0 - t).view(1,1,1,len_ov)
-        else:
-            out[..., r0:r1] = bands
-            if ov > 0:
-                len_ov = l1 - r0
-                t = torch.linspace(0, 1, steps=len_ov, device=bands.device, dtype=bands.dtype)
-                out[..., r0:l1] *= t.view(1,1,1,len_ov)
-        return out
+    def sb(self, imfs, w):
+        """
+        Sum bands with weights.
+        Args:
+            imfs: [B,C,K,L] - band decomposition
+            w: [B,C,K] - weights for each band
+        Returns:
+            [B,C,L] - weighted sum of bands
+        """
+        return (imfs * w.unsqueeze(-1)).sum(dim=2)
 
-
-    def forward(self, x, node_id=1, mode="route"):  # mode ∈ {'route','reconstruct','forecast'}
+    def forecast(self, bands):
+        """
+        Forecast using band decomposition.
+        Args:
+            bands: [B,C,K,L] - band decomposition
+        Returns:
+            [B,C,pred_len] - forecast output
+        """
+        B, C, K, L = bands.shape
+        pred_len = self.pred_len
         
-        # ---- leaf behavior ----
-        if self.depth == 0:
-            with torch.no_grad():
-                 imfs_leaf = self._decompose(x)          # [B,C,K,L]
-            y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
-            # print('x shape:', x.shape, 'imfs_leaf shape:', imfs_leaf.shape, 'y_leaf shape:', y_leaf.shape)
-            return y_leaf #self.leaf(x)
-            #return #y_leaf
-
-        # ---- internal node: decompose once, route each child by band-softmax ----
-        xL_raw, xR_raw, meta = self._split_with_overlap(x)
-
-        with torch.no_grad():
-            imfsL = self._decompose(xL_raw)                     # [B,C,K,L]
-            imfsR = self._decompose(xR_raw)                     # [B,C,K,L]
-            # scores -> global softmax over K (one weight per band)
-            # forward (before routing)
-            featsL = self.band_feat(imfsL)   # [B,C,K,feat_ch]
-            featsR = self.band_feat(imfsR)
-            wL = self.mlp_score(featsL)      # [B,C,K]
-            wR = self.mlp_score(featsR)
-        # print('wL:', wL[0,0,:], 'wR:', wR[0,0,:], self.depth, 'node_id',node_id)
-        # band-weighted inputs per child
-        xL = (imfsL*wL.unsqueeze(-1)).sum(dim=2)               # [B,C,LL]
-        xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
-        # recurse with same mode (route vs reconstruct differs only at leaves)
-        yL = self.left(xL,   mode=mode)
-        yR = self.right(xR, mode=mode)
-        # stitch siblings
-        y = self._stitch(yL, yR, meta)
-        # ---- forecast at root ----
-        if mode == "forecast" and self.depth == self.total_depth:
-            return self.forecast(torch.cat([imfsL * wL.unsqueeze(-1), imfsR * wR.unsqueeze(-1)],dim=2))               # [B,C,H]
-        return self.mix(y)
-
-
-
-    # def forward(self, x, node_id=1, mode="route", meta=None, side=None, global_step=0, y=None, stats=None):
-    #     """
-    #     Returns:
-    #     if mode == 'forecast' and at root: [B,C,H]
-    #     else: (y, bands_up)
-    #         y:        [B,C,L_local]          (time-domain at this node)
-    #         bands_up: [B,C,K_or_2K,L_parent] (bands already aligned to parent length)
-    #     """
-
-    #     # ---- leaf ----
-    #     if self.depth == 0:
-    #         # 1) decompose into K bands at the leaf
-    #         with torch.no_grad():
-    #             imfs_leaf = self._decompose(x)                         # [B,C,K,L_leaf]
-
-    #         # Optional: Apply soft weights for adaptive importance
-    #             feats = self.band_feat(imfs_leaf)                      # [B,C,K,F]
-    #             w_leaf = self.mlp_score(feats)                         # [B,C,K], softmax across K
-    #         selected_bands = imfs_leaf * w_leaf.unsqueeze(-1)      # [B,C,K,L_leaf]
-    #         # Debug: Check channel dimensions before calling leaf
-    #         x_leaf_input = self.sb(imfs_leaf, w_leaf)  # [B,C,L_leaf]
-    #         y_leaf = self.leaf(x_leaf_input)  # [B,C,L_leaf]
-    #         return y_leaf, selected_bands
-
-    #     # ---- root (NO split here) ----
-    #     # if self.depth == self.total_depth:
-    #         # yL, bandsL = self.left(x, mode=mode, meta=None, side=None, global_step=global_step)  # [B,C,K,L]
-    #         # yR, bandsR = self.right(x, mode=mode, meta=None, side=None,global_step=global_step)  # [B,C,K,L]
-    #         # concatenate bands fed to forecaster: keep 2K
-    #         # bands_root = torch.cat([bandsL, bandsR], dim=2)  # [B,C,2K,L]
-    #         # ----------- PLOT EVERY 2 EPOCHS (first batch only, master rank only) -----------
-    #         # Plot every 2 epochs to track training progress without too many files
-    #         # current_epoch = getattr(self, '_current_epoch', 0)
-    #         # if current_epoch % 2 == 0 and (not hasattr(self, '_last_plotted_epoch') or self._last_plotted_epoch != current_epoch):
-    #         #     # Generate forecast to show band contributions
-    #         #     with torch.no_grad():
-    #         #         forecast_out = self.forecast(bands_root)  # [B,C,pred_len]
-    #         #         per_band_forecast = self._get_per_band_forecast(bands_root)  # [B,C,2K,pred_len]
+        if pred_len is None:
+            # If no prediction length specified, return the last L values
+            return bands.sum(dim=2)  # [B,C,L]
+        
+        # Use the forecast projection layers if available
+        if hasattr(self, 'forecast_proj1') and hasattr(self, 'forecast_proj2'):
+            # Process each band separately
+            band_forecasts = []
+            expected_input_size = self.seq_len // 2 + self.overlap
+            
+            for i in range(K):
+                # Get the band data
+                band_data = bands[:, :, i, :]  # [B,C,L]
                 
-    #         #     # Extract original future sequence for comparison
-    #         #     original_future = None
-    #         #     if y is not None:
-    #         #         pred_len = forecast_out.shape[-1]  # Get prediction length
-    #         #         original_future = y[:, :, -pred_len:]  # [B,C,pred_len] - last pred_len values of target
+                # Resize band_data to match expected input size
+                if band_data.size(-1) != expected_input_size:
+                    # Use adaptive pooling to resize to expected size
+                    band_data = F.adaptive_avg_pool1d(band_data, expected_input_size)
                 
-    #         #     # Plot root with reconstruction AND forecasting
-    #         #     save_bands_plot_with_forecast(
-    #         #             bands=bands_root, x_ref=x, forecast_out=forecast_out, 
-    #         #             per_band_forecast=per_band_forecast, w=None, meta=None,
-    #         #                 side_tag="root", tag=f"epoch{current_epoch}_root_d{self.depth}",
-    #         #                 b_idx=0, c_idx=0, original_future=original_future,y=y, stats=stats, save_dir=self.save_dir
-    #         #         )
-                
-    #         #     # Plot left child bands with their forecast contributions
-    #         #     save_bands_plot_with_forecast(
-    #         #             bands=bandsL, x_ref=xL, forecast_out=forecast_out, 
-    #         #             per_band_forecast=per_band_forecast[:, :, :self.K, :], w=w, meta=None,
-    #         #             side_tag="left_child", tag=f"epoch{current_epoch}_left_d{self.depth-1}",
-    #         #             b_idx=0, c_idx=0, original_future=original_future,y=y, stats=stats, save_dir=self.save_dir
-    #         #         )
-                
-    #         #     # Plot right child bands with their forecast contributions
-    #         #     save_bands_plot_with_forecast(
-    #         #             bands=bandsR, x_ref=xR, forecast_out=forecast_out, 
-    #         #             per_band_forecast=per_band_forecast[:, :, self.K:, :], w=1.0-w, meta=None,
-    #         #             side_tag="right_child", tag=f"epoch{current_epoch}_right_d{self.depth-1}",
-    #         #             b_idx=0, c_idx=0, original_future=original_future,y=y, stats=stats, save_dir=self.save_dir
-    #         #         )
-                
-    #         #     self._last_plotted_epoch = current_epoch
-    #         # ----------------------------------------------------------------------
-
-    #         # if mode == "forecast":
-    #         #     return self.forecast(bands_root), None
-
-    #         # # For root node, we don't need to stitch since we're not splitting
-    #         # y = (yL + yR) * 0.5
-    #         # return y, bands_root
-
-    #     # ---- internal (non-root, non-leaf) ----
-    #     xL_raw, xR_raw, meta_here = self._split_with_overlap(x)
-    #     with torch.no_grad():
-    #         imfsL = self._decompose(xL_raw).detach()  # [B,C,K,LL]
-    #         imfsR = self._decompose(xR_raw).detach()  # [B,C,K,LR]
-    #         # featsL = self.band_feat(imfsL)
-    #         print('imfsL.shape',imfsL.shape,  self.depth,  self.total_depth)
-    #         print('imfsR.shape',imfsR.shape,  self.depth,  self.total_depth)
-    #         wL = self.mlp_score(imfsL)  # [B,C,K]
-    #         # featsR = self.band_feat(imfsR)
-    #         wR = self.mlp_score(imfsR)  # [B,C,K]
-
-    #         xL = self.sb(imfsL, wL)  # [B,C,LL]
-    #         xR = self.sb(imfsR, wR)  # [B,C,LR]
-
-    #     yL, bandsL = self.left (xL, mode=mode, meta=meta_here, side="L", global_step=global_step)  # [B,C,K,L_here]
-    #     yR, bandsR = self.right(xR, mode=mode, meta=meta_here, side="R", global_step=global_step)  # [B,C,K,L_here]
-
-    #     y = self._stitch(yL, yR, meta_here)
-    #     bands_here = torch.cat([bandsL, bandsR], dim=2)  # [B,C,2K,L_here]
-    #     if mode == "forecast" and self.depth == self.total_depth:
-    #         return self.forecast(bands_here)               # [B,C,H]
-    #     return self.mix(y), bands_here
-
-
-
-    def forecast(self, total_imf):
-        for i in range(2*self.K):
-            y_current_imf = self.forecast_proj2[i](
-                self.activate(
-                    self.forecast_proj1[i](total_imf[:, :, i, :])
-                )
-            )
-            y_current_imf = y_current_imf.unsqueeze(2)
-            if i == 0:
-                y_imf = y_current_imf
+                # Apply projection layers
+                if i < len(self.forecast_proj1):
+                    h = self.forecast_proj1[i](band_data)  # [B,C,hidden_size]
+                    h = self.activate(h)
+                    h = self.forecast_proj2[i](h)  # [B,C,expected_input_size]
+                    
+                    # Resize back to original length if needed
+                    if h.size(-1) != L:
+                        h = F.adaptive_avg_pool1d(h, L)
+                    
+                    band_forecasts.append(h)
+                else:
+                    # Fallback: just use the band data
+                    band_forecasts.append(band_data)
+            
+            # Sum all band contributions
+            total_forecast = torch.stack(band_forecasts, dim=2).sum(dim=2)  # [B,C,L]
+            
+            # Apply final forecast projection if available
+            if hasattr(self, 'forecast_fc'):
+                total_forecast = self.forecast_fc(total_forecast)  # [B,C,pred_len]
             else:
-                y_imf = torch.cat((y_imf, y_current_imf), axis=2)    
-        y = torch.sum(y_imf, 2)  # (B, N, T)
-        # y = y +  x_cf
-        y = self.forecast_fc(y)
-        # y = y.unsqueeze(2) # (B, N, T) -->  (B, N, 1, T)
+                # Simple truncation to pred_len
+                total_forecast = total_forecast[:, :, :pred_len]
+            
+            return total_forecast
+        else:
+            # Fallback: simple sum and truncation
+            total_forecast = bands.sum(dim=2)  # [B,C,L]
+            return total_forecast[:, :, :pred_len]
 
-        return y  # (B, N, 1, T)
+    def _get_per_band_forecast(self, bands):
+        """
+        Get per-band forecast contributions for visualization.
+        Args:
+            bands: [B,C,K,L] - band decomposition
+        Returns:
+            [B,C,K,pred_len] - forecast contribution from each band
+        """
+        B, C, K, L = bands.shape
+        pred_len = self.pred_len if self.pred_len is not None else L
+        
+        if hasattr(self, 'forecast_proj1') and hasattr(self, 'forecast_proj2'):
+            # Process each band separately to get individual contributions
+            per_band_forecasts = []
+            expected_input_size = self.seq_len // 2 + self.overlap
+            
+            for i in range(K):
+                band_data = bands[:, :, i, :]  # [B,C,L]
+                
+                # Resize band_data to match expected input size
+                if band_data.size(-1) != expected_input_size:
+                    band_data = F.adaptive_avg_pool1d(band_data, expected_input_size)
+                
+                if i < len(self.forecast_proj1):
+                    h = self.forecast_proj1[i](band_data)  # [B,C,hidden_size]
+                    h = self.activate(h)
+                    h = self.forecast_proj2[i](h)  # [B,C,expected_input_size]
+                    
+                    # Resize back to original length if needed
+                    if h.size(-1) != L:
+                        h = F.adaptive_avg_pool1d(h, L)
+                    
+                    # Truncate to pred_len
+                    if h.size(-1) > pred_len:
+                        h = h[:, :, :pred_len]
+                    elif h.size(-1) < pred_len:
+                        # Pad if necessary
+                        pad_size = pred_len - h.size(-1)
+                        h = F.pad(h, (0, pad_size), mode='replicate')
+                    
+                    per_band_forecasts.append(h)
+                else:
+                    # Fallback: use band data directly
+                    band_forecast = band_data[:, :, :pred_len] if band_data.size(-1) >= pred_len else F.pad(band_data, (0, pred_len - band_data.size(-1)), mode='replicate')
+                    per_band_forecasts.append(band_forecast)
+            
+            return torch.stack(per_band_forecasts, dim=2)  # [B,C,K,pred_len]
+        else:
+            # Fallback: just return the bands truncated to pred_len
+            bands_truncated = bands[:, :, :, :pred_len] if bands.size(-1) >= pred_len else F.pad(bands, (0, pred_len - bands.size(-1)), mode='replicate')
+            return bands_truncated
+
+    # def forward(self, x, node_id=1, mode="route"):  # mode ∈ {'route','reconstruct','forecast'}
+        
+    #     # ---- leaf behavior ----
+    #     if self.depth == 0:
+    #         xL_raw, xR_raw, meta = self._split_with_overlap(x)
+    #         with torch.no_grad():
+    #             imfsL = self._decompose(xL_raw)                     # [B,C,K,L]
+    #             imfsR = self._decompose(xR_raw)   
+    #         featsL = self.band_feat(imfsL)                      # [B,C,K,feat_ch]
+    #         featsR = self.band_feat(imfsR)
+    #         wL = self.mlp_score(featsL)                         # [B,C,K]
+    #         wR = self.mlp_score(featsR)   
+    #         xL = (imfsL*wL.unsqueeze(-1)).sum(dim=2)               # [B,C,LL]
+    #         xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
+    #         x = self._stitch(xL, xR, meta)
+    #         return x
+    #     # ---- internal node: decompose once, route each child by band-softmax ----
+    #     xL_raw, xR_raw, meta = self._split_with_overlap(x)
+    #     with torch.no_grad():
+    #         imfsL = self._decompose(xL_raw)                     # [B,C,K,L]
+    #         imfsR = self._decompose(xR_raw)                     # [B,C,K,L]
+    #     # scores -> global softmax over K (one weight per band)
+    #     # forward (before routing)
+    #     featsL = self.band_feat(imfsL)                      # [B,C,K,feat_ch]
+    #     featsR = self.band_feat(imfsR)
+    #     wL = self.mlp_score(featsL)                         # [B,C,K]
+    #     wR = self.mlp_score(featsR)                         # [B,C,K]
+    #     # print('wL:', wL[0,0,:], 'wR:', wR[0,0,:], self.depth, 'node_id',node_id)
+    #     # band-weighted inputs per child
+    #     xL = (imfsL*wL.unsqueeze(-1)).sum(dim=2)               # [B,C,LL]
+    #     xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
+    #     # recurse with same mode (route vs reconstruct differs only at leaves)
+    #     yL = self.left(xL,   mode=mode)
+    #     yR = self.right(xR,  mode=mode)
+    #     # stitch siblings
+    #     y = self._stitch(yL, yR, meta)
+    #     # ---- forecast at root ----
+    #     if mode == "forecast" and self.depth == self.total_depth:
+    #         # print('imfsL shape:', imfsL.shape, 'imfsR shape:', imfsR.shape)
+    #         return self.forecast(torch.cat([imfsL*wL.unsqueeze(-1), imfsR*wR.unsqueeze(-1)],dim=2))               # [B,C,H]
+    #     return self.mix(y)
+
+
+    # def forecast(self, total_imf , x_cf=None):
+    #     B, N, K2, Lseg = total_imf.shape
+    #     for i in range(K2):
+    #         y_current_imf = self.forecast_proj2[i](
+    #             self.activate(
+    #                 self.forecast_proj1[i](total_imf[:, :, i, :])
+    #             )
+    #         )
+    #         y_current_imf = y_current_imf.unsqueeze(2)
+    #         if i == 0:
+    #             y_imf = y_current_imf
+    #         else:
+    #             y_imf = torch.cat((y_imf, y_current_imf), axis=2)    
+    #     y = torch.sum(y_imf, 2)  # (B, N, T)
+    #     y = self.forecast_fc(y)
+    #     # y = y.unsqueeze(2) # (B, N, T) -->  (B, N, 1, T)
+
+    #     return y  # (B, N, 1, T)
+
+
+    # def forward(self, x, node_id=1, mode="route"):  # mode ∈ {'route','reconstruct','forecast'}
+        
+    #     # ---- leaf behavior ----
+    #     if self.depth == 0:
+    #         with torch.no_grad():
+    #              imfs_leaf = self._decompose(x)          # [B,C,K,L]
+    #         y_leaf = imfs_leaf.sum(dim=2)               # [B,C,L] exact recon            #return self.leaf(x)
+    #         # print('x shape:', x.shape, 'imfs_leaf shape:', imfs_leaf.shape, 'y_leaf shape:', y_leaf.shape)
+    #         return y_leaf #self.leaf(x)
+    #         #return #y_leaf
+
+    #     # ---- internal node: decompose once, route each child by band-softmax ----
+    #     xL_raw, xR_raw, meta = self._split_with_overlap(x)
+
+    #     with torch.no_grad():
+    #         imfsL = self._decompose(xL_raw)                     # [B,C,K,L]
+    #         imfsR = self._decompose(xR_raw)                     # [B,C,K,L]
+    #         # scores -> global softmax over K (one weight per band)
+    #         # forward (before routing)
+    #         featsL = self.band_feat(imfsL)   # [B,C,K,feat_ch]
+    #         featsR = self.band_feat(imfsR)
+    #         wL = self.mlp_score(featsL)      # [B,C,K]
+    #         wR = self.mlp_score(featsR)
+    #     # print('wL:', wL[0,0,:], 'wR:', wR[0,0,:], self.depth, 'node_id',node_id)
+    #     # band-weighted inputs per child
+    #     xL = (imfsL*wL.unsqueeze(-1)).sum(dim=2)               # [B,C,LL]
+    #     xR = (imfsR*wR.unsqueeze(-1)).sum(dim=2)               # [B,C,LR]
+    #     # recurse with same mode (route vs reconstruct differs only at leaves)
+    #     yL = self.left(xL,   mode=mode)
+    #     yR = self.right(xR, mode=mode)
+    #     # stitch siblings
+    #     y = self._stitch(yL, yR, meta)
+    #     # ---- forecast at root ----
+    #     if mode == "forecast" and self.depth == self.total_depth:
+    #         return self.forecast(torch.cat([imfsL * wL.unsqueeze(-1), imfsR * wR.unsqueeze(-1)],dim=2))               # [B,C,H]
+    #     return self.mix(y)
+
+
+
+    def forward(self, x, node_id=1, mode="route", meta=None, side=None, global_step=0, y=None, stats=None):
+        """
+        Returns:
+        if mode == 'forecast' and at root: [B,C,H]
+        else: (y, bands_up)
+            y:        [B,C,L_local]          (time-domain at this node)
+            bands_up: [B,C,K_or_2K,L_parent] (bands already aligned to parent length)
+        """
+
+        # ---- leaf ----
+        if self.depth == 0:
+            # 1) decompose into K bands at the leaf
+            with torch.no_grad():
+                imfs_leaf = self._decompose(x)                         # [B,C,K,L_leaf]
+
+            # Optional: Apply soft weights for adaptive importance
+            feats = self.band_feat(imfs_leaf)                      # [B,C,K,F]
+            w_leaf = self.mlp_score(feats)                         # [B,C,K], softmax across K
+            selected_bands = imfs_leaf * w_leaf.unsqueeze(-1)      # [B,C,K,L_leaf]
+            # Debug: Check channel dimensions before calling leaf
+            x_leaf_input = self.sb(imfs_leaf, w_leaf)  # [B,C,L_leaf]
+            y_leaf = self.leaf(x_leaf_input)  # [B,C,L_leaf]
+            return y_leaf, selected_bands
+
+        # ---- root (NO split here) ----
+        if self.depth == self.total_depth:
+            yL, imfsL = self.left(x, mode=mode, meta=None, side=None, global_step=global_step)  # [B,C,K,L]
+            yR, imfsR = self.right(x, mode=mode, meta=None, side=None, global_step=global_step)  # [B,C,K,L]
+            featsL = self.band_feat(imfsL)  # [B,C,K,F]
+            featsR = self.band_feat(imfsR)  # [B,C,K,F]
+            wL = self.mlp_score(featsL)  # [B,C,K]
+            wR = self.mlp_score(featsR)  # [B,C,K]
+            ##concatenate bands fed to forecaster: keep 2K
+            bands_root = torch.cat([imfsL, imfsR], dim=2)  # [B,C,2K,L]
+            
+
+            if mode == "forecast":
+                return self.forecast(bands_root), None
+
+            # For root node, we don't need to stitch since we're not splitting
+            y = (yL + yR) * 0.5
+            return y, bands_root
+
+        # ---- internal (non-root, non-leaf) ----
+        xL_raw, xR_raw, meta_here = self._split_with_overlap(x)
+        with torch.no_grad():
+            imfsL = self._decompose(xL_raw).detach()  # [B,C,K,LL]
+            imfsR = self._decompose(xR_raw).detach()  # [B,C,K,LR]
+            # featsL = self.band_feat(imfsL)
+            featsL = self.band_feat(imfsL)  # [B,C,K,F]
+            featsR = self.band_feat(imfsR)  # [B,C,K,F]
+            wL = self.mlp_score(featsL)  # [B,C,K]
+            wR = self.mlp_score(featsR)  # [B,C,K]
+
+            xL = self.sb(imfsL, wL)  # [B,C,LL]
+            xR = self.sb(imfsR, wR)  # [B,C,LR]
+
+        yL, bandsL = self.left (xL, mode=mode, meta=meta_here, side="L", global_step=global_step)  # [B,C,K,L_here]
+        yR, bandsR = self.right(xR, mode=mode, meta=meta_here, side="R", global_step=global_step)  # [B,C,K,L_here]
+
+        y = self._stitch(yL, yR, meta_here)
+        if self.depth == self.total_depth - 1:
+            # at parents of leaves, we need to pad bands into full length
+            bandsL, bandsR = self.pad_b(bandsL, bandsR, meta_here, a=1.0)  # [B,C,K,L_parent] each
+        bands_here = torch.cat([bandsL, bandsR], dim=2)  # [B,C,2K,L_here]             # [B,C,H]
+        return self.mix(y), bands_here
+
 
 
 
@@ -1260,14 +1049,14 @@ class TreeConvLeaf(nn.Module):
 
 
 class BandSelectorMLP(nn.Module):
-    def __init__(self, F, hidden=32, temperature=0.7):
+    def __init__(self, F, hidden=336, temperature=0.7):
         super().__init__()
         self.temperature = temperature
         #self.net = nn.Sequential(nn.Linear(F, hidden), nn.SiLU(), nn.Linear(hidden, 1))
         self.net = nn.Sequential(
             nn.Linear(F, hidden),
             # nn.BatchNorm2d(F, affine=False),
-            nn.LeakyReLU(),
+            nn.SiLU(),
             nn.Linear(hidden, 1),
         )
 

@@ -4,6 +4,574 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+# --- minimal plotting util ---
+import os, math
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import torch.distributed as dist
+
+
+
+def _is_master():
+    return (not dist.is_available()) or (not dist.is_initialized()) or dist.get_rank() == 0
+
+def _mkdir_once(path):
+    if _is_master():
+        os.makedirs(path, exist_ok=True)
+
+
+
+def _to_np(x):
+    # x: torch tensor on any device -> np
+    return x.detach().float().cpu().numpy()
+
+# --------- NaN diagnostics (lightweight, capped prints) ---------
+# _NAN_DIAG_COUNT = {}
+# def _nan_diag(t: torch.Tensor, name: str, max_prints: int = 5):
+#     key = name
+#     cnt = _NAN_DIAG_COUNT.get(key, 0)
+#     tf = t.detach()
+#     has_nan = torch.isnan(tf).any().item()
+#     has_inf = torch.isinf(tf).any().item()
+#     fin = torch.isfinite(tf)
+#     if fin.any():
+#         ts = tf[fin]
+#         tmin = float(ts.min().item()); tmax = float(ts.max().item()); tmean = float(ts.mean().item())
+#     else:
+#         tmin = tmax = tmean = float('nan')
+#     if (has_nan or has_inf) and cnt < max_prints:
+#         print(f"[NaNDiag][backbone] {name}: nan={has_nan} inf={has_inf} min={tmin:.4g} max={tmax:.4g} mean={tmean:.4g} shape={tuple(t.shape)}")
+#         _NAN_DIAG_COUNT[key] = cnt + 1
+
+ 
+
+def save_bands_plot_reconstruction(bands, x_ref=None, w=None, meta=None, 
+                                  side_tag="reconstruction", tag="", b_idx=0, c_idx=0, max_points=1200, 
+                                  stats=None, save_dir=None):
+    """
+    Plot reconstruction results with band decomposition.
+    
+    bands:   [B,C,K,Lp]  (band decomposition)
+    x_ref:   [B,C,Lp] (optional, original input for comparison)
+    w:       [B,C,K] (optional weights used to mix)
+    """
+    if not _is_master():
+        return
+    
+    if save_dir is None:
+        return
+        
+    _mkdir_once(save_dir)
+    
+    # Convert to numpy
+    B, C, K, Lp = bands.shape
+    BcK = _to_np(bands[b_idx, c_idx])  # [K, Lp]
+    
+    # Reconstruction from bands
+    recon = BcK.sum(0)                # [Lp]
+    
+    # Apply denormalization if stats provided
+    if stats is not None:
+        mu_np, sig_np = stats
+        mu_np = _to_np(mu_np[b_idx, c_idx])
+        sig_np = _to_np(sig_np[b_idx, c_idx])
+        recon = recon * float(sig_np.squeeze()) + float(mu_np.squeeze())
+    
+    # Create figure
+    fig = plt.figure(figsize=(20, 12))
+    
+    # Calculate grid layout
+    n_cols = min(4, K)
+    n_rows = (K + n_cols - 1) // n_cols
+    
+    gs = fig.add_gridspec(n_rows + 1, n_cols, 
+                         height_ratios=[1] * n_rows + [2], 
+                         hspace=0.6, wspace=0.4)
+
+    # Individual Band Plots - Each band gets its own subplot
+    colors = plt.cm.tab10(np.linspace(0, 1, K))
+    band_strengths = np.abs(BcK).mean(axis=1)  # [K] - mean absolute strength per band
+    
+    for k in range(K):
+        row = k // n_cols
+        col = k % n_cols
+        ax_band = fig.add_subplot(gs[row, col])
+        
+        # Plot band
+        ax_band.plot(BcK[k], color=colors[k], linewidth=2, alpha=0.8)
+        ax_band.set_title(f'Band {k}\nStrength: {band_strengths[k]:.3f}', fontsize=11, fontweight='bold', pad=10)
+        ax_band.set_xlabel('Time Steps', fontsize=9)
+        ax_band.set_ylabel('Amplitude', fontsize=9)
+        ax_band.grid(alpha=0.2)
+        
+        # Add weight if provided
+        if w is not None:
+            w_np = _to_np(w[b_idx, c_idx])
+            ax_band.text(0.02, 0.98, f'Weight: {w_np[k]:.3f}', 
+                        transform=ax_band.transAxes, verticalalignment='top', fontsize=8,
+                        bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.7))
+
+    # Total reconstruction plot (spans full width at bottom)
+    ax_total = fig.add_subplot(gs[n_rows, :])
+    
+    # Plot reconstruction
+    time_axis = np.arange(Lp)
+    ax_total.plot(time_axis, recon, 'k-', linewidth=3, label='Reconstruction', alpha=0.9)
+    
+    # Plot original if provided
+    if x_ref is not None:
+        x_ref_np = _to_np(x_ref[b_idx, c_idx])  # [Lp]
+        if stats is not None:
+            x_ref_np = x_ref_np * float(sig_np.squeeze()) + float(mu_np.squeeze())
+        ax_total.plot(time_axis, x_ref_np, 'r--', linewidth=2, label='Original', alpha=0.8)
+        
+        # Calculate reconstruction error
+        recon_mse = np.mean((recon - x_ref_np) ** 2)
+        recon_mae = np.mean(np.abs(recon - x_ref_np))
+        ax_total.text(0.02, 0.98, f'Reconstruction Error:\nMSE: {recon_mse:.4f}\nMAE: {recon_mae:.4f}', 
+                     transform=ax_total.transAxes, verticalalignment='top', fontsize=10,
+                     bbox=dict(boxstyle='round', facecolor='lightgreen', alpha=0.8))
+    
+    ax_total.set_title(f'Band Decomposition and Reconstruction - {side_tag}', 
+                      fontsize=14, fontweight='bold', pad=15)
+    ax_total.set_xlabel('Time Steps', fontsize=12)
+    ax_total.set_ylabel('Value', fontsize=12)
+    ax_total.legend(fontsize=10)
+    ax_total.grid(alpha=0.2)
+    
+    # Save plot
+    filename = f"{side_tag}_{tag}_b{b_idx}_c{c_idx}.png"
+    filepath = os.path.join(save_dir, filename)
+    plt.savefig(filepath, dpi=150, bbox_inches='tight')
+    plt.close()
+
+
+def save_forecast_plot(forecast_out, x_ref=None, original_future=None, 
+                      side_tag="forecast", tag="", b_idx=0, c_idx=0, 
+                      stats=None, save_dir=None):
+    """
+    Plot forecast results.
+    
+    forecast_out: [B,C,pred_len] (forecast output)
+    x_ref:   [B,C,L] (optional, original input for context)
+    original_future: [B,C,pred_len] (optional, ground truth future)
+    """
+    if not _is_master():
+        return
+    
+    if save_dir is None:
+        return
+        
+    _mkdir_once(save_dir)
+    
+    # Convert to numpy
+    forecast_np = _to_np(forecast_out[b_idx, c_idx])  # [pred_len]
+    
+    # Apply denormalization if stats provided
+    if stats is not None:
+        mu_np, sig_np = stats
+        mu_np = _to_np(mu_np[b_idx, c_idx])
+        sig_np = _to_np(sig_np[b_idx, c_idx])
+        forecast_np = forecast_np * float(sig_np.squeeze()) + float(mu_np.squeeze())
+    
+    # Create figure
+    fig, ax = plt.subplots(figsize=(15, 8))
+    
+    # Create time axis
+    pred_len = forecast_np.shape[0]
+    future_time = np.arange(pred_len)
+    
+    # Plot forecast
+    ax.plot(future_time, forecast_np, 'k-', linewidth=3, label='Model Forecast', alpha=0.9)
+    
+    # Plot original future if provided
+    if original_future is not None:
+        original_future_np = _to_np(original_future[b_idx, c_idx])  # [pred_len]
+        if stats is not None:
+            original_future_np = original_future_np * float(sig_np.squeeze()) + float(mu_np.squeeze())
+        ax.plot(future_time, original_future_np, 'g-', linewidth=2, 
+                label='Ground Truth Future', alpha=0.8)
+        
+        # Calculate forecast vs ground truth comparison
+        forecast_vs_gt_mse = np.mean((forecast_np - original_future_np) ** 2)
+        forecast_vs_gt_mae = np.mean(np.abs(forecast_np - original_future_np))
+        ax.text(0.02, 0.98, f'vs Ground Truth:\nMSE: {forecast_vs_gt_mse:.4f}\nMAE: {forecast_vs_gt_mae:.4f}', 
+                transform=ax.transAxes, verticalalignment='top', fontsize=10,
+                bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
+    
+    # Plot context from original input if provided
+    if x_ref is not None:
+        x_ref_np = _to_np(x_ref[b_idx, c_idx])  # [L]
+        if stats is not None:
+            x_ref_np = x_ref_np * float(sig_np.squeeze()) + float(mu_np.squeeze())
+        
+        # Show last part of input as context
+        context_len = min(50, x_ref_np.shape[0])  # Show last 50 points as context
+        context_x = np.arange(-context_len, 0)
+        context_y = x_ref_np[-context_len:]
+        
+        ax.plot(context_x, context_y, 'b-', linewidth=1, alpha=0.6, label='Input Context')
+        ax.axvline(x=0, color='gray', linestyle='--', alpha=0.5)
+    
+    ax.set_title(f'Model Forecast - {side_tag}', fontsize=14, fontweight='bold', pad=15)
+    ax.set_xlabel('Future Time Steps', fontsize=12)
+    ax.set_ylabel('Forecast Value', fontsize=12)
+    ax.legend(fontsize=10)
+    ax.grid(alpha=0.2)
+    
+    # Save plot
+    filename = f"{side_tag}_{tag}_b{b_idx}_c{c_idx}.png"
+    filepath = os.path.join(save_dir, filename)
+    plt.savefig(filepath, dpi=150, bbox_inches='tight')
+    plt.close()
+
+
+def save_bands_plot_with_forecast(bands, x_ref=None,y=None, forecast_out=None, per_band_forecast=None, w=None, meta=None, 
+                                 side_tag="root", tag="", b_idx=0, c_idx=0, max_points=1200, cmap="viridis", 
+                                 original_future=None, stats=None,save_dir=None):
+    """
+    Enhanced plotting function that shows both reconstruction AND forecasting with band contributions.
+    
+    bands:   [B,C,K,Lp]  (aligned at this node's parent length if internal; at root Lp=L)
+    x_ref:   [B,C,Lp] or [B,C,L_local] (optional, to overlay recon vs original)
+    forecast_out: [B,C,pred_len] (optional, final forecast output)
+    per_band_forecast: [B,C,K,pred_len] (optional, per-band forecast contributions)
+    w:       [B,C,K] (optional weights used to mix)
+    meta:    tuple or None (we only use it to annotate overlap region)
+    side_tag:"root","L","R" — for filename clarity
+    tag:     extra label (e.g., f"d{depth}_node{node_id}")
+    """
+    if not _is_master():
+        return
+    _mkdir_once(save_dir)
+
+    B, C, K, Lp = bands.shape
+    b = min(b_idx, B-1); c = min(c_idx, C-1)
+
+    BcK = _to_np(bands[b, c])         # [K,Lp]
+    recon = BcK.sum(0)                # [Lp]
+    
+    # Convert weights to numpy
+    w_np = None
+    if w is not None:
+        w_np = _to_np(w[b, c])        # [K]
+    
+    # Convert forecast data to numpy (optionally invert to original scale if stats provided)
+    forecast_np = _to_np(forecast_out[b, c])  # [pred_len]
+    if stats is not None:
+        mu, sig = stats
+        mu_np = _to_np(mu[b, c])  # [1]
+        sig_np = _to_np(sig[b, c])  # [1]
+        # Invert forecast to original scale: y = y*sig + mu
+        forecast_np = forecast_np * float(sig_np.squeeze()) + float(mu_np.squeeze())
+    per_band_forecast_np = _to_np(per_band_forecast[b, c])  # [K,pred_len]
+
+    # Create figure with focused subplots for band analysis
+    fig = plt.figure(figsize=(28, 20))
+    
+    # Calculate grid layout: individual bands + weights + forecast
+    n_cols = min(6, K)  # Max 6 columns for individual bands
+    n_rows = (K + n_cols - 1) // n_cols  # Ceiling division
+    
+    # Create grid with proper 3-row layout
+    gs = fig.add_gridspec(n_rows + 1, n_cols, 
+                         height_ratios=[1] * n_rows + [1.5], 
+                         hspace=0.6, wspace=0.4)
+
+    # Individual Band Plots - Each band gets its own subplot
+    colors = plt.cm.tab10(np.linspace(0, 1, K))
+    band_strengths = np.abs(BcK).mean(axis=1)  # [K] - mean absolute strength per band
+    
+    for k in range(K):
+        row = k // n_cols
+        col = k % n_cols
+        ax_band = fig.add_subplot(gs[row, col])
+        
+        # Plot individual band
+        ax_band.plot(BcK[k], color=colors[k], linewidth=2, alpha=0.8)
+        ax_band.set_title(f'Band {k}\nStrength: {band_strengths[k]:.3f}', fontsize=11, fontweight='bold', pad=10)
+        ax_band.set_xlabel('Time Steps', fontsize=9)
+        ax_band.set_ylabel('Value', fontsize=9)
+        ax_band.grid(alpha=0.3)
+        ax_band.tick_params(labelsize=8)
+        
+        # Add band characteristics with better positioning
+        band_std = np.std(BcK[k])
+        band_range = np.max(BcK[k]) - np.min(BcK[k])
+        ax_band.text(0.02, 0.95, f'Std: {band_std:.3f}\nRange: {band_range:.3f}', 
+                    transform=ax_band.transAxes, verticalalignment='top', fontsize=8,
+                    bbox=dict(boxstyle='round', facecolor='white', alpha=0.9, pad=0.3))
+
+    # Band Selection Weights (as last subplot in bands grid)
+    if w_np is not None:
+        # Find the last available position in the bands grid
+        last_band_pos = K
+        last_row = last_band_pos // n_cols
+        last_col = last_band_pos % n_cols
+        
+        # If we need to wrap to next row, use the last row
+        if last_row >= n_rows:
+            last_row = n_rows - 1
+            last_col = n_cols - 1
+        
+        axw = fig.add_subplot(gs[last_row, last_col])
+        num_weight_bands = min(K, len(w_np))
+        weight_colors = ['red' if w > 0.5 else 'blue' for w in w_np[:num_weight_bands]]
+        bars = axw.bar(np.arange(num_weight_bands), w_np[:num_weight_bands], width=0.7, color=weight_colors, alpha=0.8)
+        axw.set_title(f'Band Weights\n({side_tag})', fontsize=10, fontweight='bold', pad=8)
+        axw.set_xticks(np.arange(num_weight_bands))
+        axw.set_xlabel('Band Index', fontsize=8)
+        axw.set_ylabel('Weight', fontsize=8)
+        axw.grid(alpha=0.2)
+        axw.tick_params(labelsize=7)
+        
+        # Add weight values with better positioning
+        for i, (bar, w) in enumerate(zip(bars, w_np[:num_weight_bands])):
+            axw.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.01, 
+                    f'{w:.2f}', ha='center', va='bottom', fontsize=7, fontweight='bold')
+
+
+    # Third row: Reconstruction and Forecasting Results (if available)
+    if forecast_np is not None and per_band_forecast_np is not None:
+        # Create three subplots spanning the full width of the bands grid
+        # Calculate proper column spans to ensure we use the full width
+        col_span = max(1, n_cols // 3)  # Ensure at least 1 column per subplot
+        
+        # First subplot: Combined Reconstruction (spans first portion)
+        ax_recon = fig.add_subplot(gs[n_rows, :col_span])
+        ax_recon.plot(recon, 'k-', linewidth=2, label='Combined Reconstruction', alpha=0.9)
+        if x_ref is not None:
+            x_ref_np = _to_np(x_ref[b, c])
+            ax_recon.plot(x_ref_np, 'r--', linewidth=1.5, label='Original Signal', alpha=0.8)
+        ax_recon.set_title(f'Reconstruction\n({side_tag} node)', fontsize=12, fontweight='bold', pad=10)
+        ax_recon.set_xlabel('Time Steps', fontsize=10)
+        ax_recon.set_ylabel('Signal Value', fontsize=10)
+        ax_recon.legend(fontsize=9, loc='upper right')
+        ax_recon.grid(alpha=0.2)
+        ax_recon.tick_params(labelsize=9)
+        
+        # Second subplot: Individual band contributions (spans middle portion)
+        ax_bands = fig.add_subplot(gs[n_rows, col_span:2*col_span])
+        
+        # per_band_forecast_np shape: [K, pred_len] - each band's forecast over future time
+        # forecast_np shape: [pred_len] - total forecast over future time
+        num_forecast_bands = per_band_forecast_np.shape[0]  # Number of bands
+        pred_len = per_band_forecast_np.shape[1]  # Prediction length
+        forecast_colors = plt.cm.tab10(np.linspace(0, 1, num_forecast_bands))
+        
+        # Create future time axis
+        future_time = np.arange(pred_len)
+        
+        # Plot individual band forecast contributions
+        for k in range(num_forecast_bands):
+            ax_bands.plot(future_time, per_band_forecast_np[k], color=forecast_colors[k], 
+                         linewidth=1.5, alpha=0.7, label=f'Band {k}')
+        
+        ax_bands.set_title(f'Individual Band Forecasts - Next {pred_len} Steps', 
+                          fontsize=12, fontweight='bold', pad=10)
+        ax_bands.set_xlabel('Future Time Steps', fontsize=10)
+        ax_bands.set_ylabel('Forecast Value', fontsize=10)
+        ax_bands.legend(bbox_to_anchor=(1.05, 1), loc='upper left', fontsize=9)
+        ax_bands.grid(alpha=0.2)
+        ax_bands.tick_params(labelsize=9)
+        
+        # Third subplot: Total forecast vs Original (spans remaining width)
+        ax_total = fig.add_subplot(gs[n_rows, 2*col_span:])
+        
+        # Plot total forecast
+        ax_total.plot(future_time, forecast_np, 'k-', linewidth=3, label='Model Forecast', alpha=0.9)
+        
+        # Plot baseline forecast for comparison (last value repeat)
+        bf_np = None
+        if x_ref is not None and y is not None:
+            x_ref_np = _to_np(x_ref[b, c])  # [Lp]
+            baseline_forecast = y  # keep as requested
+            # Convert baseline to NumPy [pred_len]
+            try:
+                if isinstance(baseline_forecast, torch.Tensor):
+                    bf = baseline_forecast[b, c] if baseline_forecast.dim() >= 3 else baseline_forecast
+                    bf_np = _to_np(bf)
+                elif isinstance(baseline_forecast, np.ndarray):
+                    bf_np = baseline_forecast
+                else:
+                    bf_np = np.asarray(baseline_forecast)
+
+                # Ensure 1D and match prediction length
+                pred_len = forecast_np.shape[0]
+                bf_np = bf_np.reshape(-1)
+                if bf_np.shape[0] != pred_len:
+                    if bf_np.shape[0] > pred_len:
+                        bf_np = bf_np[-pred_len:]
+                    else:
+                        bf_np = np.pad(bf_np, (0, pred_len - bf_np.shape[0]), mode='edge')
+
+                ax_total.plot(future_time, bf_np, 'r--', linewidth=2, label='Baseline', alpha=0.8)
+                
+                # Calculate forecast vs baseline comparison (use NumPy baseline)
+                forecast_vs_baseline_mse = np.mean((forecast_np - bf_np) ** 2)
+                forecast_vs_baseline_mae = np.mean(np.abs(forecast_np - bf_np))
+                ax_total.text(0.02, 0.98, f'vs Baseline:\nMSE: {forecast_vs_baseline_mse:.4f}\nMAE: {forecast_vs_baseline_mae:.4f}', 
+                             transform=ax_total.transAxes, verticalalignment='top', fontsize=9,
+                             bbox=dict(boxstyle='round', facecolor='lightgreen', alpha=0.8))
+            except Exception as e:
+                print(f"Warning: Could not process baseline forecast: {e}")
+                bf_np = None
+        
+        # Plot original future sequence for comparison (if available)
+        if original_future is not None:
+            original_future_np = _to_np(original_future[b, c])  # [pred_len]
+            ax_total.plot(future_time, original_future_np, 'g-', linewidth=2, 
+                         label='Ground Truth Future', alpha=0.8)
+            
+            # Calculate forecast vs ground truth comparison
+            forecast_vs_gt_mse = np.mean((forecast_np - original_future_np) ** 2)
+            forecast_vs_gt_mae = np.mean(np.abs(forecast_np - original_future_np))
+            ax_total.text(0.02, 0.85, f'vs Ground Truth:\nMSE: {forecast_vs_gt_mse:.4f}\nMAE: {forecast_vs_gt_mae:.4f}', 
+                         transform=ax_total.transAxes, verticalalignment='top', fontsize=9,
+                         bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
+        
+        ax_total.set_title(f'Model Forecast vs Baseline - Next {pred_len} Steps', 
+                          fontsize=12, fontweight='bold', pad=10)
+        ax_total.set_xlabel('Future Time Steps', fontsize=10)
+        ax_total.set_ylabel('Forecast Value', fontsize=10)
+        ax_total.legend(fontsize=9)
+        ax_total.grid(alpha=0.2)
+        ax_total.tick_params(labelsize=9)
+        
+        # Add forecast quality metrics
+        forecast_variance = np.var(forecast_np)
+        forecast_range = np.max(forecast_np) - np.min(forecast_np)
+        forecast_trend = np.polyfit(np.arange(len(forecast_np)), forecast_np, 1)[0]
+        
+        quality_text = f'Quality: Var={forecast_variance:.3f}, Range={forecast_range:.3f}, Trend={forecast_trend:.3f}'
+        ax_total.text(0.5, 0.95, quality_text, transform=ax_total.transAxes, 
+                     ha='center', fontsize=8, fontweight='bold', color='blue',
+                     bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
+
+    # Add overall title
+    fig.suptitle(f'Band Analysis - {side_tag.upper()} Node - {tag}', fontsize=16, fontweight='bold')
+
+    # Save the plot
+    out_path = f"{save_dir}/{side_tag}_{tag}_{side_tag}_B{b}_C{c}_K{K}_L{Lp}.png"
+    plt.savefig(out_path, dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    print(f"[bands] Enhanced forecast plot saved: {out_path}")
+
+
+
+
+def plot_bands_time(x_node, imfs, w=None, y_equal=None, y_weighted=None, y_path=None, title="Bands (time)"):
+    """
+    x_node:     [L]
+    imfs:       [K,L]
+    w:          [K] or None
+    y_equal:    [L] or None
+    y_weighted: [L] or None
+    y_path:     [L] or None
+    """
+    x = x_node.detach().cpu().numpy()
+    bands = imfs.detach().cpu().numpy()        # [K,L]
+    K, L = bands.shape
+
+    fig, axes = plt.subplots(K+1, 1, figsize=(12, 1.5*(K+1)), sharex=True)
+    fig.suptitle(title)
+
+    for k in range(K):
+        axes[k].plot(bands[k], linewidth=0.9)
+        axes[k].set_ylabel(f"band {k}")
+        if w is not None:
+            axes[k].text(0.99, 0.7, f"w={float(w[k]):.3f}", transform=axes[k].transAxes, ha="right")
+
+    axes[K].plot(x, label="x", linewidth=1.2)
+    if y_equal is not None:    axes[K].plot(y_equal.detach().cpu().numpy(),    '--', label="sum(bands)")
+    if y_weighted is not None: axes[K].plot(y_weighted.detach().cpu().numpy(), '--', label="sum(w*bands)")
+    if y_path is not None:     axes[K].plot(y_path.detach().cpu().numpy(),     ':', label="path output")
+    axes[K].legend(loc="upper right")
+    axes[K].set_xlabel("time")
+    plt.tight_layout()
+    plt.show()
+
+
+def plot_energy_and_weights(imfs, w=None, title="Energy & Weights"):
+    bands = imfs.detach()                               # [K,L]
+    energy = (bands**2).mean(dim=-1).cpu().numpy()      # [K]
+    K = energy.shape[0]
+
+    fig, ax = plt.subplots(1, 1, figsize=(8, 3))
+    ax.bar(np.arange(K), energy, alpha=0.6, label="band energy")
+    if w is not None:
+        ax.plot(np.arange(K), w.detach().cpu().numpy(), marker='o', label="router weight")
+    ax.set_title(title)
+    ax.set_xlabel("band id")
+    ax.legend()
+    plt.tight_layout()
+    plt.show()
+
+def plot_fft_bands(imfs, fs=1.0, max_k=8, title="Band spectra"):
+    """
+    imfs: [K,L]
+    fs:   sampling rate (1.0 if unknown)
+    max_k: number of bands to show
+    """
+    K, L = imfs.shape
+    kk = min(K, max_k)
+    freqs = torch.fft.rfftfreq(L, d=1.0/fs).cpu().numpy()
+
+    fig, axes = plt.subplots(kk, 1, figsize=(10, 1.7*kk), sharex=True)
+    if kk == 1: axes = [axes]
+    for i in range(kk):
+        band = imfs[i]
+        spec = torch.fft.rfft(band).abs().cpu().numpy()
+        axes[i].plot(freqs, spec, linewidth=0.9)
+        axes[i].set_ylabel(f"K={i}")
+    axes[-1].set_xlabel("frequency (Hz)")
+    fig.suptitle(title)
+    plt.tight_layout()
+    plt.show()
+
+def recon_checks(x_node, imfs, w=None, y_path=None):
+    x   = x_node
+    y0  = imfs.sum(dim=0)                             # equal-sum recon
+    msg = {}
+    msg["rmse_equal"] = float((y0 - x).pow(2).mean().sqrt())
+
+    if w is not None:
+        y_w = (imfs * w.unsqueeze(-1)).sum(dim=0)
+        msg["rmse_weighted"] = float((y_w - x).pow(2).mean().sqrt())
+    if y_path is not None:
+        msg["rmse_path"] = float((y_path - x).pow(2).mean().sqrt())
+    return msg
+
+def plot_left_right_bands(full_bands_L, full_bands_R, title="Left/Right bands (padded to parent)"):
+    """
+    full_bands_L, full_bands_R: [K,L] already crossfaded into the parent span.
+    """
+    K, L = full_bands_L.shape
+    fig, axes = plt.subplots(2, 1, figsize=(12, 3.5), sharex=True)
+    axes[0].imshow(full_bands_L.cpu().numpy(), aspect='auto', origin='lower')
+    axes[0].set_title("Left bands heatmap (time x band)")
+    axes[1].imshow(full_bands_R.cpu().numpy(), aspect='auto', origin='lower')
+    axes[1].set_title("Right bands heatmap (time x band)")
+    plt.suptitle(title)
+    plt.tight_layout()
+    plt.show()
+
+def plot_forecast_contrib(y_band_pred, title="Forecast contribution per band"):
+    """
+    y_band_pred: [K, H] per-band contribution before summing, for a single (B,C).
+    """
+    K, H = y_band_pred.shape
+    fig, ax = plt.subplots(1,1, figsize=(10,3))
+    im = ax.imshow(y_band_pred.detach().cpu().numpy(), aspect='auto', origin='lower')
+    ax.set_xlabel("horizon t")
+    ax.set_ylabel("band k")
+    ax.set_title(title)
+    fig.colorbar(im, ax=ax)
+    plt.tight_layout()
+    plt.show()
 
 
 # ---- (A) Gaussian DoG in time domain ----

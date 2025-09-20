@@ -140,16 +140,13 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             timeenc = 0 if args.data.embed != 'timeF' else 1
 
             if flag == 'test':
-                shuffle_flag = False; drop_last = True; batch_size = 512
-                shuffle_flag = False; drop_last = False; batch_size = 512
+                shuffle_flag = False; drop_last = False; batch_size = 1024
             else:
                 shuffle_flag = True; drop_last = False; batch_size = args.data.batch_size #args.data.batch_size 
             if flag == "val":
-                shuffle_flag = False; drop_last = False; batch_size = 512
+                shuffle_flag = False; drop_last = False; batch_size = 1024
             else:
                 shuffle_flag = True; drop_last = False; batch_size = args.data.batch_size #args.data.batch_size 
-            if flag == "val":
-                batch_size = 512
             data_set = Data(
                 root_path=args.data.root_path,
                 data_path=args.data.data_path,
@@ -226,10 +223,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         best_val = float("inf")
         max_epochs = getattr(self.args.train, "max_epochs", getattr(self.args, "train_epochs", 1))
         for epoch in range(int(max_epochs)):
-            # Set current epoch for plotting
-            if hasattr(self.model, 'module') and hasattr(self.model.module, 'backbone') and hasattr(self.model.module.backbone, 'tree'):
-                self.model.module.backbone.tree.set_current_epoch(epoch)
-            
+            # Set current epoch for plotting            
             self.model.train()
             epoch_time = time.time()
             train_loss = []
@@ -258,15 +252,16 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             avg_val = self.vali(val_loader, mode=mode)
             print(f"[epoch {epoch}] val_loss={avg_val:.4f}")
             if avg_val < best_val:
-                best_val = avg_val                    
+                best_val = avg_val             
+            early_stopping(avg_val, self.model, self.save_dir)
+            # early_stopping(test_loss, self.model, path)
             test_mse,test_mae = self.test(test_loader, mode=mode)
             print(f"[epoch {epoch}] test_mse={test_mse:.4f}, test_mae={test_mae:.4f}")
             t0 = toc(t0, "validation_time")
-            early_stopping(avg_val, self.model, self.save_dir)
-            # early_stopping(test_loss, self.model, path)
             if early_stopping.early_stop:
                 print("Early stopping")
                 break
+            lr = adjust_learning_rate(optimizer, epoch+1, self.args)
 
         best = self.save_dir / f"best_model.pth"
         torch.save({
@@ -306,7 +301,6 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         
         avg_mse = mse_loss / num_batches if num_batches > 0 else 0.0
         avg_mae = mae_loss / num_batches if num_batches > 0 else 0.0
-        self.model.train()        
         return avg_mse, avg_mae
     
 

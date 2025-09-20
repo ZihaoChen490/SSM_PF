@@ -4,6 +4,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from typing import Optional
 from src.arch.fast_backbone_TD import  TimeSplitBackbone
+
 #from src.arch.fast_backbone_MT import TimeSplitBackboneHMT
 # from src.arch.fast_backbone_DFT import  TimeSplitBackbone
 class god_dynamight(nn.Module):
@@ -58,15 +59,19 @@ class god_dynamight(nn.Module):
             num_features=self.num_features,
             dropout=self.dropout,
             init_skip=self.init_skip,
+            # output_dim=self.output_dim,
+            # residual_block=self.residual_block,
+            # num_residual_blocks=self.num_residual_blocks,
+            # step_emb=self.step_emb
             seq_len=self.seq_len,
             pred_len=self.pred_len,
             tree_depth=2,     # try 2–3 for ETTx
             leaf_kernel=5,
             overlap=8,
-            causal=True,
+            causal=False,
+            save_dir = save_dir,
         )
         self.forecast_fc = nn.Linear(self.seq_len, self.pred_len)
-        self.num_pieces =4
 
 
     def forecast(
@@ -82,6 +87,9 @@ class god_dynamight(nn.Module):
             Returns x_fore: [B, pred_len, input_dim]
             """
             ssm = self.backbone(x,mode="forecast")        # → [B, T, output_dim]
+            # ssm = ssm.permute(0,2,1)                       # → [B, output_dim, T]
+            # ssm = self.forecast_fc(ssm)                    # → [B, output_dim, pred_len]
+            # ssm = ssm.permute(0,2,1)
             return ssm
 
     def reconstruct(
@@ -97,7 +105,7 @@ class god_dynamight(nn.Module):
         """Pretrain forward pass with proper feature extraction and masking"""
         forecast = self.forecast(batch_x)  # Forecast future
         forecast_loss = F.mse_loss(forecast, batch_y, reduction='mean')  # MSE loss for reconstruction
-        # recon = self.reconstruct(batch_x)  # Forecast future
-        # recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
-        loss = forecast_loss # + recon_x_loss 
+        recon = self.reconstruct(batch_x)  # Forecast future
+        recon_x_loss = F.mse_loss(recon, batch_x, reduction='mean')
+        loss = forecast_loss + recon_x_loss 
         return loss

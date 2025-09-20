@@ -55,7 +55,7 @@ train:
   fast_dev_run:           false
   patience:               10         # early‐stop patience
   use_amp:                true
-  lradj:                  type1
+  lradj:                  1
   inverse:                false
   use_dtw:                false
   precision_mode:         float32 # float64

@@ -111,7 +111,7 @@ class TreeBlock(nn.Module):
                     input_dim, input_len, total_level, current_level-1, dropout, enc_hidden, dec_hidden, output_len, K_IMP)
                 self.EMDNet_Tree_right = TreeBlock(
                     input_dim, input_len, total_level, current_level-1, dropout, enc_hidden, dec_hidden, output_len, K_IMP)
-
+    @torch.no_grad()
     def decompose_MCD(self, x):
         x = self.MCD(x)
         return x  # (B, N, K, T)
