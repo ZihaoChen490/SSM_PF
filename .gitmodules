@@ -1,0 +1,6 @@
+[submodule "external/gift-eval"]
+	path = external/gift-eval
+	url = https://github.com/SalesforceAIResearch/gift-eval.git
+[submodule "external/filter-flow"]
+	path = external/filter-flow
+	url = https://github.com/SalesforceAIResearch/filter-flow.git
