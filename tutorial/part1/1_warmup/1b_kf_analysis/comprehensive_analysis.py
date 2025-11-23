@@ -7,6 +7,15 @@ import numpy as np
 import matplotlib.pyplot as plt
 import pandas as pd
 import os
+import sys
+from pathlib import Path
+
+# Add parent directory to path for imports
+project_root = Path(__file__).resolve().parent.parent.parent.parent.parent
+sys.path.insert(0, str(project_root))
+
+# Import kalman_filter from 1a_data_generation
+sys.path.append(str(Path(__file__).parent.parent / "1a_data_generation"))
 from kalman_filter import create_example_lgssm_with_kf
 
 
@@ -38,12 +47,12 @@ def create_comprehensive_analysis():
     """Create comprehensive 4-panel analysis figure"""
     colors = setup_beautiful_style()
     
-    # Create 2x2 layout for 4 panels
-    fig, axes = plt.subplots(2, 2, figsize=(16, 12))
+    # Create 1x4 layout for 4 panels (one row)
+    fig, axes = plt.subplots(1, 4, figsize=(14, 4))
     
     # ==================== Subplot 1: Filtering Optimality Analysis ====================
-    ax1 = axes[0, 0]
-    ax1.set_title('(a) Filtering Optimality', fontsize=16, fontweight='bold')
+    ax1 = axes[0]
+    ax1.set_title('(a) Filtering Optimality', fontsize=13, fontweight='bold')
     
     # Compare KF with suboptimal methods to demonstrate KF's optimality
     ssm, kf = create_example_lgssm_with_kf(n_x=2, n_y=2, n_v=2, n_w=2, seed=42)
@@ -76,10 +85,10 @@ def create_comprehensive_analysis():
     
     bars = ax1.bar(methods, rmse_values, color=colors_list, alpha=0.7)
     
-    ax1.set_ylabel('RMSE', fontsize=18, fontweight='bold')
+    ax1.set_ylabel('RMSE', fontsize=14, fontweight='bold')
     ax1.set_xticks(range(len(methods)))
-    ax1.set_xticklabels(methods, fontsize=16)
-    ax1.tick_params(axis='both', which='major', labelsize=16)
+    ax1.set_xticklabels(methods, fontsize=12)
+    ax1.tick_params(axis='both', which='major', labelsize=12)
     
     # Annotate KF optimality
     ax1.annotate('KF is optimal\n(MVUE property)', 
@@ -89,8 +98,8 @@ def create_comprehensive_analysis():
                 arrowprops=dict(arrowstyle='->', color=colors['blue'], lw=2))
     
     # ==================== Subplot 2: Numerical Robustness ====================
-    ax2 = axes[0, 1]
-    ax2.set_title('(b) Numerical Robustness', fontsize=16, fontweight='bold')
+    ax2 = axes[1]
+    ax2.set_title('(b) Numerical Robustness', fontsize=13, fontweight='bold')
     
     # Generate baseline data
     ssm, kf = create_example_lgssm_with_kf(n_x=4, n_y=2, n_v=2, n_w=2, seed=42)
@@ -115,15 +124,15 @@ def create_comprehensive_analysis():
     ax2.plot(perturbation_levels, rmse_perturbed, 'o-', color=colors['primary'], linewidth=3, markersize=8, label='KF Performance')
     ax2.axhline(y=baseline_rmse, color=colors['green'], linestyle='--', linewidth=2, label='Baseline (no perturbation)')
     
-    ax2.set_xlabel('Perturbation Level', fontsize=18, fontweight='bold')
-    ax2.set_ylabel('RMSE', fontsize=18, fontweight='bold')
-    ax2.tick_params(axis='both', which='major', labelsize=16)
-    ax2.legend(['KF Performance', 'Baseline'], fontsize=14, frameon=False)
+    ax2.set_xlabel('Perturbation Level', fontsize=14, fontweight='bold')
+    ax2.set_ylabel('RMSE', fontsize=14, fontweight='bold')
+    ax2.tick_params(axis='both', which='major', labelsize=12)
+    ax2.legend(['KF Performance', 'Baseline'], fontsize=11, frameon=False)
     ax2.set_xlim(-0.05, 0.55)
     
     # ==================== Subplot 3: KF vs Kalman Recursion ====================
-    ax3 = axes[1, 0]
-    ax3.set_title('(c) KF vs Kalman Recursion', fontsize=16, fontweight='bold')
+    ax3 = axes[2]
+    ax3.set_title('(c) KF vs Kalman Recursion', fontsize=13, fontweight='bold')
     
     # Compare KF implementation with theoretical Kalman recursion
     ssm, kf = create_example_lgssm_with_kf(n_x=2, n_y=2, n_v=2, n_w=2, seed=42)
@@ -169,14 +178,14 @@ def create_comprehensive_analysis():
     ax3.plot(time_steps, mean_diff, 'b-', linewidth=2, label='Mean Difference', alpha=0.8)
     ax3.plot(time_steps, cov_diff, 'r-', linewidth=2, label='Covariance Difference', alpha=0.8)
     
-    ax3.set_xlabel('Time Step', fontsize=18, fontweight='bold')
-    ax3.set_ylabel('Difference Norm', fontsize=18, fontweight='bold')
-    ax3.tick_params(axis='both', which='major', labelsize=16)
-    ax3.legend(['Mean Difference', 'Covariance Difference'], fontsize=14, frameon=False)
+    ax3.set_xlabel('Time Step', fontsize=14, fontweight='bold')
+    ax3.set_ylabel('Difference Norm', fontsize=14, fontweight='bold')
+    ax3.tick_params(axis='both', which='major', labelsize=12)
+    ax3.legend(['Mean Difference', 'Covariance Difference'], fontsize=11, frameon=False)
     
     # ==================== Subplot 4: Condition Number Analysis ====================
-    ax4 = axes[1, 1]
-    ax4.set_title('(d) Condition Number Analysis', fontsize=16, fontweight='bold')
+    ax4 = axes[3]
+    ax4.set_title('(d) Condition Number Analysis', fontsize=13, fontweight='bold')
     
     # Demonstrate Joseph stabilized covariance updates with STRESS TEST
     ssm, kf = create_example_lgssm_with_kf(n_x=8, n_y=4, n_v=4, n_w=3, seed=42)
@@ -304,19 +313,20 @@ def create_comprehensive_analysis():
     ax4.plot(time_steps, [np.log10(k) if np.isfinite(k) else 0 for k in joseph_P_cond], 'g-', linewidth=2, label='Joseph P+ log₁₀(κ)', alpha=0.7)
     ax4.plot(time_steps, [np.log10(k) if np.isfinite(k) else 0 for k in naive_P_cond], 'm--', linewidth=2, label='Naive P+ log₁₀(κ)', alpha=0.7)
     
-    ax4.set_xlabel('Time Step', fontsize=18, fontweight='bold')
-    ax4.set_ylabel('log₁₀(Condition Number)', fontsize=18, fontweight='bold')
-    ax4.tick_params(axis='both', which='major', labelsize=16)
-    ax4.legend(['Joseph S', 'Naive S', 'Joseph P+', 'Naive P+'], fontsize=14, frameon=False)
+    ax4.set_xlabel('Time Step', fontsize=14, fontweight='bold')
+    ax4.set_ylabel('log₁₀(Condition Number)', fontsize=14, fontweight='bold')
+    ax4.tick_params(axis='both', which='major', labelsize=12)
+    ax4.legend(['Joseph S', 'Naive S', 'Joseph P+', 'Naive P+'], fontsize=11, frameon=False)
     
-    # Add average condition numbers to subplot d
+    # Add average condition numbers as text outside the plot area
     avg_joseph_P_log10 = np.mean([np.log10(k) if np.isfinite(k) else 0 for k in joseph_P_cond])
     avg_naive_P_log10 = np.mean([np.log10(k) if np.isfinite(k) else 0 for k in naive_P_cond])
+    improvement = avg_naive_P_log10 - avg_joseph_P_log10
     
-    ax4.text(0.02, 0.98, f'Joseph avg condition number: {avg_joseph_P_log10:.2f}\nNaive avg condition number: {avg_naive_P_log10:.2f}\nJoseph better by: {avg_naive_P_log10 - avg_joseph_P_log10:.2f}', 
-            transform=ax4.transAxes, fontsize=10, fontweight='bold', 
-            bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.9),
-            verticalalignment='top')
+    # Place text outside the plot area (to the right of the plot)
+    ax4.text(1.02, 0.5, f'Joseph: {avg_joseph_P_log10:.2f}\nNaive: {avg_naive_P_log10:.2f}\nBetter: {improvement:.2f}', 
+            transform=ax4.transAxes, fontsize=10, fontweight='bold',
+            verticalalignment='center', horizontalalignment='left')
     
     # Print key results
     print(f"\n=== Joseph vs Naive Performance Comparison ===")
@@ -330,12 +340,13 @@ def create_comprehensive_analysis():
     print(f"Joseph RMSE: {joseph_rmse:.2f}")
     print(f"Naive RMSE: {naive_rmse:.2f}")
     
-    # Adjust layout
-    plt.tight_layout()
+    # Adjust layout - leave extra space on the right for subplot d text
+    plt.tight_layout(rect=[0, 0, 0.98, 1])  # Leave 2% space on the right
     
-    # Save figure
-    output_path = "/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/1b/kf_analysis_4panel_seed42.png"
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    # Save figure - use relative path from project root
+    output_dir = project_root / "docs" / "part1" / "1_warmup" / "1b_kf_analysis"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / "kf_analysis_4panel_seed42.png"
     plt.savefig(output_path, dpi=300, bbox_inches='tight', facecolor='white')
     plt.close()
     
@@ -347,7 +358,7 @@ def create_comprehensive_analysis():
         'Description': ['KF vs Kalman Recursion', 'Robustness Analysis', 'Stress Test Results', 'S & P+ Condition Numbers']
     })
     
-    csv_path = "/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/1b/kf_analysis_metrics_seed42.csv"
+    csv_path = output_dir / "kf_analysis_metrics_seed42.csv"
     metrics_df.to_csv(csv_path, index=False)
     print(f"Generated analysis metrics: {csv_path}")
 

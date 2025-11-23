@@ -42,9 +42,13 @@ def calculate_metrics(y_true, y_pred, name=""):
     mape = np.mean(np.abs((y_true_clean - y_pred_clean) / (y_true_clean + 1e-8))) * 100
     
     # R² (Coefficient of Determination)
+    # Clamp to [0, 1] to avoid negative values (which indicate worse than mean)
     ss_res = np.sum((y_true_clean - y_pred_clean)**2)
     ss_tot = np.sum((y_true_clean - np.mean(y_true_clean))**2)
-    r2 = 1 - (ss_res / (ss_tot + 1e-8))
+    if ss_tot > 1e-10:  # Only compute if variance exists
+        r2 = max(0.0, min(1.0, 1 - (ss_res / ss_tot)))
+    else:
+        r2 = 0.0  # No variance in true values
     
     # Correlation coefficient
     corr = np.corrcoef(y_true_clean, y_pred_clean)[0, 1] if len(y_true_clean) > 1 else 0
@@ -232,90 +236,135 @@ def create_comprehensive_2d_analysis():
     except Exception as e:
         print(f"RB PF failed: {e}")
     
-    # Create comprehensive visualization
-    fig, axes = plt.subplots(2, 3, figsize=(20, 12))
-    
-    # (a) Runtime comparison
+    # Create comprehensive visualization: 5 metrics, each with SV and RB combined
     if performance_data:
         df = pd.DataFrame(performance_data)
-        sv_data = df[df['Model'] == 'SV']
-        rb_data = df[df['Model'] == 'RB']
+        sv_data = df[df['Model'] == 'SV'].reset_index(drop=True)
+        rb_data = df[df['Model'] == 'RB'].reset_index(drop=True)
         
-        x_pos = np.arange(len(sv_data))
-        axes[0, 0].bar(x_pos, sv_data['Runtime(s)'], alpha=0.7, color=['red', 'blue', 'green'])
-        axes[0, 0].set_title('(a) SV Model: Runtime Comparison', fontweight='bold', fontsize=14)
-        axes[0, 0].set_xlabel('Filter Type', fontsize=12)
-        axes[0, 0].set_ylabel('Runtime (seconds)', fontsize=12)
-        axes[0, 0].set_xticks(x_pos)
-        axes[0, 0].set_xticklabels(sv_data['Filter'])
-        axes[0, 0].tick_params(labelsize=11)
+        filters = ['EKF', 'UKF', 'PF']
+        colors = {'EKF': '#E74C3C', 'UKF': '#3498DB', 'PF': '#2ECC71'}
         
-        x_pos = np.arange(len(rb_data))
-        axes[0, 1].bar(x_pos, rb_data['Runtime(s)'], alpha=0.7, color=['red', 'blue', 'green'])
-        axes[0, 1].set_title('(b) RB Model: Runtime Comparison', fontweight='bold', fontsize=14)
-        axes[0, 1].set_xlabel('Filter Type', fontsize=12)
-        axes[0, 1].set_ylabel('Runtime (seconds)', fontsize=12)
-        axes[0, 1].set_xticks(x_pos)
-        axes[0, 1].set_xticklabels(rb_data['Filter'])
-        axes[0, 1].tick_params(labelsize=11)
+        # Create figure with 1 row, 5 columns (one for each metric)
+        fig, axes = plt.subplots(1, 5, figsize=(18, 4))
+        fig.suptitle('Performance Comparison: SV vs RB Models', fontsize=14, fontweight='bold', y=1.02)
         
-        # (c) Memory usage comparison
-        x_pos = np.arange(len(sv_data))
-        axes[0, 2].bar(x_pos, sv_data['Memory(MB)'], alpha=0.7, color=['red', 'blue', 'green'])
-        axes[0, 2].set_title('(c) SV Model: Memory Usage', fontweight='bold', fontsize=14)
-        axes[0, 2].set_xlabel('Filter Type', fontsize=12)
-        axes[0, 2].set_ylabel('Memory (MB)', fontsize=12)
-        axes[0, 2].set_xticks(x_pos)
-        axes[0, 2].set_xticklabels(sv_data['Filter'])
-        axes[0, 2].tick_params(labelsize=11)
+        # 1. Runtime
+        ax1 = axes[0]
+        x_pos = np.arange(len(filters))
+        width = 0.35
+        sv_runtime = [sv_data[sv_data['Filter']==f]['Runtime(s)'].values[0] if len(sv_data[sv_data['Filter']==f]) > 0 else 0 for f in filters]
+        rb_runtime = [rb_data[rb_data['Filter']==f]['Runtime(s)'].values[0] if len(rb_data[rb_data['Filter']==f]) > 0 else 0 for f in filters]
         
-        # (d) Accuracy comparison (RMSE)
-        x_pos = np.arange(len(sv_data))
-        axes[1, 0].bar(x_pos, sv_data['RMSE'], alpha=0.7, color=['red', 'blue', 'green'])
-        axes[1, 0].set_title('(d) SV Model: RMSE Comparison', fontweight='bold', fontsize=14)
-        axes[1, 0].set_xlabel('Filter Type', fontsize=12)
-        axes[1, 0].set_ylabel('RMSE', fontsize=12)
-        axes[1, 0].set_xticks(x_pos)
-        axes[1, 0].set_xticklabels(sv_data['Filter'])
-        axes[1, 0].tick_params(labelsize=11)
+        bars1 = ax1.bar(x_pos - width/2, sv_runtime, width, alpha=0.8, label='SV', color='#E67E22')
+        bars2 = ax1.bar(x_pos + width/2, rb_runtime, width, alpha=0.8, label='RB', color='#9B59B6')
+        ax1.set_title('Runtime', fontweight='bold', fontsize=14)
+        ax1.set_ylabel('Time (seconds)', fontsize=13)
+        ax1.set_xticks(x_pos)
+        ax1.set_xticklabels(filters, fontsize=12)
+        ax1.tick_params(axis='y', labelsize=12)
+        ax1.legend(fontsize=11)
+        ax1.grid(axis='y', alpha=0.3, linestyle='--')
+        for bars in [bars1, bars2]:
+            for bar in bars:
+                height = bar.get_height()
+                if height > 0:
+                    ax1.text(bar.get_x() + bar.get_width()/2, height,
+                            f'{height:.3f}', ha='center', va='bottom', fontsize=8, fontweight='bold')
         
-        # (e) R² comparison
-        x_pos = np.arange(len(sv_data))
-        axes[1, 1].bar(x_pos, sv_data['R²'], alpha=0.7, color=['red', 'blue', 'green'])
-        axes[1, 1].set_title('(e) SV Model: R² Comparison', fontweight='bold', fontsize=14)
-        axes[1, 1].set_xlabel('Filter Type', fontsize=12)
-        axes[1, 1].set_ylabel('R² Score', fontsize=12)
-        axes[1, 1].set_xticks(x_pos)
-        axes[1, 1].set_xticklabels(sv_data['Filter'])
-        axes[1, 1].tick_params(labelsize=11)
+        # 2. Memory (log scale)
+        ax2 = axes[1]
+        sv_mem = [sv_data[sv_data['Filter']==f]['Memory(MB)'].values[0] if len(sv_data[sv_data['Filter']==f]) > 0 else 0 for f in filters]
+        rb_mem = [rb_data[rb_data['Filter']==f]['Memory(MB)'].values[0] if len(rb_data[rb_data['Filter']==f]) > 0 else 0 for f in filters]
         
-        # (f) Performance summary table
-        axes[1, 2].axis('off')
-        table_data = []
-        for _, row in df.iterrows():
-            table_data.append([
-                f"{row['Model']}_{row['Filter']}",
-                f"{row['RMSE']:.4f}",
-                f"{row['MAE']:.4f}",
-                f"{row['R²']:.4f}",
-                f"{row['Runtime(s)']:.3f}",
-                f"{row['Memory(MB)']:.1f}"
-            ])
+        bars1 = ax2.bar(x_pos - width/2, sv_mem, width, alpha=0.8, label='SV', color='#E67E22')
+        bars2 = ax2.bar(x_pos + width/2, rb_mem, width, alpha=0.8, label='RB', color='#9B59B6')
+        ax2.set_title('Memory Usage', fontweight='bold', fontsize=14)
+        ax2.set_ylabel('Memory (MB)', fontsize=13)
+        ax2.set_yscale('log')
+        ax2.set_xticks(x_pos)
+        ax2.set_xticklabels(filters, fontsize=12)
+        ax2.tick_params(axis='y', labelsize=12)
+        ax2.legend(fontsize=11)
+        ax2.grid(axis='y', alpha=0.3, linestyle='--', which='both')
+        for bars in [bars1, bars2]:
+            for bar in bars:
+                height = bar.get_height()
+                if height > 0:
+                    ax2.text(bar.get_x() + bar.get_width()/2, height,
+                            f'{height:.1f}', ha='center', va='bottom', fontsize=8, fontweight='bold')
         
-        table = axes[1, 2].table(cellText=table_data,
-                                colLabels=['Filter', 'RMSE', 'MAE', 'R²', 'Runtime(s)', 'Memory(MB)'],
-                                cellLoc='center', loc='center')
-        table.auto_set_font_size(False)
-        table.set_fontsize(10)
-        table.scale(1, 1.5)
-        axes[1, 2].set_title('(f) Performance Summary', fontweight='bold', fontsize=14)
+        # 3. RMSE
+        ax3 = axes[2]
+        sv_rmse = [sv_data[sv_data['Filter']==f]['RMSE'].values[0] if len(sv_data[sv_data['Filter']==f]) > 0 else 0 for f in filters]
+        rb_rmse = [rb_data[rb_data['Filter']==f]['RMSE'].values[0] if len(rb_data[rb_data['Filter']==f]) > 0 else 0 for f in filters]
+        
+        bars1 = ax3.bar(x_pos - width/2, sv_rmse, width, alpha=0.8, label='SV', color='#E67E22')
+        bars2 = ax3.bar(x_pos + width/2, rb_rmse, width, alpha=0.8, label='RB', color='#9B59B6')
+        ax3.set_title('RMSE', fontweight='bold', fontsize=14)
+        ax3.set_ylabel('RMSE', fontsize=13)
+        ax3.set_xticks(x_pos)
+        ax3.set_xticklabels(filters, fontsize=12)
+        ax3.tick_params(axis='y', labelsize=12)
+        ax3.legend(fontsize=11)
+        ax3.grid(axis='y', alpha=0.3, linestyle='--')
+        for bars in [bars1, bars2]:
+            for bar in bars:
+                height = bar.get_height()
+                if height > 0:
+                    ax3.text(bar.get_x() + bar.get_width()/2, height,
+                            f'{height:.4f}', ha='center', va='bottom', fontsize=8, fontweight='bold')
+        
+        # 4. MAE
+        ax4 = axes[3]
+        sv_mae = [sv_data[sv_data['Filter']==f]['MAE'].values[0] if len(sv_data[sv_data['Filter']==f]) > 0 else 0 for f in filters]
+        rb_mae = [rb_data[rb_data['Filter']==f]['MAE'].values[0] if len(rb_data[rb_data['Filter']==f]) > 0 else 0 for f in filters]
+        
+        bars1 = ax4.bar(x_pos - width/2, sv_mae, width, alpha=0.8, label='SV', color='#E67E22')
+        bars2 = ax4.bar(x_pos + width/2, rb_mae, width, alpha=0.8, label='RB', color='#9B59B6')
+        ax4.set_title('MAE', fontweight='bold', fontsize=14)
+        ax4.set_ylabel('MAE', fontsize=13)
+        ax4.set_xticks(x_pos)
+        ax4.set_xticklabels(filters, fontsize=12)
+        ax4.tick_params(axis='y', labelsize=12)
+        ax4.legend(fontsize=11)
+        ax4.grid(axis='y', alpha=0.3, linestyle='--')
+        for bars in [bars1, bars2]:
+            for bar in bars:
+                height = bar.get_height()
+                if height > 0:
+                    ax4.text(bar.get_x() + bar.get_width()/2, height,
+                            f'{height:.4f}', ha='center', va='bottom', fontsize=8, fontweight='bold')
+        
+        # 5. R²
+        ax5 = axes[4]
+        sv_r2 = [sv_data[sv_data['Filter']==f]['R²'].values[0] if len(sv_data[sv_data['Filter']==f]) > 0 else 0 for f in filters]
+        rb_r2 = [rb_data[rb_data['Filter']==f]['R²'].values[0] if len(rb_data[rb_data['Filter']==f]) > 0 else 0 for f in filters]
+        
+        bars1 = ax5.bar(x_pos - width/2, sv_r2, width, alpha=0.8, label='SV', color='#E67E22')
+        bars2 = ax5.bar(x_pos + width/2, rb_r2, width, alpha=0.8, label='RB', color='#9B59B6')
+        ax5.set_title('R² Score', fontweight='bold', fontsize=14)
+        ax5.set_ylabel('R² Score', fontsize=13)
+        ax5.set_ylim([0, 1.1])
+        ax5.set_xticks(x_pos)
+        ax5.set_xticklabels(filters, fontsize=12)
+        ax5.tick_params(axis='y', labelsize=12)
+        ax5.legend(fontsize=11)
+        ax5.grid(axis='y', alpha=0.3, linestyle='--')
+        for bars in [bars1, bars2]:
+            for bar in bars:
+                height = bar.get_height()
+                if height > 0:
+                    ax5.text(bar.get_x() + bar.get_width()/2, height,
+                            f'{height:.4f}', ha='center', va='bottom', fontsize=8, fontweight='bold')
     
     plt.tight_layout()
     
     # Save results
-    output_dir = "/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/1_warmup/2d_performance"
-    os.makedirs(output_dir, exist_ok=True)
-    output_path = os.path.join(output_dir, "comprehensive_2d_analysis.png")
+    project_root = Path(__file__).resolve().parents[4]  # Navigate to SSM_PF root
+    output_dir = project_root / "docs" / "part1" / "1_warmup" / "2d_performance"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / "comprehensive_2d_analysis.png"
     fig.savefig(output_path, dpi=300, bbox_inches='tight')
     print(f"✅ Comprehensive 2d analysis saved to: {output_path}")
     

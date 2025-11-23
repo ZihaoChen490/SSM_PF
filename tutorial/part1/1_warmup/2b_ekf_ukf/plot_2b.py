@@ -216,6 +216,100 @@ def ukf_range_bearing(x_prev: np.ndarray, P_prev: np.ndarray, z_obs: np.ndarray,
     
     return x_new, P_new
 
+def sv_ekf(y_obs: np.ndarray, phi: float, sigma: float, beta: float) -> np.ndarray:
+    """Run EKF on SV model for full sequence using ekf_doucet09_sv"""
+    T = len(y_obs)
+    h_filt = np.zeros(T)
+    P_filt = np.zeros(T)
+    
+    # Initialize
+    h_filt[0] = 0.0
+    P_filt[0] = sigma**2 / (1 - phi**2)
+    
+    # Run filter using single-step function
+    for t in range(1, T):
+        h_filt[t], P_filt[t] = ekf_doucet09_sv(
+            h_filt[t-1], P_filt[t-1], y_obs[t], phi, sigma, beta
+        )
+    
+    return h_filt
+
+
+def sv_ukf(y_obs: np.ndarray, phi: float, sigma: float, beta: float) -> np.ndarray:
+    """Run UKF on SV model for full sequence using ukf_doucet09_sv"""
+    T = len(y_obs)
+    h_filt = np.zeros(T)
+    P_filt = np.zeros(T)
+    
+    # Initialize
+    h_filt[0] = 0.0
+    P_filt[0] = sigma**2 / (1 - phi**2)
+    
+    # Run filter using single-step function
+    for t in range(1, T):
+        h_filt[t], P_filt[t] = ukf_doucet09_sv(
+            h_filt[t-1], P_filt[t-1], y_obs[t], phi, sigma, beta
+        )
+    
+    return h_filt
+
+
+def rb_ekf(observations: np.ndarray, dt: float, process_noise: float,
+           obs_noise: float, sensor_pos: tuple) -> np.ndarray:
+    """Run EKF on Range-Bearing model for full sequence using ekf_range_bearing"""
+    T = len(observations)
+    x_filt = np.zeros((T, 4))
+    P_filt = np.zeros((T, 4, 4))
+    
+    # Initialize (use first observation to initialize position estimate)
+    if T > 0:
+        range_obs, bearing_obs = observations[0]
+        x_s, y_s = sensor_pos
+        x_filt[0] = np.array([
+            x_s + range_obs * np.cos(bearing_obs),
+            y_s + range_obs * np.sin(bearing_obs),
+            0.5, 0.3  # Initial velocities
+        ])
+        P_filt[0] = np.eye(4) * 1.0
+    
+    # Run filter using single-step function
+    for t in range(1, T):
+        x_filt[t], P_filt[t] = ekf_range_bearing(
+            x_filt[t-1], P_filt[t-1], observations[t],
+            dt, process_noise, obs_noise, sensor_pos
+        )
+    
+    return x_filt
+
+
+def rb_ukf(observations: np.ndarray, dt: float, process_noise: float,
+           obs_noise: float, sensor_pos: tuple) -> np.ndarray:
+    """Run UKF on Range-Bearing model for full sequence using ukf_range_bearing"""
+    T = len(observations)
+    x_filt = np.zeros((T, 4))
+    P_filt = np.zeros((T, 4, 4))
+    
+    # Initialize (use first observation to initialize position estimate)
+    if T > 0:
+        range_obs, bearing_obs = observations[0]
+        x_s, y_s = sensor_pos
+        x_filt[0] = np.array([
+            x_s + range_obs * np.cos(bearing_obs),
+            y_s + range_obs * np.sin(bearing_obs),
+            0.5, 0.3  # Initial velocities
+        ])
+        P_filt[0] = np.eye(4) * 1.0
+    
+    # Run filter using single-step function
+    for t in range(1, T):
+        x_filt[t], P_filt[t] = ukf_range_bearing(
+            x_filt[t-1], P_filt[t-1], observations[t],
+            dt, process_noise, obs_noise, sensor_pos
+        )
+    
+    return x_filt
+
+
 def visualize_sigma_points():
     """Visualize sigma point selection for UKF"""
     # Example: 1D state with sigma points
@@ -296,31 +390,31 @@ def create_2b_plot():
     # Get sigma points for visualization
     sigma_points, weights_m, weights_c, lambda_param = visualize_sigma_points()
     
-    # Create figure
-    fig, axes = plt.subplots(2, 3, figsize=(18, 12))
+    # Create figure with 1x6 subplots (single row)
+    fig, axes = plt.subplots(1, 6, figsize=(16, 4))
     t_sv = np.arange(T_sv)
     t_rb = np.arange(T_rb)
     
     # (a) SV: State estimation
-    axes[0, 0].plot(t_sv, h_sv, 'k-', linewidth=2, label='True h_t', alpha=0.8)
-    axes[0, 0].plot(t_sv, h_ekf_sv, 'r--', linewidth=2, label='EKF', alpha=0.8)
-    axes[0, 0].plot(t_sv, h_ukf_sv, 'b:', linewidth=2, label='UKF', alpha=0.8)
-    axes[0, 0].set_title('(a) SV: EKF vs UKF\nState Estimation Comparison', fontweight='bold', fontsize=16)
-    axes[0, 0].set_xlabel('Time', fontsize=14)
-    axes[0, 0].set_ylabel('h_t (log-volatility)', fontsize=14)
-    axes[0, 0].legend(fontsize=12, frameon=False)
-    axes[0, 0].tick_params(labelsize=12)
+    axes[0].plot(t_sv, h_sv, 'b-', linewidth=2, label='True h_t', alpha=0.8)  # Blue to match plot_2a
+    axes[0].plot(t_sv, h_ekf_sv, color='#FF69B4', linestyle='--', linewidth=2, label='EKF', alpha=0.8)  # Pink
+    axes[0].plot(t_sv, h_ukf_sv, color='#87CEEB', linestyle=':', linewidth=2, label='UKF', alpha=0.8)  # Sky blue
+    axes[0].set_title('(a) SV: EKF vs UKF', fontweight='bold', fontsize=16)
+    axes[0].set_xlabel('Time', fontsize=12, fontweight='bold')
+    axes[0].set_ylabel('h_t', fontsize=12, fontweight='bold')
+    axes[0].legend(fontsize=12, frameon=False, prop={'weight': 'bold'})
+    axes[0].tick_params(labelsize=12)
     
     # (b) SV: Estimation errors
     ekf_error_sv = np.abs(h_ekf_sv - h_sv)
     ukf_error_sv = np.abs(h_ukf_sv - h_sv)
-    axes[0, 1].plot(t_sv, ekf_error_sv, 'r-', linewidth=2, label='EKF Error', alpha=0.8)
-    axes[0, 1].plot(t_sv, ukf_error_sv, 'b-', linewidth=2, label='UKF Error', alpha=0.8)
-    axes[0, 1].set_title('(b) SV: Estimation Error\nEKF vs UKF Performance', fontweight='bold', fontsize=16)
-    axes[0, 1].set_xlabel('Time', fontsize=14)
-    axes[0, 1].set_ylabel('Absolute Error', fontsize=14)
-    axes[0, 1].legend(fontsize=12, frameon=False)
-    axes[0, 1].tick_params(labelsize=12)
+    axes[1].plot(t_sv, ekf_error_sv, color='#FF69B4', linewidth=2, label='EKF Error', alpha=0.8)  # Pink
+    axes[1].plot(t_sv, ukf_error_sv, color='#87CEEB', linewidth=2, label='UKF Error', alpha=0.8)  # Sky blue
+    axes[1].set_title('(b) SV: Error', fontweight='bold', fontsize=16)
+    axes[1].set_xlabel('Time', fontsize=12, fontweight='bold')
+    axes[1].set_ylabel('Absolute Error', fontsize=12, fontweight='bold')
+    axes[1].legend(fontsize=12, frameon=False, prop={'weight': 'bold'})
+    axes[1].tick_params(labelsize=12)
     
     # (c) SV: Linearization vs Sigma Points
     x_range = np.linspace(-3, 3, 100)
@@ -332,62 +426,63 @@ def create_2b_plot():
     dy_dx = 0.5 * np.exp(x_linear / 2)  # Derivative at x=0
     linear_approx = y_linear + dy_dx * (x_range - x_linear)
     
-    axes[0, 2].plot(x_range, y_range, 'k-', linewidth=3, label='True: exp(x/2)', alpha=0.8)
-    axes[0, 2].plot(x_range, linear_approx, 'r--', linewidth=2, label='EKF Linearization', alpha=0.8)
-    axes[0, 2].scatter(sigma_points, np.exp(sigma_points / 2), color='blue', s=100, 
-                       label='UKF Sigma Points', zorder=5, alpha=0.8)
-    axes[0, 2].scatter(0, np.exp(0 / 2), color='red', s=150, marker='s', 
-                       label='Linearization Point', zorder=5, alpha=0.8)
-    axes[0, 2].set_title('(c) Linearization Accuracy Limits\nEKF vs UKF Approach', fontweight='bold', fontsize=16)
-    axes[0, 2].set_xlabel('State x', fontsize=14)
-    axes[0, 2].set_ylabel('Observation y', fontsize=14)
-    axes[0, 2].legend(fontsize=12, frameon=False)
-    axes[0, 2].tick_params(labelsize=12)
+    # True function is exp(x/2) because SV observation model: y = beta * exp(h/2) * epsilon
+    axes[2].plot(x_range, y_range, 'b-', linewidth=3, label='True', alpha=0.8)  # Blue to match plot_2a
+    axes[2].plot(x_range, linear_approx, color='#FF69B4', linestyle='--', linewidth=2, label='EKF', alpha=0.8)  # Pink
+    axes[2].scatter(sigma_points, np.exp(sigma_points / 2), color='#87CEEB', s=100, 
+                       label='UKF', zorder=5, alpha=0.8)  # Sky blue
+    axes[2].scatter(0, np.exp(0 / 2), color='#FF69B4', s=150, marker='s', 
+                       label='EKF Point', zorder=5, alpha=0.8)  # Pink
+    axes[2].set_title('(c) Linearization', fontweight='bold', fontsize=16)
+    axes[2].set_xlabel('State x', fontsize=12, fontweight='bold')
+    axes[2].set_ylabel('Observation y', fontsize=12, fontweight='bold')
+    axes[2].legend(fontsize=12, frameon=False, prop={'weight': 'bold'})
+    axes[2].tick_params(labelsize=12)
     
     # (d) RB: 2D trajectory
-    axes[1, 0].plot(states_rb[:, 0], states_rb[:, 1], 'k-', linewidth=3, label='True trajectory', alpha=0.8)
-    axes[1, 0].plot(x_ekf_rb[:, 0], x_ekf_rb[:, 1], 'r--', linewidth=2, label='EKF', alpha=0.8)
-    axes[1, 0].plot(x_ukf_rb[:, 0], x_ukf_rb[:, 1], 'b:', linewidth=2, label='UKF', alpha=0.8)
-    axes[1, 0].scatter(params_rb['sensor_pos'][0], params_rb['sensor_pos'][1], color='red', s=100, marker='s', 
-                       label='Sensor', zorder=5)
-    axes[1, 0].set_title('(d) RB: 2D Trajectory\nEKF vs UKF Tracking', fontweight='bold', fontsize=16)
-    axes[1, 0].set_xlabel('X position', fontsize=14)
-    axes[1, 0].set_ylabel('Y position', fontsize=14)
-    axes[1, 0].legend(fontsize=12, frameon=False)
-    axes[1, 0].tick_params(labelsize=12)
-    axes[1, 0].axis('equal')
+    axes[3].plot(states_rb[:, 0], states_rb[:, 1], 'b-', linewidth=3, label='True trajectory', alpha=0.8)  # Blue to match plot_2a
+    axes[3].plot(x_ekf_rb[:, 0], x_ekf_rb[:, 1], color='#FF69B4', linestyle='--', linewidth=2, label='EKF', alpha=0.8)  # Pink
+    axes[3].plot(x_ukf_rb[:, 0], x_ukf_rb[:, 1], color='#87CEEB', linestyle=':', linewidth=2, label='UKF', alpha=0.8)  # Sky blue
+    axes[3].scatter(params_rb['sensor_pos'][0], params_rb['sensor_pos'][1], color='#FF69B4', s=100, marker='s', 
+                       label='Sensor', zorder=5)  # Pink
+    axes[3].set_title('(d) RB: Trajectory', fontweight='bold', fontsize=16)
+    axes[3].set_xlabel('X position', fontsize=12, fontweight='bold')
+    axes[3].set_ylabel('Y position', fontsize=12, fontweight='bold')
+    axes[3].legend(fontsize=12, frameon=False, prop={'weight': 'bold'})
+    axes[3].tick_params(labelsize=12)
+    axes[3].axis('equal')
     
     # (e) RB: Position errors
     ekf_pos_error = np.sqrt((x_ekf_rb[:, 0] - states_rb[:, 0])**2 + 
                            (x_ekf_rb[:, 1] - states_rb[:, 1])**2)
     ukf_pos_error = np.sqrt((x_ukf_rb[:, 0] - states_rb[:, 0])**2 + 
                            (x_ukf_rb[:, 1] - states_rb[:, 1])**2)
-    axes[1, 1].plot(t_rb, ekf_pos_error, 'r-', linewidth=2, label='EKF Error', alpha=0.8)
-    axes[1, 1].plot(t_rb, ukf_pos_error, 'b-', linewidth=2, label='UKF Error', alpha=0.8)
-    axes[1, 1].set_title('(e) RB: Position Error\nTracking Accuracy', fontweight='bold', fontsize=16)
-    axes[1, 1].set_xlabel('Time', fontsize=14)
-    axes[1, 1].set_ylabel('Position Error', fontsize=14)
-    axes[1, 1].legend(fontsize=12, frameon=False)
-    axes[1, 1].tick_params(labelsize=12)
+    axes[4].plot(t_rb, ekf_pos_error, color='#FF69B4', linewidth=2, label='EKF Error', alpha=0.8)  # Pink
+    axes[4].plot(t_rb, ukf_pos_error, color='#87CEEB', linewidth=2, label='UKF Error', alpha=0.8)  # Sky blue
+    axes[4].set_title('(e) RB: Error', fontweight='bold', fontsize=16)
+    axes[4].set_xlabel('Time', fontsize=12, fontweight='bold')
+    axes[4].set_ylabel('Position Error', fontsize=12, fontweight='bold')
+    axes[4].legend(fontsize=12, frameon=False, prop={'weight': 'bold'})
+    axes[4].tick_params(labelsize=12)
     
     # (f) RB: Linearization vs Sigma Points in 2D
-    # Create a grid for range-bearing function
-    x_grid = np.linspace(5, 15, 20)
-    y_grid = np.linspace(0, 10, 20)
+    # Create a grid for range-bearing function with much expanded range for better visibility
+    x_grid = np.linspace(-5, 25, 30)
+    y_grid = np.linspace(-5, 15, 20)
     X, Y = np.meshgrid(x_grid, y_grid)
     R = np.sqrt(X**2 + Y**2)
     B = np.arctan2(Y, X)
     
     # Show true nonlinear functions
-    axes[1, 2].contour(X, Y, R, levels=8, colors='gray', alpha=0.6, linestyles='-')
-    axes[1, 2].contour(X, Y, B, levels=8, colors='gray', alpha=0.6, linestyles='--')
+    axes[5].contour(X, Y, R, levels=8, colors='gray', alpha=0.6, linestyles='-')
+    axes[5].contour(X, Y, B, levels=8, colors='gray', alpha=0.6, linestyles='--')
     
-    # Example sigma points for 2D state (showing why more points needed for 4D)
+    # Example sigma points for 2D state with wider spread
     x_mean = np.array([10, 5])
-    P = np.array([[1, 0], [0, 1]])
+    P = np.array([[4, 0], [0, 3]])  # Further increased covariance to spread sigma points more
     n = 2
-    alpha = 0.3  # Smaller alpha for better distribution
-    kappa = 1    # Non-zero kappa for better sampling
+    alpha = 0.6  # Further increased alpha for better distribution
+    kappa = 3    # Further increased kappa for better sampling
     lambda_param = alpha**2 * (n + kappa) - n
     
     # Generate 2D sigma points (2n+1 = 5 points)
@@ -411,33 +506,40 @@ def create_2b_plot():
     db_dx = -y_lin / (x_lin**2 + y_lin**2)
     db_dy = x_lin / (x_lin**2 + y_lin**2)
     
-    # Linear approximation lines
-    dx = 2
-    dy = 2
+    # Linear approximation lines with expanded range
+    dx = 6
+    dy = 5
     x_linear_range = np.linspace(x_lin - dx, x_lin + dx, 10)
     y_linear_range = np.linspace(y_lin - dy, y_lin + dy, 10)
     
     # Show linearization region
-    axes[1, 2].plot([x_lin - dx, x_lin + dx], [y_lin, y_lin], 'r--', linewidth=2, alpha=0.8)
-    axes[1, 2].plot([x_lin, x_lin], [y_lin - dy, y_lin + dy], 'r--', linewidth=2, alpha=0.8)
+    axes[5].plot([x_lin - dx, x_lin + dx], [y_lin, y_lin], color='#FF69B4', linestyle='--', linewidth=2, alpha=0.8)  # Pink
+    axes[5].plot([x_lin, x_lin], [y_lin - dy, y_lin + dy], color='#FF69B4', linestyle='--', linewidth=2, alpha=0.8)  # Pink
     
-    axes[1, 2].scatter(sigma_2d[:, 0], sigma_2d[:, 1], color='blue', s=100,
-                       label='UKF Sigma Points', zorder=5, alpha=0.8)
-    axes[1, 2].scatter(x_mean[0], x_mean[1], color='red', s=150, marker='s',
-                       label='EKF Linearization Point', zorder=5, alpha=0.8)
-    axes[1, 2].set_title('(f) Linearization Limits in 2D\nEKF vs UKF Range-Bearing', fontweight='bold', fontsize=16)
-    axes[1, 2].set_xlabel('X position', fontsize=14)
-    axes[1, 2].set_ylabel('Y position', fontsize=14)
-    axes[1, 2].legend(fontsize=12, frameon=False)
-    axes[1, 2].tick_params(labelsize=12)
+    axes[5].scatter(sigma_2d[:, 0], sigma_2d[:, 1], color='#87CEEB', s=120,
+                       label='UKF', zorder=5, alpha=0.8)  # Sky blue, larger size
+    axes[5].scatter(x_mean[0], x_mean[1], color='#FF69B4', s=180, marker='s',
+                       label='EKF', zorder=5, alpha=0.8)  # Pink, larger size
+    
+    # Set much expanded axis limits to make sigma points and linearization point clearly visible
+    axes[5].set_xlim(-5, 25)  # Much wider x-axis range
+    axes[5].set_ylim(-5, 15)
+    axes[5].set_title('(f) Linearization 2D', fontweight='bold', fontsize=16)
+    axes[5].set_xlabel('X position', fontsize=12, fontweight='bold')
+    axes[5].set_ylabel('Y position', fontsize=12, fontweight='bold')
+    # Make x-axis ticks more visible
+    axes[5].tick_params(axis='x', labelsize=12, width=1.5, length=6)
+    axes[5].legend(fontsize=12, frameon=False, prop={'weight': 'bold'})
+    axes[5].tick_params(labelsize=12)
     
     # Remove overall title as per prompt requirement
     plt.tight_layout()
     
     # Save results
-    output_dir = "/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/1_warmup/2b_ekf_ukf"
-    os.makedirs(output_dir, exist_ok=True)
-    output_path = os.path.join(output_dir, "comprehensive_2b_analysis.png")
+    project_root = Path(__file__).resolve().parents[4]  # Navigate to SSM_PF root
+    output_dir = project_root / "docs" / "part1" / "1_warmup" / "2b_ekf_ukf"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / "comprehensive_2b_analysis.png"
     fig.savefig(output_path, dpi=300, bbox_inches='tight')
     print(f"✅ 2b analysis saved to: {output_path}")
     

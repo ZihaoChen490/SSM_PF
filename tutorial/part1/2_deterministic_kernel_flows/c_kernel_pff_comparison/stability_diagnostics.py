@@ -14,6 +14,7 @@ from scipy.linalg import solve
 from numpy.linalg import cond, norm
 from scipy.sparse.linalg import spsolve
 import warnings
+from pathlib import Path
 
 
 class StabilityDiagnostics:
@@ -496,11 +497,15 @@ def main():
         print(f"Combined stability score: {stability_analysis['combined_stability_score']:.3f}")
     
     # Generate plots and report
-    plot_path = "/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/2_deterministic_kernel_flows/c_kernel_pff_comparison/stability_diagnostics.png"
-    diagnostics.plot_stability_diagnostics(save_path=plot_path)
+    project_root = Path(__file__).resolve().parents[5]  # Navigate to SSM_PF root
+    output_dir = project_root / "docs" / "part1" / "2_deterministic_kernel_flows" / "c_kernel_pff_comparison"
+    output_dir.mkdir(parents=True, exist_ok=True)
     
-    report_path = "/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/2_deterministic_kernel_flows/c_kernel_pff_comparison/stability_report.md"
-    diagnostics.generate_stability_report(save_path=report_path)
+    plot_path = output_dir / "stability_diagnostics.png"
+    diagnostics.plot_stability_diagnostics(save_path=str(plot_path))
+    
+    report_path = output_dir / "stability_report.md"
+    diagnostics.generate_stability_report(save_path=str(report_path))
 
 
 if __name__ == "__main__":

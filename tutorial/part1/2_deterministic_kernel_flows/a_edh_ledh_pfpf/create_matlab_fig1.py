@@ -2,6 +2,10 @@
 """
 Create Fig.1 based on MATLAB code and trajectory data
 This generates the exact figure as shown in Li(17) Fig.1
+
+Note: All targets use linear dynamics (constant-velocity state transition).
+The observation model is nonlinear (acoustic amplitude superposition).
+The four colors distinguish 4 different targets, not linear vs nonlinear cases.
 """
 
 import math
@@ -14,6 +18,59 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from utils import get_docs_path, save_figure, setup_matplotlib_style
 
 
+def get_model_config():
+    """
+    Unified model configuration function.
+    Returns F_full (state transition), V_full (simulation noise), Q_full (filtering noise).
+    """
+    import numpy as np
+    
+    n_targets = 4
+    
+    # Single-target state transition matrix (constant-velocity model)
+    F_single = np.array([
+        [1, 0, 1, 0],
+        [0, 1, 0, 1],
+        [0, 0, 1, 0],
+        [0, 0, 0, 1]
+    ])
+    F_full = np.kron(np.eye(n_targets), F_single)
+    
+    # Process noise for simulation (from Li(17) paper)
+    Gamma = np.array([
+        [1/3, 0,   0.5, 0],
+        [0,   1/3, 0,   0.5],
+        [0.5, 0,   1,   0],
+        [0,   0.5, 0,   1]
+    ])
+    gammavar_real = 0.05
+    V_full = gammavar_real * np.kron(np.eye(n_targets), Gamma)
+    
+    # Process noise for filtering (Qii from Li(17) paper)
+    Q_single = np.array([
+        [3, 0,   0.1,  0],
+        [0, 3,   0,    0.1],
+        [0.1, 0, 0.03, 0],
+        [0, 0.1, 0,    0.03]
+    ])
+    Q_full = np.kron(np.eye(n_targets), Q_single)
+    
+    return F_full, V_full, Q_full
+
+
+def make_sensor_positions():
+    """
+    Unified sensor position function.
+    Returns 25 sensor positions in 5x5 grid following Li(17) paper.
+    """
+    import numpy as np
+    
+    # Use consistent grid: sensors at (0, 10, 20, 30, 40) for both simulation and plotting
+    # This matches the actual tracking area [0, 40] x [0, 40]
+    coords = [(i * 10, j * 10) for i in range(5) for j in range(5)]
+    return np.array(coords)
+
+
 def generate_matlab_trajectories():
     """Generate trajectories following Li(17) paper exactly."""
     import numpy as np
@@ -22,6 +79,9 @@ def generate_matlab_trajectories():
     n_targets = 4
     dim_state_all = 16
     
+    # Get unified model configuration
+    F_full, V_full, _ = get_model_config()
+    
     # Initial states (from Li(17) paper)
     x0 = np.array([
         12, 6, 0.001, 0.001,      # Target 1
@@ -29,30 +89,6 @@ def generate_matlab_trajectories():
         20, 13, -0.1, 0.01,        # Target 3
         15, 35, 0.002, 0.002       # Target 4
     ])
-    
-    # State transition matrix (from Li(17) paper)
-    F = np.array([
-        [1, 0, 1, 0],
-        [0, 1, 0, 1],
-        [0, 0, 1, 0],
-        [0, 0, 0, 1]
-    ])
-    
-    # Process noise covariance (from MATLAB: gammavar_real * Gamma)
-    # MATLAB: gammavar_real = 0.05, but there's a commented gammavar = 0.00035
-    # The commented value might be what's actually used for stable trajectories
-    gammavar_real = 0.05  # Use original MATLAB value
-    Gamma = np.array([
-        [1/3, 0, 0.5, 0],
-        [0, 1/3, 0, 0.5],
-        [0.5, 0, 1, 0],
-        [0, 0.5, 0, 1]
-    ])
-    V = gammavar_real * Gamma
-    
-    # Create full matrices for all targets
-    F_full = np.kron(np.eye(n_targets), F)
-    V_full = np.kron(np.eye(n_targets), V)
     
     # Generate trajectories with bouncing boundaries (like MATLAB GenerateTracks_bounce.m)
     sim_area_size = 40  # MATLAB: simAreaSize = 40
@@ -122,38 +158,7 @@ def generate_matlab_trajectories():
     return states
 
 
-def create_matlab_fig1():
-    """Create Fig.1 following MATLAB code structure."""
-    import numpy as np
-    
-    # Generate trajectories
-    states = generate_matlab_trajectories()
-    
-    # Create sensor positions (5x5 grid as in MATLAB)
-    # MATLAB: sensorsPos = simAreaSize/40*sensorsXY
-    # where simAreaSize=40, so sensorsPos = sensorsXY
-    sensors = []
-    for i in range(5):
-        for j in range(5):
-            x = 2 + i * 9  # 2, 11, 20, 29, 38
-            y = 2 + j * 9
-            sensors.append([x, y])
-    
-    # Extract target trajectories
-    # MATLAB: x_pos_i = x((i-1)*4+1,:); y_pos_i = x((i-1)*4+2,:);
-    targets = []
-    for target in range(4):
-        target_idx = target * 4
-        x_pos = states[target_idx, :]      # x coordinates
-        y_pos = states[target_idx + 1, :]  # y coordinates
-        targets.append({
-            'x': x_pos,
-            'y': y_pos,
-            'start_x': x_pos[0],
-            'start_y': y_pos[0]
-        })
-    
-    return sensors, targets
+# Removed create_matlab_fig1() - functionality now in plot_matlab_fig1()
 
 
 def generate_pfpf_estimates(states):
@@ -162,8 +167,8 @@ def generate_pfpf_estimates(states):
     from pfpf_ledh_complete import pfpf_ledh_filter
     from acoustic_model import AcousticMeasurementModel
     
-    # Create sensor positions (5x5 grid)
-    sensors_pos = np.array([[i*10, j*10] for i in range(5) for j in range(5)])
+    # Use unified sensor positions
+    sensors_pos = make_sensor_positions()
     
     # Create measurement model
     measurement_model = AcousticMeasurementModel(sensors_pos)
@@ -180,30 +185,14 @@ def generate_pfpf_estimates(states):
         h = measurement_model.h_func(states[:, t:t+1])
         measurements[:, t] = h.flatten() + np.random.normal(0, meas_noise_std, 25)
     
-    # Create system matrices for the filter (from Li(17) paper)
-    n_targets = 4
-    F_single = np.array([
-        [1, 0, 1, 0],
-        [0, 1, 0, 1],
-        [0, 0, 1, 0],
-        [0, 0, 0, 1]
-    ])
-    F = np.kron(np.eye(n_targets), F_single)
-    
-    # Use filtering Q matrix from Li(17) paper (Qii)
-    Q_single = np.array([
-        [3, 0, 0.1, 0],
-        [0, 3, 0, 0.1],
-        [0.1, 0, 0.03, 0],
-        [0, 0.1, 0, 0.03]
-    ])
-    Q = np.kron(np.eye(n_targets), Q_single)
+    # Get unified model configuration (use Q_full for filtering)
+    F_full, _, Q_full = get_model_config()
     
     # Measurement noise variance (from Li(17): measvar = 0.01)
     R = 0.01 * np.eye(25)
     
     # Run complete PF-PF(LEDH) algorithm
-    estimates = pfpf_ledh_filter(states, measurements, measurement_model, F, Q, R, n_particles=500, n_lambda=29)
+    estimates = pfpf_ledh_filter(states, measurements, measurement_model, F_full, Q_full, R, n_particles=500, n_lambda=29)
     
     # Debug: Print some statistics
     print(f"PF-PF estimates shape: {estimates.shape}")
@@ -233,14 +222,9 @@ def plot_matlab_fig1():
         states = generate_matlab_trajectories()
         estimates = generate_pfpf_estimates(states)
         
-        # Create sensor positions (5x5 grid as in Li(17) paper)
-        # "25 sensors located at grid intersections within the tracking area"
-        sensors = []
-        for i in range(5):
-            for j in range(5):
-                x = i * 10  # 0, 10, 20, 30, 40
-                y = j * 10  # 0, 10, 20, 30, 40
-                sensors.append([x, y])
+        # Use unified sensor positions
+        sensors_pos = make_sensor_positions()
+        sensors = sensors_pos.tolist()  # Convert to list for compatibility
         
         # Create figure (larger size)
         fig, ax = plt.subplots(1, 1, figsize=(16, 12))
@@ -309,9 +293,12 @@ def plot_matlab_fig1():
         ax.set_aspect('equal')
         
         # Save figure to correct path
-        save_path = "/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/2_deterministic_kernel_flows/a_edh_ledh_pfpf/matlab_style_fig1.png"
-        os.makedirs(os.path.dirname(save_path), exist_ok=True)
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        from pathlib import Path
+        project_root = Path(__file__).resolve().parents[4]  # Navigate to SSM_PF root
+        output_dir = project_root / "docs" / "part1" / "2_deterministic_kernel_flows" / "a_edh_ledh_pfpf"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        save_path = output_dir / "matlab_style_fig1.png"
+        plt.savefig(str(save_path), dpi=300, bbox_inches='tight')
         print(f"Figure saved to: {save_path}")
         
         plt.show()
@@ -325,8 +312,11 @@ def plot_matlab_fig1():
 
 def create_text_plot():
     """Create a text-based plot when matplotlib is not available."""
+    import numpy as np
+    
     # Generate data
-    sensors, targets = create_matlab_fig1()
+    states = generate_matlab_trajectories()
+    sensors_pos = make_sensor_positions()
     
     # Create text plot
     plot_lines = []
@@ -336,29 +326,36 @@ def create_text_plot():
     
     # Plot sensors
     plot_lines.append("Sensors (25 total):")
-    for i, (x, y) in enumerate(sensors):
+    for i, (x, y) in enumerate(sensors_pos):
         if i % 5 == 0:
             plot_lines.append("")
-        plot_lines.append(f"  ({x:2d},{y:2d})", end="")
+        plot_lines.append(f"  ({x:2d},{y:2d})")
     plot_lines.append("")
     plot_lines.append("")
     
     # Plot target trajectories
     plot_lines.append("Target Trajectories:")
-    for i, target in enumerate(targets):
-        plot_lines.append(f"Target {i+1}: Start({target['start_x']:.1f}, {target['start_y']:.1f})")
-        plot_lines.append(f"  End: ({target['x'][-1]:.1f}, {target['y'][-1]:.1f})")
+    n_targets = 4
+    for i in range(n_targets):
+        target_idx = i * 4
+        x_pos = states[target_idx, :]
+        y_pos = states[target_idx + 1, :]
+        plot_lines.append(f"Target {i+1}: Start({x_pos[0]:.1f}, {y_pos[0]:.1f})")
+        plot_lines.append(f"  End: ({x_pos[-1]:.1f}, {y_pos[-1]:.1f})")
         plot_lines.append("  Trajectory points:")
         
         # Show every 5th point
         for t in range(0, 40, 5):
-            x, y = target['x'][t], target['y'][t]
-            plot_lines.append(f"    t={t:2d}: ({x:6.1f}, {y:6.1f})")
+            plot_lines.append(f"    t={t:2d}: ({x_pos[t]:6.1f}, {y_pos[t]:6.1f})")
         plot_lines.append("")
     
     # Save text plot
-    save_path = "/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/2_deterministic_kernel_flows/a_edh_ledh_pfpf/matlab_style_fig1.txt"
-    with open(save_path, 'w') as f:
+    from pathlib import Path
+    project_root = Path(__file__).resolve().parents[4]  # Navigate to SSM_PF root
+    output_dir = project_root / "docs" / "part1" / "2_deterministic_kernel_flows" / "a_edh_ledh_pfpf"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    save_path = output_dir / "matlab_style_fig1.txt"
+    with open(str(save_path), 'w') as f:
         f.write('\n'.join(plot_lines))
     
     print(f"Text plot saved to: {save_path}")

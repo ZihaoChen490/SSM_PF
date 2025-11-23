@@ -5,92 +5,92 @@ This report provides comprehensive stability analysis for particle flow methods.
 The analysis includes flow magnitude, Jacobian conditioning, and particle spread diagnostics.
 
 ## Methods Analyzed
-- **EDH**: Edh
-- **LEDH**: Ledh
-- **KERNEL_SCALAR**: Kernel Scalar
-- **KERNEL_DIAGONAL**: Kernel Diagonal
+- **STOCHASTICVOLATILITY_EDH**: Stochasticvolatility Edh
+- **STOCHASTICVOLATILITY_LEDH**: Stochasticvolatility Ledh
+- **STOCHASTICVOLATILITY_KERNEL_SCALAR**: Stochasticvolatility Kernel Scalar
+- **STOCHASTICVOLATILITY_KERNEL_DIAGONAL**: Stochasticvolatility Kernel Diagonal
 
 ## Detailed Analysis
 
-### EDH
+### STOCHASTICVOLATILITY_EDH
 **Flow Magnitude Analysis:**
-- Mean: 0.674
-- Std: 0.189
-- Max: 1.093
-- Stability Score: 1.000
-
-**Jacobian Conditioning Analysis:**
-- Mean Condition Number: 3.95e+02
-- Log10 Mean: 2.60
+- Mean: 1.496
+- Std: 1.022
+- Max: 3.031
 - Stability Score: 0.800
 
+**Jacobian Conditioning Analysis:**
+- Mean Condition Number: 1.00e+00
+- Log10 Mean: 0.00
+- Stability Score: 1.000
+
 **Particle Spread Analysis:**
-- Mean Distance: 1.456
-- Std Distance: 0.471
+- Mean Distance: 0.514
+- Std Distance: 0.384
 - Stability Score: 1.000
 
 **Combined Stability Score: 0.920**
 
-### LEDH
+### STOCHASTICVOLATILITY_LEDH
 **Flow Magnitude Analysis:**
-- Mean: 0.419
-- Std: 0.118
-- Max: 0.709
+- Mean: 0.594
+- Std: 0.406
+- Max: 1.300
 - Stability Score: 1.000
 
 **Jacobian Conditioning Analysis:**
-- Mean Condition Number: 1.04e+02
-- Log10 Mean: 2.02
-- Stability Score: 0.800
-
-**Particle Spread Analysis:**
-- Mean Distance: 1.456
-- Std Distance: 0.471
-- Stability Score: 1.000
-
-**Combined Stability Score: 0.920**
-
-### KERNEL_SCALAR
-**Flow Magnitude Analysis:**
-- Mean: 0.853
-- Std: 0.301
-- Max: 1.426
-- Stability Score: 1.000
-
-**Jacobian Conditioning Analysis:**
-- Mean Condition Number: 7.49e+01
-- Log10 Mean: 1.87
+- Mean Condition Number: 1.00e+00
+- Log10 Mean: 0.00
 - Stability Score: 1.000
 
 **Particle Spread Analysis:**
-- Mean Distance: 1.456
-- Std Distance: 0.471
+- Mean Distance: 0.514
+- Std Distance: 0.384
 - Stability Score: 1.000
 
 **Combined Stability Score: 1.000**
 
-### KERNEL_DIAGONAL
+### STOCHASTICVOLATILITY_KERNEL_SCALAR
 **Flow Magnitude Analysis:**
-- Mean: 0.525
-- Std: 0.188
-- Max: 1.062
-- Stability Score: 1.000
-
-**Jacobian Conditioning Analysis:**
-- Mean Condition Number: 2.28e+02
-- Log10 Mean: 2.36
+- Mean: 2.022
+- Std: 1.701
+- Max: 6.144
 - Stability Score: 0.800
 
+**Jacobian Conditioning Analysis:**
+- Mean Condition Number: 1.00e+00
+- Log10 Mean: 0.00
+- Stability Score: 1.000
+
 **Particle Spread Analysis:**
-- Mean Distance: 1.456
-- Std Distance: 0.471
+- Mean Distance: 0.514
+- Std Distance: 0.384
 - Stability Score: 1.000
 
 **Combined Stability Score: 0.920**
 
+### STOCHASTICVOLATILITY_KERNEL_DIAGONAL
+**Flow Magnitude Analysis:**
+- Mean: 12.147
+- Std: 8.874
+- Max: 25.568
+- Stability Score: 0.400
+
+**Jacobian Conditioning Analysis:**
+- Mean Condition Number: 1.00e+00
+- Log10 Mean: 0.00
+- Stability Score: 1.000
+
+**Particle Spread Analysis:**
+- Mean Distance: 0.514
+- Std Distance: 0.384
+- Stability Score: 1.000
+
+**Combined Stability Score: 0.760**
+
 ## Stability Recommendations
 
-**Best Performing Method**: KERNEL_SCALAR
+**Best Performing Method**: STOCHASTICVOLATILITY_LEDH
 **Stability Score**: 1.000
 
 ### General Guidelines:

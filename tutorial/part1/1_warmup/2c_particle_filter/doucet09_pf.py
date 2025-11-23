@@ -13,7 +13,7 @@ from typing import Tuple, Dict
 
 # Import Doucet(09) model
 sys.path.append(str(Path(__file__).parent.parent / "2a_nonlinear_ssm"))
-from doucet09_example4 import doucet09_sv_model
+from sv_doucet09_example4 import doucet09_sv_model
 
 def systematic_resample(weights: np.ndarray, rng: np.random.RandomState) -> np.ndarray:
     """Systematic resampling algorithm"""
@@ -172,9 +172,10 @@ def visualize_doucet09_pf():
     plt.tight_layout()
     
     # Save results
-    output_dir = "/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/2c"
-    os.makedirs(output_dir, exist_ok=True)
-    output_path = os.path.join(output_dir, "doucet09_pf_analysis.png")
+    project_root = Path(__file__).resolve().parents[4]  # Navigate to SSM_PF root
+    output_dir = project_root / "docs" / "part1" / "1_warmup" / "2c_particle_filter"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / "doucet09_pf_analysis.png"
     fig.savefig(output_path, dpi=300, bbox_inches='tight')
     print(f"✅ Doucet(09) PF analysis saved to: {output_path}")
     

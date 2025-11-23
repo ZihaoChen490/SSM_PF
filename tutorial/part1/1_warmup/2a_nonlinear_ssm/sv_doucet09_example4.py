@@ -57,3 +57,40 @@ def doucet09_sv_model(T: int = 500, phi: float = 0.91, sigma: float = 0.5,
     }
     
     return h_true, y_obs, params
+
+
+def simulate_sv_model(T: int = 500, mu: float = 0.0, phi: float = 0.91, 
+                      sigma: float = 0.5, seed: int = 42) -> Tuple[np.ndarray, np.ndarray, Dict]:
+    """
+    SV model simulation function compatible with sv_ess_analysis.py
+    
+    This is a wrapper around doucet09_sv_model that adds the 'mu' parameter
+    for compatibility with the particle filter analysis code.
+    
+    Args:
+        T: Number of time steps
+        mu: Mean parameter (default 0.0, as Doucet(09) model is centered)
+        phi: Persistence parameter (0.91 in paper)
+        sigma: Volatility of volatility (0.5 in paper)
+        seed: Random seed
+        
+    Returns:
+        h_true: True log-volatility states (T,)
+        y_obs: Observations (T,)
+        params: Model parameters including 'mu', 'phi', 'sigma'
+    """
+    # Use doucet09_sv_model with beta=0.5 (default)
+    h_true, y_obs, params_doucet = doucet09_sv_model(T=T, phi=phi, sigma=sigma, 
+                                                      beta=0.5, seed=seed)
+    
+    # Add mu parameter for compatibility
+    params = {
+        'mu': mu,
+        'phi': phi,
+        'sigma': sigma,
+        'beta': params_doucet['beta'],
+        'T': T,
+        'seed': seed
+    }
+    
+    return h_true, y_obs, params

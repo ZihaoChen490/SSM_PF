@@ -101,7 +101,8 @@ def make_figure(res_soft, res_ot, out_dir):
     axes[1].grid(False)
 
     plt.tight_layout()
-    out_dir = Path('/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part2/2_differentiable_pf/i_b_ot_sinkhorn')
+    project_root = Path(__file__).resolve().parents[6]  # Navigate to SSM_PF root
+    out_dir = project_root / "docs" / "part2" / "2_differentiable_pf" / "i_b_ot_sinkhorn"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / 'dpf_tf_results.png'
     plt.savefig(out_path, dpi=200, bbox_inches='tight')
@@ -113,4 +114,6 @@ if __name__ == '__main__':
     set_seed(0)
     res_soft = run_dpf_soft(T=60, N=256, alpha=0.2)
     res_ot = run_dpf_sinkhorn(T=60, N=256, eps=0.05, iters=50)
-    make_figure(res_soft, res_ot, Path('/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part2/2_differentiable_pf/i_b_ot_sinkhorn'))
+    project_root = Path(__file__).resolve().parents[6]  # Navigate to SSM_PF root
+    out_dir = project_root / "docs" / "part2" / "2_differentiable_pf" / "i_b_ot_sinkhorn"
+    make_figure(res_soft, res_ot, out_dir)

@@ -30,7 +30,7 @@ pip install --upgrade pip
 
 # Install core packages
 pip install numpy scipy matplotlib seaborn
-pip install torch torchvision tensorflow tensorflow-probability
+pip install tensorflow tensorflow-probability
 pip install jupyter tqdm ipython
 
 # For FilterFlow (external dependency)

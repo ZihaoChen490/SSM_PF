@@ -134,7 +134,8 @@ rstiff     = rstiff_from_beta(beta_star)
 rstiff_lin = rstiff_from_beta(beta_lin)
 
 # Output directory (docs, flatten results here)
-FIG_DIR = Path("/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part2/1_stochastic_particle_flow/a_main_results_dai22")
+project_root = Path(__file__).resolve().parents[6]  # Navigate to SSM_PF root
+FIG_DIR = project_root / "docs" / "part2" / "1_stochastic_particle_flow" / "a_main_results_dai22"
 FIG_DIR.mkdir(parents=True, exist_ok=True)
 
 # Composite figure (2×2)

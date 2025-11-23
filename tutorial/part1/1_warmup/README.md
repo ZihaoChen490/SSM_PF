@@ -116,28 +116,28 @@ tutorial/part1/1_warmup/
 ### Part 1a: Data Generation
 ```bash
 cd tutorial/part1/1_warmup/1a_data_generation
-source /vast/projects/dyer1/lab/user/zihao/SSM_PF/tf_env/bin/activate
+source tf_env/bin/activate  # or your virtual environment path
 python plot_generation.py
 ```
 
 ### Part 1b: Analysis
 ```bash
 cd tutorial/part1/1_warmup/1b_kf_analysis
-source /vast/projects/dyer1/lab/user/zihao/SSM_PF/tf_env/bin/activate
+source tf_env/bin/activate  # or your virtual environment path
 python comprehensive_analysis.py
 ```
 
 ### Part 2a: Nonlinear SSM
 ```bash
 cd tutorial/part1/1_warmup/2a_nonlinear_ssm
-source /vast/projects/dyer1/lab/user/zihao/SSM_PF/tf_env/bin/activate
+source tf_env/bin/activate  # or your virtual environment path
 python nonlinear_ssm.py
 ```
 
 ### Part 2b: EKF and UKF
 ```bash
 cd tutorial/part1/1_warmup/2b_ekf_ukf
-source /vast/projects/dyer1/lab/user/zihao/SSM_PF/tf_env/bin/activate
+source tf_env/bin/activate  # or your virtual environment path
 python ekf.py
 python ukf.py
 python nonlinear_analysis.py
@@ -146,17 +146,16 @@ python nonlinear_analysis.py
 ### Part 2c: Particle Filter
 ```bash
 cd tutorial/part1/1_warmup/2c_particle_filter
-source /vast/projects/dyer1/lab/user/zihao/SSM_PF/tf_env/bin/activate
+source tf_env/bin/activate  # or your virtual environment path
 python particle_filter.py
 python degeneracy_analysis.py
 ```
 
 ### Part 2d: Performance Comparison
 ```bash
-cd tutorial/part1/1_warmup/2d_performance_comparison
-source /vast/projects/dyer1/lab/user/zihao/SSM_PF/tf_env/bin/activate
-python performance_comparison.py
-python runtime_memory_analysis.py
+cd tutorial/part1/1_warmup/2d_performance
+source tf_env/bin/activate  # or your virtual environment path
+python comprehensive_2d_analysis.py
 ```
 
 ## Dependencies

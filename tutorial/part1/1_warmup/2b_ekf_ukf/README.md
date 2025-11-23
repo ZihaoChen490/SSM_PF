@@ -18,10 +18,8 @@ Implement the Extended Kalman Filter (EKF) and Unscented Kalman Filter (UKF), an
 ## Usage
 
 ```bash
-cd /vast/projects/dyer1/lab/user/zihao/SSM_PF/tutorial/part1/1_warmup/2b_ekf_ukf
-python ekf.py
-python ukf.py
-python nonlinear_analysis.py
+cd tutorial/part1/1_warmup/2b_ekf_ukf
+python plot_2b.py
 ```
 
 ## Output

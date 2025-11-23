@@ -191,7 +191,8 @@ def analyze_particle_degeneracy():
     plt.tight_layout()
     
     # Save plot
-    output_dir = Path("/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/2c")
+    project_root = Path(__file__).resolve().parents[4]  # Navigate to SSM_PF root
+    output_dir = project_root / "docs" / "part1" / "1_warmup" / "2c_particle_filter"
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / "particle_degeneracy_analysis.png"
     plt.savefig(output_path, dpi=300, bbox_inches='tight')

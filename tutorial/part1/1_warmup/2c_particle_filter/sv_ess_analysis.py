@@ -14,7 +14,7 @@ from pathlib import Path
 
 # Import SV model from 2a
 sys.path.append(str(Path(__file__).parent.parent / "2a_nonlinear_ssm"))
-from sv import simulate_sv_model
+from sv_doucet09_example4 import simulate_sv_model
 
 def systematic_resample(weights, rng):
     """Systematic resampling algorithm"""
@@ -201,9 +201,10 @@ def create_sv_ess_analysis():
     plt.tight_layout()
     
     # Save the plot
-    output_dir = "/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/2c"
-    os.makedirs(output_dir, exist_ok=True)
-    output_path = os.path.join(output_dir, "figure_2c_sv_ess_analysis.png")
+    project_root = Path(__file__).resolve().parents[4]  # Navigate to SSM_PF root
+    output_dir = project_root / "docs" / "part1" / "1_warmup" / "2c_particle_filter"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / "figure_2c_sv_ess_analysis.png"
     plt.savefig(output_path, dpi=300, bbox_inches='tight')
     print(f"SV ESS analysis plot saved to: {output_path}")
     

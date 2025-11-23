@@ -9,12 +9,13 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Ellipse
 import os
 import sys
+from pathlib import Path
 
 # Import LGSSM from local module
 from lgssm import create_example_lgssm
 
 # Add the parent directory to the path to import from b_kf_analysis
-sys.path.append('/vast/projects/dyer1/lab/user/zihao/SSM_PF/tutorial/part1/1_warmup/b_kf_analysis')
+sys.path.append(str(Path(__file__).parent.parent / "1b_kf_analysis"))
 from kalman_filter import KalmanFilter
 
 
@@ -249,8 +250,9 @@ def main():
     print("Generating beautiful Part 1a plot...")
     
     # Create output directory
-    output_dir = "/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/1a"
-    os.makedirs(output_dir, exist_ok=True)
+    project_root = Path(__file__).resolve().parents[4]  # Navigate to SSM_PF root
+    output_dir = project_root / "docs" / "part1" / "1a"
+    output_dir.mkdir(parents=True, exist_ok=True)
     
     # Generate example data
     ssm = create_example_lgssm(n_x=2, n_y=2, n_v=2, n_w=2, seed=42)
@@ -259,7 +261,7 @@ def main():
     kf_results = kf.filter(observations)
     
     # Generate figure
-    output_path = "/vast/projects/dyer1/lab/user/zihao/SSM_PF/docs/part1/1a/lgssm_data_and_kf_results_seed42.png"
+    output_path = output_dir / "lgssm_data_and_kf_results_seed42.png"
     create_part1a_plot(states, observations, kf_results, output_path)
     
     print("Beautiful Part 1a plot generated successfully!")
