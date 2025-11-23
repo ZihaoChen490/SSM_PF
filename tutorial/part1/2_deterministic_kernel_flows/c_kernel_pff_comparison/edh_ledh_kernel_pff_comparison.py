@@ -1,929 +1,498 @@
 """
-EDH, LEDH, and Kernel PFF Comparison Analysis
-
-This module implements a comprehensive comparison of three particle flow methods:
-1. EDH (Exact Deterministic Homotopy)
-2. LEDH (Locally Exact Deterministic Homotopy) 
-3. Kernel PFF (Kernel-embedded Particle Flow Filter)
-
-The comparison analyzes performance under different conditions:
-- Nonlinearity levels
-- Observation sparsity
-- System dimensions
-- Conditioning issues
-
-Includes stability diagnostics:
-- Flow magnitude analysis
-- Jacobian conditioning analysis
+EDH, LEDH, and Kernel PFF Comparison Analysis (Compact Version)
 """
 
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.linalg import solve
 from numpy.linalg import norm, cond
-from scipy.optimize import minimize_scalar
 import sys
 import os
 from pathlib import Path
 
-# Add parent directories to path for imports
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'a_edh_ledh_pfpf'))
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'b_kernel_pff'))
+sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..', '1_warmup', '2a_nonlinear_ssm'))
 
-# Import stability diagnostics module
-from stability_diagnostics import StabilityDiagnostics
-
-# Import kernel functions directly
-try:
-    from pff_kernels import scalar_kernel_flow, diagonal_kernel_flow
-except ImportError:
-    print("Warning: Could not import kernel functions. Using simplified implementations.")
-    
-    def scalar_kernel_flow(particles, grads, B, alpha):
-        """Simplified scalar kernel flow"""
-        N, dim = particles.shape
-        flow = np.zeros_like(particles)
-        
-        for i in range(N):
-            for j in range(N):
-                if i != j:
-                    diff = particles[i] - particles[j]
-                    kernel_val = np.exp(-0.5 * alpha * np.sum(diff**2))
-                    flow[i] += kernel_val * grads[j] / N
-                    
-        return flow
-    
-    def diagonal_kernel_flow(particles, grads, B, alpha, sigma):
-        """Simplified diagonal kernel flow"""
-        N, dim = particles.shape
-        flow = np.zeros_like(particles)
-        
-        for i in range(N):
-            for j in range(N):
-                if i != j:
-                    diff = particles[i] - particles[j]
-                    kernel_val = np.exp(-0.5 * alpha * np.sum((diff / sigma)**2))
-                    flow[i] += kernel_val * grads[j] / N
-                    
-        return flow
+from sv_doucet09_example4 import doucet09_sv_model
+from rb import range_bearing_model
+from pff_kernels import scalar_kernel_flow, diagonal_kernel_flow
 
 
-class StochasticVolatilitySSM:
-    """
-    Wrapper class for Stochastic Volatility Model (Doucet 2009 Example 4)
-    Adapts the SV model to the interface required by particle flow methods
-    """
-    
-    def __init__(self, phi=0.91, sigma=0.5, beta=0.5):
-        """
-        Initialize Stochastic Volatility SSM
-        
-        Args:
-            phi: Persistence parameter (0.91 in Doucet 2009)
-            sigma: Volatility of volatility (0.5 in Doucet 2009)
-            beta: Scale parameter (0.5 in Doucet 2009)
-        """
-        self.phi = phi
-        self.sigma = sigma
-        self.beta = beta
-        self.dim_x = 1  # State dimension (log-volatility)
-        self.dim_y = 1  # Observation dimension (returns)
-        
-        # Process noise covariance (for transition)
-        self.Q = np.array([[sigma**2]])
-        
-        # Observation noise covariance (approximate, since SV has multiplicative noise)
-        # Using a small value for numerical stability in flow computation
-        self.R = np.array([[0.01]])
-    
-    def transition_model(self, x):
-        """Linear transition: h_t = phi * h_{t-1}"""
-        return np.array([self.phi * x[0]])
-    
-    def observation_model(self, x):
-        """Nonlinear observation: y_t = beta * exp(h_t/2) * epsilon_t"""
-        # For flow computation, we use the mean observation (epsilon = 0)
-        # The actual observation includes multiplicative noise
-        return np.array([self.beta * np.exp(x[0] / 2)])
-    
-    def transition_jacobian(self, x):
-        """Transition Jacobian (constant for linear model)"""
-        return np.array([[self.phi]])
-    
-    def observation_jacobian(self, x):
-        """Observation Jacobian (nonlinear)"""
-        # d/dh [beta * exp(h/2)] = beta * (1/2) * exp(h/2)
-        return np.array([[self.beta * 0.5 * np.exp(x[0] / 2)]])
+def create_sv_ssm_from_model(phi=0.91, sigma=0.5, beta=0.5, seed=42):
+    _, _, sv_params = doucet09_sv_model(T=1, phi=phi, sigma=sigma, beta=beta, seed=seed)
+    class SSMObject: pass
+    ssm = SSMObject()
+    ssm.phi, ssm.sigma, ssm.beta = sv_params['phi'], sv_params['sigma'], sv_params['beta']
+    ssm.dim_x, ssm.dim_y = 1, 1
+    ssm.Q, ssm.R = np.array([[sigma**2]]), np.array([[0.01]])
+    ssm.transition_model = lambda x: np.array([ssm.phi * x[0]])
+    ssm.observation_model = lambda x: np.array([ssm.beta * np.exp(x[0] / 2)])
+    ssm.transition_jacobian = lambda x: np.array([[ssm.phi]])
+    ssm.observation_jacobian = lambda x: np.array([[ssm.beta * 0.5 * np.exp(x[0] / 2)]])
+    return ssm
 
 
-class RangeBearingSSM:
-    """
-    Wrapper class for Range-Bearing tracking model
-    Adapts the RB model to the interface required by particle flow methods
-    """
-    
-    def __init__(self, dt=0.1, sensor_pos=(0.0, 0.0), process_noise=0.1, obs_noise=0.05):
-        """
-        Initialize Range-Bearing SSM
-        
-        Args:
-            dt: Time step
-            sensor_pos: Sensor position (x_s, y_s)
-            process_noise: Process noise standard deviation
-            obs_noise: Observation noise standard deviation
-        """
-        self.dt = dt
-        self.sensor_pos = np.array(sensor_pos)
-        self.process_noise = process_noise
-        self.obs_noise = obs_noise
-        self.dim_x = 4  # State dimension [x, y, vx, vy]
-        self.dim_y = 2  # Observation dimension [range, bearing]
-        
-        # Process noise covariance
-        self.Q = process_noise**2 * np.array([[dt**4/4, 0, dt**3/2, 0],
-                                             [0, dt**4/4, 0, dt**3/2],
-                                             [dt**3/2, 0, dt**2, 0],
-                                             [0, dt**3/2, 0, dt**2]])
-        
-        # Observation noise covariance
-        self.R = np.eye(2) * obs_noise**2
-        
-        # State transition matrix (constant velocity model)
-        self.F = np.array([[1, 0, dt, 0],
-                          [0, 1, 0, dt],
-                          [0, 0, 1, 0],
-                          [0, 0, 0, 1]])
-    
-    def transition_model(self, x):
-        """Linear transition: constant velocity model"""
-        return self.F @ x
-    
-    def observation_model(self, x):
-        """Nonlinear observation: range and bearing"""
-        x_pos, y_pos = x[0], x[1]
-        x_s, y_s = self.sensor_pos
-        
-        # Range: distance to sensor
-        range_val = np.sqrt((x_pos - x_s)**2 + (y_pos - y_s)**2)
-        
-        # Bearing: angle to sensor
-        bearing_val = np.arctan2(y_pos - y_s, x_pos - x_s)
-        
-        return np.array([range_val, bearing_val])
-    
-    def transition_jacobian(self, x):
-        """Transition Jacobian (constant for linear model)"""
-        return self.F.copy()
-    
-    def observation_jacobian(self, x):
-        """Observation Jacobian (nonlinear)"""
-        x_pos, y_pos = x[0], x[1]
-        x_s, y_s = self.sensor_pos
-        
-        dx = x_pos - x_s
-        dy = y_pos - y_s
-        r_sq = dx**2 + dy**2
-        r = np.sqrt(r_sq)
-        
-        # Avoid division by zero
-        if r < 1e-10:
-            r = 1e-10
-            r_sq = 1e-20
-        
-        # Jacobian of [range, bearing] w.r.t. [x, y, vx, vy]
-        # d(range)/dx = dx/r, d(range)/dy = dy/r, d(range)/dvx = 0, d(range)/dvy = 0
-        # d(bearing)/dx = -dy/r^2, d(bearing)/dy = dx/r^2, d(bearing)/dvx = 0, d(bearing)/dvy = 0
+def create_rb_ssm_from_model(dt=0.1, sensor_pos=(0.0, 0.0), process_noise=0.1, obs_noise=0.05, seed=42):
+    rb_results = range_bearing_model(T=1, dt=dt, sensor_pos=sensor_pos, process_noise=process_noise, obs_noise=obs_noise, seed=seed)
+    params = rb_results['params']
+    class SSMObject: pass
+    ssm = SSMObject()
+    ssm.dt, ssm.sensor_pos, ssm.process_noise, ssm.obs_noise = params['dt'], np.array(params['sensor_pos']), params['process_noise'], params['obs_noise']
+    ssm.dim_x, ssm.dim_y = 4, 2
+    ssm.Q = process_noise**2 * np.array([[dt**4/4, 0, dt**3/2, 0], [0, dt**4/4, 0, dt**3/2], [dt**3/2, 0, dt**2, 0], [0, dt**3/2, 0, dt**2]])
+    ssm.R, ssm.F = np.eye(2) * obs_noise**2, np.array([[1, 0, dt, 0], [0, 1, 0, dt], [0, 0, 1, 0], [0, 0, 0, 1]])
+    F, sensor_pos_arr = ssm.F, ssm.sensor_pos
+    ssm.transition_model = lambda x: F @ x
+    ssm.observation_model = lambda x: np.array([np.sqrt((x[0]-sensor_pos_arr[0])**2 + (x[1]-sensor_pos_arr[1])**2), np.arctan2(x[1]-sensor_pos_arr[1], x[0]-sensor_pos_arr[0])])
+    ssm.transition_jacobian = lambda x: F.copy()
+    def obs_jac(x):
+        dx, dy = x[0]-sensor_pos_arr[0], x[1]-sensor_pos_arr[1]
+        r_sq = max(dx**2 + dy**2, 1e-20)
         H = np.zeros((2, 4))
-        H[0, 0] = dx / r  # d(range)/dx
-        H[0, 1] = dy / r  # d(range)/dy
-        H[1, 0] = -dy / r_sq  # d(bearing)/dx
-        H[1, 1] = dx / r_sq   # d(bearing)/dy
-        
+        H[0, 0], H[0, 1] = dx/np.sqrt(r_sq), dy/np.sqrt(r_sq)
+        H[1, 0], H[1, 1] = -dy/r_sq, dx/r_sq
         return H
+    ssm.observation_jacobian = obs_jac
+    return ssm
 
 
-class NonlinearSSM:
-    """
-    Nonlinear State Space Model for testing particle flow methods
-    """
-    
-    def __init__(self, dim_x, dim_y, nonlinearity_level=1.0, observation_sparsity=1.0):
-        """
-        Initialize nonlinear SSM
-        
-        Args:
-            dim_x: State dimension
-            dim_y: Observation dimension  
-            nonlinearity_level: Controls nonlinearity (0=linear, 1=moderate, 2=high)
-            observation_sparsity: Fraction of state components observed (0-1)
-        """
-        self.dim_x = dim_x
-        self.dim_y = dim_y
-        self.nonlinearity_level = nonlinearity_level
-        self.observation_sparsity = observation_sparsity
-        
-        # Define observation mask
-        self.obs_mask = np.zeros(dim_x, dtype=bool)
-        n_observed = int(dim_x * observation_sparsity)
-        self.obs_mask[:n_observed] = True
-        
-        # System matrices
-        self.Q = np.eye(dim_x) * 0.1  # Process noise
-        self.R = np.eye(dim_y) * 0.05  # Observation noise
-        
-    def transition_model(self, x):
-        """Nonlinear transition model"""
-        if self.nonlinearity_level == 0:
-            # Linear case
-            F = np.eye(self.dim_x) * 0.9
-            return F @ x
-        else:
-            # Nonlinear case: Lorenz-like dynamics
-            x_new = x.copy()
-            for i in range(self.dim_x):
-                if i == 0:
-                    x_new[i] = 0.9 * x[i] + 0.1 * np.sin(x[i]) * self.nonlinearity_level
-                else:
-                    x_new[i] = 0.9 * x[i] + 0.1 * np.tanh(x[i-1]) * self.nonlinearity_level
-            return x_new
-    
-    def observation_model(self, x):
-        """Observation model with sparsity"""
-        observed_x = x[self.obs_mask]
-        if self.nonlinearity_level == 0:
-            return observed_x
-        else:
-            # Add nonlinearity to observations
-            return observed_x + 0.1 * np.sin(observed_x) * self.nonlinearity_level
-    
-    def transition_jacobian(self, x):
-        """Compute transition model Jacobian"""
-        jac = np.zeros((self.dim_x, self.dim_x))
-        eps = 1e-6
-        
-        for i in range(self.dim_x):
-            x_plus = x.copy()
-            x_plus[i] += eps
-            jac[:, i] = (self.transition_model(x_plus) - self.transition_model(x)) / eps
-            
-        return jac
-    
-    def observation_jacobian(self, x):
-        """Compute observation model Jacobian"""
-        jac = np.zeros((self.dim_y, self.dim_x))
-        eps = 1e-6
-        
-        for i in range(self.dim_x):
-            x_plus = x.copy()
-            x_plus[i] += eps
-            obs_plus = self.observation_model(x_plus)
-            obs_current = self.observation_model(x)
-            jac[:, i] = (obs_plus - obs_current) / eps
-            
-        return jac
+class SSMMeasurementModelAdapter:
+    def __init__(self, ssm): self.ssm = ssm
+    def h_func(self, x):
+        if x.ndim == 1: x = x.reshape(-1, 1)
+        return np.column_stack([self.ssm.observation_model(x[:, p]) for p in range(x.shape[1])]).T
+    def dh_dx_func(self, x):
+        if x.ndim == 1: x = x.reshape(-1, 1)
+        return np.array([self.ssm.observation_jacobian(x[:, p]) for p in range(x.shape[1])]).transpose(1, 2, 0)
 
 
 class EDHFlow:
-    """
-    Exact Deterministic Homotopy implementation
-    """
-    
     def __init__(self, ssm):
-        self.ssm = ssm
-        
-    def compute_flow(self, particles, observation, s):
-        """
-        Compute EDH flow field
-        
-        Args:
-            particles: Current particle positions (N x dim_x)
-            observation: Current observation (dim_y,)
-            s: Homotopy parameter [0, 1]
-        """
+        self.ssm, self.measurement_model = ssm, SSMMeasurementModelAdapter(ssm)
+    def compute_flow(self, particles, observation, lambda_val, prior_mean=None, prior_cov=None):
         N, dim_x = particles.shape
-        flow = np.zeros_like(particles)
+        if prior_mean is None: prior_mean = np.mean(particles, axis=0)
+        if prior_cov is None:
+            prior_cov = np.cov(particles.T, ddof=1)
+            if prior_cov.ndim == 0: prior_cov = np.array([[prior_cov]])
+            elif prior_cov.ndim == 1: prior_cov = np.diag(prior_cov)
+            if prior_cov.ndim == 2 and np.linalg.cond(prior_cov) > 1e12: prior_cov += 1e-6 * np.eye(prior_cov.shape[0])
         
-        for i in range(N):
-            x = particles[i]
-            
-            # Compute Jacobians
-            F = self.ssm.transition_jacobian(x)
-            H = self.ssm.observation_jacobian(x)
-            
-            # Compute innovation
-            y_pred = self.ssm.observation_model(x)
-            innovation = observation - y_pred
-            
-            # EDH flow equation
-            try:
-                # Compute flow field
-                A = H.T @ np.linalg.inv(self.ssm.R) @ H + (1-s) * np.linalg.inv(self.ssm.Q)
-                b = H.T @ np.linalg.inv(self.ssm.R) @ innovation
-                flow[i] = solve(A, b)
-            except np.linalg.LinAlgError:
-                # Handle singular matrix
-                flow[i] = np.zeros(dim_x)
-                
-        return flow
-    
-    def compute_flow_magnitude(self, particles, observation, s):
-        """Compute flow field magnitude"""
-        flow = self.compute_flow(particles, observation, s)
-        return np.mean(norm(flow, axis=1))
-    
-    def compute_jacobian_conditioning(self, particles, observation, s):
-        """Compute Jacobian conditioning"""
-        conditioning_numbers = []
+        # EDH: Use mean as linearization point (homotopy_Mean.m)
+        xp_m = prior_mean
+        H_mean = self.ssm.observation_jacobian(xp_m)
+        h_mean = self.ssm.observation_model(xp_m)
         
-        for i in range(len(particles)):
-            x = particles[i]
-            F = self.ssm.transition_jacobian(x)
-            H = self.ssm.observation_jacobian(x)
-            
-            A = H.T @ np.linalg.inv(self.ssm.R) @ H + (1-s) * np.linalg.inv(self.ssm.Q)
-            conditioning_numbers.append(cond(A))
-            
-        return np.mean(conditioning_numbers)
+        # Error term: e = h(x_mean) - H_mean * x_mean
+        e = h_mean - H_mean @ xp_m
+        
+        # Corrected measurement: zc = z - e
+        zc = observation - e
+        
+        # Calculate A matrix: A = -0.5 * PP * H' * inv(λ * H * PP * H' + R) * H
+        S = prior_cov @ H_mean.T
+        A = -0.5 * S @ np.linalg.solve(lambda_val * H_mean @ S + self.ssm.R, H_mean)
+        
+        # Calculate b vector: b = (I + 2*λ*A) * ((I + λ*A) * S * inv(R) * zc + A * μ_0)
+        I = np.eye(dim_x)
+        term1 = (I + lambda_val * A) @ S @ np.linalg.solve(self.ssm.R, zc)
+        term2 = A @ prior_mean
+        b = (I + 2 * lambda_val * A) @ (term1 + term2)
+        
+        # Calculate slope for all particles: slope = A * x + b (same A and b for all)
+        slope = (A @ particles.T).T + b  # (N, dim_x)
+        return slope
+    def compute_jacobian_conditioning(self, particles, observation, lambda_val, prior_mean=None, prior_cov=None):
+        if prior_mean is None: prior_mean = np.mean(particles, axis=0)
+        if prior_cov is None:
+            prior_cov = np.cov(particles.T, ddof=1)
+            if prior_cov.ndim == 0: prior_cov = np.array([[prior_cov]])
+            elif prior_cov.ndim == 1: prior_cov = np.diag(prior_cov)
+            if prior_cov.ndim == 2 and np.linalg.cond(prior_cov) > 1e12: prior_cov += 1e-6 * np.eye(prior_cov.shape[0])
+        H_mean, PP, R = self.ssm.observation_jacobian(prior_mean), prior_cov, self.ssm.R
+        S = PP @ H_mean.T
+        A = -0.5 * S @ np.linalg.solve(lambda_val * H_mean @ S + R, H_mean)
+        return cond(A)
 
 
 class LEDHFlow:
-    """
-    Locally Exact Deterministic Homotopy implementation
-    """
-    
     def __init__(self, ssm):
-        self.ssm = ssm
-        
-    def compute_flow(self, particles, observation, s):
-        """
-        Compute LEDH flow field
-        """
+        self.ssm, self.measurement_model = ssm, SSMMeasurementModelAdapter(ssm)
+    def compute_flow(self, particles, observation, lambda_val, prior_means=None, prior_covs=None):
         N, dim_x = particles.shape
-        flow = np.zeros_like(particles)
+        if prior_means is None: linearization_points = particles.copy()
+        else: linearization_points = prior_means
+        if prior_covs is None:
+            global_cov = np.cov(particles.T, ddof=1)
+            if global_cov.ndim == 0: global_cov = np.array([[global_cov]])
+            elif global_cov.ndim == 1: global_cov = np.diag(global_cov)
+            if global_cov.ndim == 2 and np.linalg.cond(global_cov) > 1e12: global_cov += 1e-6 * np.eye(global_cov.shape[0])
+            prior_covs = np.tile(global_cov[None, :, :], (N, 1, 1))
+        
+        # LEDH: Per-particle linearization (homotopy_Local.m)
+        slope = np.zeros_like(particles)
+        R = self.ssm.R
+        I = np.eye(dim_x)
         
         for i in range(N):
-            x = particles[i]
+            # Linearization point and covariance for this particle
+            xp_lin = linearization_points[i]
+            PP = prior_covs[i]
+            mu_0 = linearization_points[i]  # Use linearization point as prior mean
             
-            # Compute Jacobians at current point
-            F = self.ssm.transition_jacobian(x)
-            H = self.ssm.observation_jacobian(x)
+            # Calculate measurement function and Jacobian at linearization point
+            H_i = self.ssm.observation_jacobian(xp_lin)
+            h_i = self.ssm.observation_model(xp_lin)
             
-            # Compute innovation
-            y_pred = self.ssm.observation_model(x)
-            innovation = observation - y_pred
+            # Error term: e = h(xp_lin) - H_i * xp_lin
+            e = h_i - H_i @ xp_lin
             
-            # LEDH flow equation (simplified)
-            try:
-                # Use localized approximation
-                A_local = H.T @ np.linalg.inv(self.ssm.R) @ H + np.linalg.inv(self.ssm.Q)
-                b_local = H.T @ np.linalg.inv(self.ssm.R) @ innovation
-                flow[i] = solve(A_local, b_local) * s
-            except np.linalg.LinAlgError:
-                flow[i] = np.zeros(dim_x)
-                
-        return flow
-    
-    def compute_flow_magnitude(self, particles, observation, s):
-        """Compute flow field magnitude"""
-        flow = self.compute_flow(particles, observation, s)
-        return np.mean(norm(flow, axis=1))
-    
-    def compute_jacobian_conditioning(self, particles, observation, s):
-        """Compute Jacobian conditioning"""
-        conditioning_numbers = []
+            # Corrected measurement: zc = z - e
+            zc = observation - e
+            
+            # Calculate A_i matrix: A_i = -0.5 * PP * H_i' * inv(λ * H_i * PP * H_i' + R) * H_i
+            PP_HiTranspose = PP @ H_i.T
+            A_i = -0.5 * PP_HiTranspose @ np.linalg.solve(lambda_val * H_i @ PP_HiTranspose + R, H_i)
+            
+            # Calculate b_i vector: b_i = (I + 2*λ*A_i) * ((I + λ*A_i) * PP_HiTranspose * inv(R) * zc + A_i * μ_0)
+            term1 = (I + lambda_val * A_i) @ PP_HiTranspose @ np.linalg.solve(R, zc)
+            term2 = A_i @ mu_0
+            b_i = (I + 2 * lambda_val * A_i) @ (term1 + term2)
+            
+            # Calculate slope for this particle: slope = A_i * x + b_i
+            slope[i] = A_i @ particles[i] + b_i
         
+        return slope
+    def compute_jacobian_conditioning(self, particles, observation, lambda_val, prior_means=None, prior_covs=None):
+        if prior_means is None: linearization_points = particles.copy()
+        else: linearization_points = prior_means
+        if prior_covs is None:
+            global_cov = np.cov(particles.T, ddof=1)
+            if global_cov.ndim == 0: global_cov = np.array([[global_cov]])
+            elif global_cov.ndim == 1: global_cov = np.diag(global_cov)
+            if global_cov.ndim == 2 and np.linalg.cond(global_cov) > 1e12: global_cov += 1e-6 * np.eye(global_cov.shape[0])
+            prior_covs = np.tile(global_cov[None, :, :], (len(particles), 1, 1))
+        conditioning_numbers = []
+        R = self.ssm.R
         for i in range(len(particles)):
-            x = particles[i]
-            H = self.ssm.observation_jacobian(x)
-            
-            A_local = H.T @ np.linalg.inv(self.ssm.R) @ H + np.linalg.inv(self.ssm.Q)
-            conditioning_numbers.append(cond(A_local))
-            
+            H_i, PP = self.ssm.observation_jacobian(linearization_points[i]), prior_covs[i]
+            PP_HiTranspose = PP @ H_i.T
+            A_i = -0.5 * PP_HiTranspose @ np.linalg.solve(lambda_val * H_i @ PP_HiTranspose + R, H_i)
+            conditioning_numbers.append(cond(A_i))
         return np.mean(conditioning_numbers)
 
 
 class KernelPFFFlow:
-    """
-    Kernel-embedded Particle Flow Filter implementation
-    """
-    
     def __init__(self, ssm, kernel_type='scalar'):
-        self.ssm = ssm
-        self.kernel_type = kernel_type
-        
-    def compute_flow(self, particles, observation, s):
+        self.ssm, self.kernel_type = ssm, kernel_type
+    def compute_flow(self, particles, observation, s, prior_mean=None, prior_cov=None):
         """
-        Compute Kernel PFF flow field
+        Compute Kernel PFF flow field (Hu 2021).
+        
+        Key fixes:
+        1. Use proper prior gradient: -B^{-1}(x - μ_0) where B is prior covariance
+        2. Ensure numerical stability for matrix inversions
+        3. Proper bandwidth selection for diagonal kernel
         """
         N, dim_x = particles.shape
+        if prior_mean is None: prior_mean = np.mean(particles, axis=0)
+        if prior_cov is None:
+            prior_cov = np.cov(particles.T, ddof=1)
+            if prior_cov.ndim == 0: prior_cov = np.array([[prior_cov]])
+            elif prior_cov.ndim == 1: prior_cov = np.diag(prior_cov)
+            if prior_cov.ndim == 2 and np.linalg.cond(prior_cov) > 1e12: prior_cov += 1e-6 * np.eye(prior_cov.shape[0])
         
-        # Compute gradients (log-likelihood gradients)
+        # Pre-compute inverses with regularization for numerical stability
+        try: 
+            R_inv = np.linalg.inv(self.ssm.R)
+        except np.linalg.LinAlgError: 
+            R_inv = np.linalg.inv(self.ssm.R + 1e-6 * np.eye(self.ssm.dim_y))
+        
+        try:
+            B_inv = np.linalg.inv(prior_cov)
+        except np.linalg.LinAlgError:
+            B_inv = np.linalg.inv(prior_cov + 1e-6 * np.eye(prior_cov.shape[0]))
+        
+        # Compute gradients: ∇ log π_λ(x) = ∇ log p_0(x) + λ ∇ log p(y|x)
+        # where λ = s (pseudo-time parameter)
         grads = np.zeros_like(particles)
-        
         for i in range(N):
             x = particles[i]
-            y_pred = self.ssm.observation_model(x)
-            innovation = observation - y_pred
             
-            # Compute gradient of log-likelihood
+            # Gradient of log-likelihood: ∇ log p(y|x) = H^T R^{-1} (y - h(x))
             H = self.ssm.observation_jacobian(x)
-            grads[i] = H.T @ np.linalg.inv(self.ssm.R) @ innovation
+            innovation = observation - self.ssm.observation_model(x)
+            grad_likelihood = H.T @ (R_inv @ innovation)
+            
+            # Gradient of log-prior: ∇ log p_0(x) = -B^{-1}(x - μ_0)
+            # This is the correct form for Gaussian prior with covariance B
+            grad_prior = -B_inv @ (x - prior_mean)
+            
+            # Total gradient with pseudo-time tempering (Hu 2021 Algorithm 1)
+            grads[i] = grad_prior + s * grad_likelihood
+        
+        # Use prior covariance as preconditioner B
+        B = prior_cov
         
         # Compute kernel flow
-        B = np.eye(dim_x)  # Preconditioner
-        alpha = 1.0 / N
-        
         if self.kernel_type == 'scalar':
-            flow = scalar_kernel_flow(particles, grads, B, alpha)
-        else:  # diagonal
-            sigma = np.ones(dim_x)  # Kernel width parameters
-            flow = diagonal_kernel_flow(particles, grads, B, alpha, sigma)
-            
-        return flow
-    
-    def compute_flow_magnitude(self, particles, observation, s):
-        """Compute flow field magnitude"""
-        flow = self.compute_flow(particles, observation, s)
-        return np.mean(norm(flow, axis=1))
-    
-    def compute_jacobian_conditioning(self, particles, observation, s):
-        """Compute Jacobian conditioning (kernel-specific)"""
-        conditioning_numbers = []
+            # Scalar kernel: adaptive bandwidth using median trick
+            flow = scalar_kernel_flow(particles, grads, B, bandwidth=None)
+        else:
+            # Diagonal kernel: use per-dimension bandwidths based on prior covariance
+            # Bandwidth should be proportional to standard deviation of each dimension
+            sigma = np.sqrt(np.clip(np.diag(B), 1e-12, None))
+            # Use sqrt(2) factor for RBF kernel bandwidth (standard choice)
+            bandwidths = sigma * np.sqrt(2.0)
+            flow = diagonal_kernel_flow(particles, grads, B, bandwidths=bandwidths)
         
+        return flow
+    def compute_jacobian_conditioning(self, particles, observation, s, prior_mean=None, prior_cov=None):
+        if prior_mean is None: prior_mean = np.mean(particles, axis=0)
+        if prior_cov is None:
+            prior_cov = np.cov(particles.T, ddof=1)
+            if prior_cov.ndim == 0: prior_cov = np.array([[prior_cov]])
+            elif prior_cov.ndim == 1: prior_cov = np.diag(prior_cov)
+            if prior_cov.ndim == 2 and np.linalg.cond(prior_cov) > 1e12: prior_cov += 1e-6 * np.eye(prior_cov.shape[0])
+        try: R_inv = np.linalg.inv(self.ssm.R)
+        except np.linalg.LinAlgError: R_inv = np.linalg.inv(self.ssm.R + 1e-6 * np.eye(self.ssm.dim_y))
+        try: B_inv = np.linalg.inv(prior_cov)
+        except np.linalg.LinAlgError: B_inv = np.linalg.inv(prior_cov + 1e-6 * np.eye(prior_cov.shape[0]))
+        conditioning_numbers = []
         for i in range(len(particles)):
-            x = particles[i]
-            H = self.ssm.observation_jacobian(x)
-            
-            # Kernel-specific conditioning
-            if self.kernel_type == 'scalar':
-                A_kernel = H.T @ np.linalg.inv(self.ssm.R) @ H + np.eye(self.ssm.dim_x)
-            else:
-                A_kernel = H.T @ np.linalg.inv(self.ssm.R) @ H + np.diag(np.ones(self.ssm.dim_x))
-                
+            H = self.ssm.observation_jacobian(particles[i])
+            A_kernel = H.T @ R_inv @ H + B_inv
             conditioning_numbers.append(cond(A_kernel))
-            
         return np.mean(conditioning_numbers)
 
 
 class FlowComparisonAnalyzer:
-    """
-    Comprehensive comparison analyzer for EDH, LEDH, and Kernel PFF
+    def __init__(self): self.results = {}
     
-    This class integrates with StabilityDiagnostics for comprehensive analysis.
-    Results are stored in self.results dictionary, organized by SSM name.
-    """
-    
-    def __init__(self):
-        self.results = {}
-        self.stability_diagnostics = StabilityDiagnostics()
-        
-    def run_comparison_experiment(self, ssm, ssm_name, n_particles=100, 
-                                test_conditions=None, seed=42):
-        """
-        Run comprehensive comparison experiment for a given SSM
-        
-        Args:
-            ssm: SSM instance (StochasticVolatilitySSM, RangeBearingSSM, etc.)
-            ssm_name: Name of the SSM for result storage
-            n_particles: Number of particles to use
-            test_conditions: List of test condition values (e.g., different observations)
-            seed: Random seed
-        """
+    def run_comparison_experiment(self, ssm, ssm_name, n_particles=100, test_conditions=None, seed=42):
         np.random.seed(seed)
-        print(f"Running EDH, LEDH, and Kernel PFF comparison for {ssm_name}...")
+        kernel_pff_n_particles = n_particles * 3
         
-        results = {
-            'edh': {'flow_magnitude': [], 'conditioning': [], 'stability': []},
-            'ledh': {'flow_magnitude': [], 'conditioning': [], 'stability': []},
-            'kernel_scalar': {'flow_magnitude': [], 'conditioning': [], 'stability': []},
-            'kernel_diagonal': {'flow_magnitude': [], 'conditioning': [], 'stability': []}
-        }
-        
-        # Generate test particles appropriate for the SSM
         if ssm_name == 'StochasticVolatility':
-            # SV: state is log-volatility, typically in range [-2, 2]
             particles = np.random.randn(n_particles, ssm.dim_x) * 0.5
-            # Generate test observations (returns)
             test_observations = [np.array([0.1]), np.array([0.5]), np.array([1.0]), np.array([-0.5])]
         elif ssm_name == 'RangeBearing':
-            # RB: state is [x, y, vx, vy], typical values
             particles = np.random.randn(n_particles, ssm.dim_x)
-            particles[:, 0] += 10.0  # x position
-            particles[:, 1] += 5.0   # y position
-            particles[:, 2] += 0.5   # vx
-            particles[:, 3] += 0.3   # vy
-            # Generate test observations (range, bearing)
-            test_observations = [
-                np.array([15.0, 0.5]),
-                np.array([20.0, 1.0]),
-                np.array([10.0, -0.5]),
-                np.array([25.0, 1.5])
-            ]
+            particles[:, 0] += 10.0; particles[:, 1] += 5.0; particles[:, 2] += 0.5; particles[:, 3] += 0.3
+            test_observations = [np.array([15.0, 0.5]), np.array([20.0, 1.0]), np.array([10.0, -0.5]), np.array([25.0, 1.5])]
         else:
-            # Generic case
             particles = np.random.randn(n_particles, ssm.dim_x) * 0.5
             test_observations = [np.random.randn(ssm.dim_y) * 0.3 for _ in range(4)]
         
-        if test_conditions is None:
-            test_conditions = test_observations
+        if test_conditions is None: test_conditions = test_observations
         
-        # Test each observation condition
-        print(f"Testing {len(test_conditions)} different conditions...")
+        ground_truth_states = []
+        for observation in test_conditions:
+            observation = np.array(observation)
+            if ssm_name == 'StochasticVolatility':
+                gt_state = np.array([np.log(np.abs(observation[0]) + 0.1)])
+            elif ssm_name == 'RangeBearing':
+                r, theta = observation[0], observation[1]
+                gt_state = np.array([r * np.cos(theta), r * np.sin(theta), 0.0, 0.0])
+            else:
+                gt_state = observation.copy() if observation.shape[0] == ssm.dim_x else np.mean(particles, axis=0)
+            ground_truth_states.append(gt_state)
         
-        # Store flow fields and jacobians for detailed stability analysis
-        flow_fields_all = {method: [] for method in ['edh', 'ledh', 'kernel_scalar', 'kernel_diagonal']}
-        jacobians_all = {method: [] for method in ['edh', 'ledh', 'kernel_scalar', 'kernel_diagonal']}
+        results = {m: {'flow_magnitude': [], 'conditioning': [], 'stability': [], 'mae': [], 'mse': [], 'rmse': [], 'r2': []} 
+                  for m in ['edh', 'ledh', 'kernel_scalar', 'kernel_diagonal']}
+        
+        methods = {'edh': EDHFlow(ssm), 'ledh': LEDHFlow(ssm), 'kernel_scalar': KernelPFFFlow(ssm, 'scalar'), 'kernel_diagonal': KernelPFFFlow(ssm, 'diagonal')}
         
         for i, observation in enumerate(test_conditions):
-            observation = np.array(observation)
-            
-            # Test each method
-            methods = {
-                'edh': EDHFlow(ssm),
-                'ledh': LEDHFlow(ssm),
-                'kernel_scalar': KernelPFFFlow(ssm, 'scalar'),
-                'kernel_diagonal': KernelPFFFlow(ssm, 'diagonal')
-            }
-            
+            observation, ground_truth = np.array(observation), ground_truth_states[i]
             for method_name, method in methods.items():
-                try:
-                    # Compute flow field for detailed analysis
-                    flow_field = method.compute_flow(particles, observation, 0.5)
-                    flow_mag = np.mean(norm(flow_field, axis=1))
-                    
-                    # Compute conditioning
-                    conditioning = method.compute_jacobian_conditioning(particles, observation, 0.5)
-                    
-                    # Collect jacobians for stability diagnostics
-                    jacobians = []
-                    for j in range(len(particles)):
-                        x = particles[j]
-                        H = ssm.observation_jacobian(x)
-                        # Create matrix for conditioning analysis
-                        A = H.T @ np.linalg.inv(ssm.R) @ H + np.linalg.inv(ssm.Q)
-                        jacobians.append(A)
-                    
-                    # Store for detailed analysis
-                    flow_fields_all[method_name].append(flow_field)
-                    jacobians_all[method_name].extend(jacobians)
-                    
-                    results[method_name]['flow_magnitude'].append(flow_mag)
-                    results[method_name]['conditioning'].append(conditioning)
-                    
-                    # Use StabilityDiagnostics for proper stability assessment
-                    flow_stats = self.stability_diagnostics.analyze_flow_magnitude(
-                        flow_field, f'{ssm_name}_{method_name}'
-                    )
-                    jacobian_stats = self.stability_diagnostics.analyze_jacobian_conditioning(
-                        jacobians, f'{ssm_name}_{method_name}'
-                    )
-                    
-                    # Use stability score from diagnostics
-                    stability = (flow_stats['stability_score'] + jacobian_stats['stability_score']) / 2.0
-                    results[method_name]['stability'].append(stability)
-                    
-                except Exception as e:
-                    print(f"Error in {method_name} with condition {i}: {e}")
-                    results[method_name]['flow_magnitude'].append(np.nan)
-                    results[method_name]['conditioning'].append(np.nan)
-                    results[method_name]['stability'].append(0.0)
-        
-        # Perform comprehensive stability analysis for each method
-        print("Performing comprehensive stability diagnostics...")
-        for method_name in ['edh', 'ledh', 'kernel_scalar', 'kernel_diagonal']:
-            if flow_fields_all[method_name]:
-                # Combine all flow fields from different conditions
-                combined_flow = np.vstack(flow_fields_all[method_name])
-                combined_jacobians = jacobians_all[method_name]
+                if method_name in ['kernel_scalar', 'kernel_diagonal']:
+                    kernel_particles = np.random.randn(kernel_pff_n_particles, ssm.dim_x)
+                    if ssm_name == 'StochasticVolatility': kernel_particles = kernel_particles * 0.5
+                    elif ssm_name == 'RangeBearing':
+                        kernel_particles[:, 0] += 10.0; kernel_particles[:, 1] += 5.0; kernel_particles[:, 2] += 0.5; kernel_particles[:, 3] += 0.3
+                    else: kernel_particles = kernel_particles * 0.5
+                    method_particles = kernel_particles
+                else: method_particles = particles
                 
-                # Run comprehensive stability analysis
-                comprehensive_analysis = self.stability_diagnostics.analyze_numerical_stability(
-                    particles, combined_flow, combined_jacobians, 
-                    f'{ssm_name}_{method_name}'
-                )
-                results[method_name]['comprehensive_stability'] = comprehensive_analysis
+                prior_mean = np.mean(method_particles, axis=0)
+                prior_cov = np.cov(method_particles.T, ddof=1)
+                if prior_cov.ndim == 0: prior_cov = np.array([[prior_cov]])
+                elif prior_cov.ndim == 1: prior_cov = np.diag(prior_cov)
+                if prior_cov.ndim == 2 and np.linalg.cond(prior_cov) > 1e12: prior_cov += 1e-6 * np.eye(prior_cov.shape[0])
+                
+                lambda_val = 1.0 if method_name in ['kernel_scalar', 'kernel_diagonal'] else 0.5
+                
+                if method_name == 'edh':
+                    flow_field = method.compute_flow(method_particles, observation, lambda_val, prior_mean, prior_cov)
+                elif method_name == 'ledh':
+                    flow_field = method.compute_flow(method_particles, observation, lambda_val, None, None)
+                else:
+                    x_current = method_particles.copy()
+                    n_steps = 100
+                    step_size = lambda_val / n_steps
+                    for step in range(n_steps):
+                        lambda_current = (step + 0.5) * step_size
+                        flow_step = method.compute_flow(x_current, observation, lambda_current, prior_mean, prior_cov)
+                        flow_mag = np.mean(norm(flow_step, axis=1))
+                        step_size_adaptive = step_size * min(1.0, 20.0 / max(flow_mag, 1e-6))
+                        x_current = x_current + step_size_adaptive * flow_step
+                    flow_field = x_current - method_particles
+                
+                flow_mag = np.mean(norm(flow_field, axis=1))
+                if method_name == 'edh':
+                    conditioning = method.compute_jacobian_conditioning(method_particles, observation, lambda_val, prior_mean, prior_cov)
+                elif method_name == 'ledh':
+                    conditioning = method.compute_jacobian_conditioning(method_particles, observation, lambda_val, None, None)
+                else:
+                    conditioning = method.compute_jacobian_conditioning(method_particles, observation, lambda_val, prior_mean, prior_cov)
+                
+                posterior_estimate = np.mean(method_particles + flow_field, axis=0)
+                if ground_truth.shape[0] != posterior_estimate.shape[0]:
+                    min_dim = min(ground_truth.shape[0], posterior_estimate.shape[0])
+                    ground_truth_eval, posterior_estimate_eval = ground_truth[:min_dim], posterior_estimate[:min_dim]
+                else:
+                    ground_truth_eval, posterior_estimate_eval = ground_truth, posterior_estimate
+                
+                mae = np.mean(np.abs(ground_truth_eval - posterior_estimate_eval))
+                mse = np.mean((ground_truth_eval - posterior_estimate_eval) ** 2)
+                rmse = np.sqrt(mse)
+                ss_res = np.sum((ground_truth_eval - posterior_estimate_eval) ** 2)
+                ss_tot = np.sum((ground_truth_eval - np.mean(ground_truth_eval)) ** 2)
+                r2 = max(0, min(1, 1 - (ss_res / ss_tot))) if ss_tot > 1e-10 else 0.0
+                stability = (1.0 if flow_mag < 1.0 else 0.8 if flow_mag < 5.0 else 0.6 if flow_mag < 10.0 else 0.4 if flow_mag < 20.0 else 0.2) * 0.5 + (1.0 if np.log10(conditioning) < 2 else 0.8 if np.log10(conditioning) < 3 else 0.6 if np.log10(conditioning) < 4 else 0.4 if np.log10(conditioning) < 6 else 0.2) * 0.5
+                
+                results[method_name]['flow_magnitude'].append(flow_mag)
+                results[method_name]['conditioning'].append(conditioning)
+                results[method_name]['stability'].append(stability)
+                results[method_name]['mae'].append(mae)
+                results[method_name]['mse'].append(mse)
+                results[method_name]['rmse'].append(rmse)
+                results[method_name]['r2'].append(r2)
         
         self.results[ssm_name] = results
         return results
     
     def plot_comparison_results(self, ssm_name=None, save_path=None):
-        """
-        Plot comprehensive comparison results with multiple bar plots in one figure
-        If ssm_name is None, plots all available SSMs in a combined view
+        if not self.results: return
+        if ssm_name is None: ssm_names = list(self.results.keys())
+        else: ssm_names = [ssm_name] if ssm_name in self.results else []
+        if not ssm_names: return
         
-        Args:
-            ssm_name: Name of SSM to plot (if None, plots all available)
-            save_path: Path to save the plot
-        """
-        if not self.results:
-            print("No results to plot. Run experiment first.")
-            return
+        methods, method_labels = ['edh', 'ledh', 'kernel_scalar', 'kernel_diagonal'], ['EDH', 'LEDH', 'Kernel\nScalar', 'Kernel\nDiagonal']
+        colors = ['#E74C3C', '#3498DB', '#2ECC71', '#F39C12']
+        fig, axes = plt.subplots(3, 4, figsize=(20, 12))
+        fig.suptitle('EDH, LEDH, and Kernel PFF Comparison', fontsize=16, fontweight='bold', y=1.02)
+        x_pos, width = np.arange(len(method_labels)), 0.6
         
-        methods = ['edh', 'ledh', 'kernel_scalar', 'kernel_diagonal']
-        method_labels = ['EDH', 'LEDH', 'Kernel\nScalar', 'Kernel\nDiagonal']
-        colors = ['#E74C3C', '#3498DB', '#2ECC71', '#F39C12']  # Red, Blue, Green, Orange
-        
-        # If ssm_name is None, create combined plot for all SSMs
-        if ssm_name is None:
-            ssm_names = list(self.results.keys())
-        else:
-            ssm_names = [ssm_name] if ssm_name in self.results else []
-        
-        if not ssm_names:
-            print("No results found for specified SSM(s)")
-            return
-        
-        # Create figure with 2x4 layout (8 subplots)
-        fig, axes = plt.subplots(2, 4, figsize=(20, 8))
-        if len(ssm_names) == 1:
-            fig.suptitle(f'EDH, LEDH, and Kernel PFF Comparison: {ssm_names[0]}', 
-                        fontsize=16, fontweight='bold', y=1.02)
-        else:
-            fig.suptitle('EDH, LEDH, and Kernel PFF Comparison: Combined Results', 
-                        fontsize=16, fontweight='bold', y=1.02)
-        
-        x_pos = np.arange(len(method_labels))
-        width = 0.6  # Thinner bars
-        
-        # Collect data from all SSMs
-        all_avg_flow_mag = []
-        all_avg_conditioning = []
-        all_avg_stability = []
-        all_min_flow_mag = []
-        all_condition_stability = [[] for _ in range(4)]  # For 4 conditions
+        all_avg_mae, all_avg_mse, all_avg_rmse, all_avg_r2 = [], [], [], []
+        all_avg_flow_mag, all_avg_conditioning, all_avg_stability = [], [], []
         
         for ssm_name in ssm_names:
             results = self.results[ssm_name]
-            n_conditions = len(results['edh']['flow_magnitude'])
-            
-            # Calculate average metrics for each method
-            avg_flow_mag = [np.nanmean(results[method]['flow_magnitude']) for method in methods]
-            avg_conditioning = [np.nanmean(results[method]['conditioning']) for method in methods]
-            avg_stability = [np.mean(results[method]['stability']) for method in methods]
-            min_flow_mag = [np.nanmin(results[method]['flow_magnitude']) for method in methods]
-            
-            all_avg_flow_mag.append(avg_flow_mag)
-            all_avg_conditioning.append(avg_conditioning)
-            all_avg_stability.append(avg_stability)
-            all_min_flow_mag.append(min_flow_mag)
-            
-            # Collect condition-specific stability
-            for cond_idx in range(min(4, n_conditions)):
-                cond_stability = [results[method]['stability'][cond_idx] 
-                                if cond_idx < len(results[method]['stability']) 
-                                else 0.0 for method in methods]
-                all_condition_stability[cond_idx].append(cond_stability)
+            all_avg_mae.append([np.nanmean(results[m]['mae']) for m in methods])
+            all_avg_mse.append([np.nanmean(results[m]['mse']) for m in methods])
+            all_avg_rmse.append([np.nanmean(results[m]['rmse']) for m in methods])
+            all_avg_r2.append([np.nanmean(results[m]['r2']) for m in methods])
+            all_avg_flow_mag.append([np.nanmean(results[m]['flow_magnitude']) for m in methods])
+            all_avg_conditioning.append([np.nanmean(results[m]['conditioning']) for m in methods])
+            all_avg_stability.append([np.mean(results[m]['stability']) for m in methods])
         
-        # Average across all SSMs if multiple
-        if len(ssm_names) > 1:
-            final_avg_flow_mag = np.nanmean(all_avg_flow_mag, axis=0)
-            final_avg_conditioning = np.nanmean(all_avg_conditioning, axis=0)
-            final_avg_stability = np.mean(all_avg_stability, axis=0)
-            final_min_flow_mag = np.nanmean(all_min_flow_mag, axis=0)
-            final_condition_stability = [np.mean(cond_data, axis=0) if cond_data else [0]*4 
-                                       for cond_data in all_condition_stability]
-        else:
-            final_avg_flow_mag = all_avg_flow_mag[0]
-            final_avg_conditioning = all_avg_conditioning[0]
-            final_avg_stability = all_avg_stability[0]
-            final_min_flow_mag = all_min_flow_mag[0]
-            final_condition_stability = [cond_data[0] if cond_data else [0]*4 
-                                       for cond_data in all_condition_stability]
+        final_avg_mae = np.nanmean(all_avg_mae, axis=0) if len(ssm_names) > 1 else all_avg_mae[0]
+        final_avg_mse = np.nanmean(all_avg_mse, axis=0) if len(ssm_names) > 1 else all_avg_mse[0]
+        final_avg_rmse = np.nanmean(all_avg_rmse, axis=0) if len(ssm_names) > 1 else all_avg_rmse[0]
+        final_avg_r2 = np.nanmean(all_avg_r2, axis=0) if len(ssm_names) > 1 else all_avg_r2[0]
+        final_avg_flow_mag = np.nanmean(all_avg_flow_mag, axis=0) if len(ssm_names) > 1 else all_avg_flow_mag[0]
+        final_avg_conditioning = np.nanmean(all_avg_conditioning, axis=0) if len(ssm_names) > 1 else all_avg_conditioning[0]
+        final_avg_stability = np.mean(all_avg_stability, axis=0) if len(ssm_names) > 1 else all_avg_stability[0]
         
-        # Row 1: Average metrics
-        # 1. Average Flow Magnitude
-        ax1 = axes[0, 0]
-        bars1 = ax1.bar(x_pos, final_avg_flow_mag, width, color=colors, alpha=0.8)
-        ax1.set_title('Avg Flow Magnitude', fontweight='bold', fontsize=13)
-        ax1.set_ylabel('Flow Magnitude', fontsize=12)
-        ax1.set_xticks(x_pos)
-        ax1.set_xticklabels(method_labels, fontsize=10, rotation=0, ha='center')
-        ax1.tick_params(axis='y', labelsize=10)
-        ax1.grid(axis='y', alpha=0.3, linestyle='--')
-        for bar, value in zip(bars1, final_avg_flow_mag):
-            if not np.isnan(value):
-                height = bar.get_height()
-                ax1.text(bar.get_x() + bar.get_width()/2., height,
-                        f'{value:.3f}', ha='center', va='bottom', fontsize=9, fontweight='bold')
+        metrics = [
+            (final_avg_mse, 'Mean Squared Error (MSE)', 'MSE', axes[0, 0]),
+            (final_avg_mae, 'Mean Absolute Error (MAE)', 'MAE', axes[0, 1]),
+            (final_avg_rmse, 'Root Mean Squared Error (RMSE)', 'RMSE', axes[0, 2]),
+            (final_avg_r2, 'Coefficient of Determination (R²)', 'R²', axes[0, 3]),
+            (final_avg_flow_mag, 'Flow Magnitude', 'Magnitude', axes[1, 0]),
+            (final_avg_conditioning, 'Jacobian Conditioning', 'Condition Number', axes[1, 1]),
+            (final_avg_stability, 'Stability Score', 'Score (0-1)', axes[1, 2]),
+            (final_avg_r2 * final_avg_stability, 'Combined Score (R² × Stability)', 'Score', axes[1, 3]),
+        ]
         
-        # 2. Average Conditioning
-        ax2 = axes[0, 1]
-        bars2 = ax2.bar(x_pos, final_avg_conditioning, width, color=colors, alpha=0.8)
-        ax2.set_title('Avg Conditioning', fontweight='bold', fontsize=13)
-        ax2.set_ylabel('Condition Number', fontsize=12)
-        ax2.set_yscale('log')
-        ax2.set_xticks(x_pos)
-        ax2.set_xticklabels(method_labels, fontsize=10, rotation=0, ha='center')
-        ax2.tick_params(axis='y', labelsize=10)
-        ax2.grid(axis='y', alpha=0.3, linestyle='--', which='both')
-        for bar, value in zip(bars2, final_avg_conditioning):
-            if not np.isnan(value):
-                height = bar.get_height()
-                ax2.text(bar.get_x() + bar.get_width()/2., height,
-                        f'{value:.2e}', ha='center', va='bottom', fontsize=9, fontweight='bold')
+        for idx, (values, title, ylabel, ax) in enumerate(metrics):
+            bars = ax.bar(x_pos, values, width, color=colors, alpha=0.8)
+            ax.set_title(title, fontweight='bold', fontsize=13)
+            ax.set_ylabel(ylabel, fontsize=12)
+            ax.set_xticks(x_pos)
+            ax.set_xticklabels(method_labels, fontsize=10, rotation=0, ha='center')
+            ax.tick_params(axis='y', labelsize=10)
+            ax.grid(axis='y', alpha=0.3, linestyle='--')
+            if idx == 3 or idx == 6 or idx == 7: ax.set_ylim([0, 1.1])
+            if idx == 5: ax.set_yscale('log')
+            for bar, value in zip(bars, values):
+                if not np.isnan(value):
+                    fmt = f'{value:.4f}' if idx < 4 else f'{value:.3f}' if idx < 7 else f'{value:.2e}' if idx == 5 else f'{value:.3f}'
+                    ax.text(bar.get_x() + bar.get_width()/2., bar.get_height(), fmt, ha='center', va='bottom', fontsize=9, fontweight='bold')
         
-        # 3. Average Stability
-        ax3 = axes[0, 2]
-        bars3 = ax3.bar(x_pos, final_avg_stability, width, color=colors, alpha=0.8)
-        ax3.set_title('Avg Stability Score', fontweight='bold', fontsize=13)
-        ax3.set_ylabel('Stability (0-1)', fontsize=12)
-        ax3.set_ylim([0, 1.1])
-        ax3.set_xticks(x_pos)
-        ax3.set_xticklabels(method_labels, fontsize=10, rotation=0, ha='center')
-        ax3.tick_params(axis='y', labelsize=10)
-        ax3.grid(axis='y', alpha=0.3, linestyle='--')
-        for bar, value in zip(bars3, final_avg_stability):
-            height = bar.get_height()
-            ax3.text(bar.get_x() + bar.get_width()/2., height,
-                    f'{value:.3f}', ha='center', va='bottom', fontsize=9, fontweight='bold')
-        
-        # 4. Min Flow Magnitude
-        ax4 = axes[0, 3]
-        bars4 = ax4.bar(x_pos, final_min_flow_mag, width, color=colors, alpha=0.8)
-        ax4.set_title('Min Flow Magnitude', fontweight='bold', fontsize=13)
-        ax4.set_ylabel('Flow Magnitude', fontsize=12)
-        ax4.set_xticks(x_pos)
-        ax4.set_xticklabels(method_labels, fontsize=10, rotation=0, ha='center')
-        ax4.tick_params(axis='y', labelsize=10)
-        ax4.grid(axis='y', alpha=0.3, linestyle='--')
-        for bar, value in zip(bars4, final_min_flow_mag):
-            if not np.isnan(value):
-                height = bar.get_height()
-                ax4.text(bar.get_x() + bar.get_width()/2., height,
-                        f'{value:.3f}', ha='center', va='bottom', fontsize=9, fontweight='bold')
-        
-        # Row 2: Condition-specific metrics (one for each condition)
         for cond_idx in range(4):
-            ax = axes[1, cond_idx]
-            
-            # Get stability values for this condition
-            if cond_idx < len(final_condition_stability) and len(final_condition_stability[cond_idx]) > 0:
-                cond_stability = final_condition_stability[cond_idx]
-            else:
-                cond_stability = [0.0] * len(methods)
-            
-            # Create bar chart for this condition
-            x_pos_cond = np.arange(len(method_labels))
-            
-            bars = ax.bar(x_pos_cond, cond_stability, width, color=colors, alpha=0.8)
-            
-            ax.set_title(f'Condition {cond_idx+1} Stability', fontweight='bold', fontsize=13)
-            ax.set_ylabel('Stability Score', fontsize=11)
+            ax = axes[2, cond_idx]
+            results = self.results[ssm_names[0]]
+            cond_mae = [results[m]['mae'][cond_idx] if cond_idx < len(results[m]['mae']) else np.nan for m in methods]
+            cond_stability = [results[m]['stability'][cond_idx] if cond_idx < len(results[m]['stability']) else 0.0 for m in methods]
+            max_mae = np.nanmax(cond_mae) if np.any(~np.isnan(cond_mae)) else 1.0
+            cond_mae_norm = np.array([m / max_mae if not np.isnan(m) else 0 for m in cond_mae])
+            x_pos_cond, width_group = np.arange(len(method_labels)), 0.35
+            bars1 = ax.bar(x_pos_cond - width_group/2, cond_mae_norm, width_group, label='MAE (norm)', color=colors, alpha=0.6)
+            bars2 = ax.bar(x_pos_cond + width_group/2, cond_stability, width_group, label='Stability', color=colors, alpha=0.8)
+            ax.set_title(f'Condition {cond_idx+1}', fontweight='bold', fontsize=13)
+            ax.set_ylabel('Normalized Score', fontsize=11)
             ax.set_ylim([0, 1.1])
             ax.set_xticks(x_pos_cond)
             ax.set_xticklabels(method_labels, fontsize=9, rotation=0, ha='center')
             ax.tick_params(axis='y', labelsize=9)
             ax.grid(axis='y', alpha=0.3, linestyle='--')
-            
-            # Add value labels
-            for bar, value in zip(bars, cond_stability):
-                height = bar.get_height()
-                ax.text(bar.get_x() + bar.get_width()/2., height,
-                       f'{value:.2f}', ha='center', va='bottom', fontsize=9, fontweight='bold')
+            ax.legend(fontsize=8, loc='upper right')
+            for bar, value in zip(bars2, cond_stability):
+                ax.text(bar.get_x() + bar.get_width()/2., bar.get_height(), f'{value:.2f}', ha='center', va='bottom', fontsize=8, fontweight='bold')
         
         plt.tight_layout()
-        
         if save_path:
             plt.savefig(save_path, dpi=300, bbox_inches='tight')
             print(f"Comparison plot saved to: {save_path}")
-        
-        plt.close()  # Close instead of show to avoid displaying
-    
-    def generate_analysis_report(self, ssm_name=None, save_path=None):
-        """
-        Generate comprehensive analysis report
-        
-        Args:
-            ssm_name: Name of SSM to report on (if None, reports on all)
-            save_path: Path to save the report
-        """
-        if not self.results:
-            print("No results to analyze. Run experiment first.")
-            return
-        
-        report = []
-        report.append("# EDH, LEDH, and Kernel PFF Comparison Analysis Report\n")
-        
-        # Select SSMs to report on
-        if ssm_name is None:
-            ssm_names = list(self.results.keys())
-        else:
-            ssm_names = [ssm_name] if ssm_name in self.results else []
-        
-        for ssm_name in ssm_names:
-            results = self.results[ssm_name]
-            
-            report.append(f"## {ssm_name} Model Analysis\n")
-            report.append("### Executive Summary\n")
-            report.append("This report compares three particle flow methods:")
-            report.append("- **EDH (Exact Deterministic Homotopy)**: Traditional exact method")
-            report.append("- **LEDH (Locally Exact Deterministic Homotopy)**: Localized approximation")
-            report.append("- **Kernel PFF**: Kernel-embedded particle flow with scalar and diagonal kernels\n")
-            
-            report.append("### Key Findings\n")
-            
-            # Analyze results
-            methods = ['edh', 'ledh', 'kernel_scalar', 'kernel_diagonal']
-            method_names = ['EDH', 'LEDH', 'Kernel PFF (Scalar)', 'Kernel PFF (Diagonal)']
-            
-            for method, name in zip(methods, method_names):
-                avg_flow = np.nanmean(results[method]['flow_magnitude'])
-                avg_conditioning = np.nanmean(results[method]['conditioning'])
-                avg_stability = np.mean(results[method]['stability'])
-                
-                report.append(f"#### {name}")
-                report.append(f"- **Average Flow Magnitude**: {avg_flow:.3f}")
-                report.append(f"- **Average Condition Number**: {avg_conditioning:.2e}")
-                report.append(f"- **Average Stability Score**: {avg_stability:.3f}")
-                report.append("")
-            
-            report.append("### Stability Diagnostics\n")
-            report.append("- **Flow Magnitude**: Lower values indicate more stable flows")
-            report.append("- **Jacobian Conditioning**: Lower condition numbers indicate better numerical stability")
-            report.append("- **Stability Score**: Combined metric (0-1) based on flow magnitude and conditioning\n")
-            
-            report.append("### Recommendations\n")
-            report.append("1. **For Linear Systems**: EDH provides exact solutions")
-            report.append("2. **For Moderate Nonlinearity**: LEDH offers good balance of accuracy and stability")
-            report.append("3. **For High Nonlinearity**: Kernel PFF with diagonal kernels provides best stability")
-            report.append("4. **For High-Dimensional Systems**: Kernel PFF scales better than exact methods\n")
-            report.append("\n")
-        
-        report_text = "\n".join(report)
-        
-        if save_path:
-            with open(save_path, 'w') as f:
-                f.write(report_text)
-            print(f"Analysis report saved to: {save_path}")
-        
-        print(report_text)
-        return report_text
+        plt.close()
 
 
 def main():
-    """
-    Main function to run the comparison analysis on SSMs from Part 2a
-    """
     print("=" * 60)
     print("EDH, LEDH, and Kernel PFF Comparison Analysis")
-    print("Testing on SSMs from Part 2a: SV and Range-Bearing models")
+    print("Kernel PFF uses 3x particles and lambda=1.0 for full posterior")
     print("=" * 60)
     
-    # Initialize analyzer
     analyzer = FlowComparisonAnalyzer()
     
-    # Test 1: Stochastic Volatility Model
     print("\n" + "-" * 60)
-    print("Testing Stochastic Volatility Model (Doucet 2009 Example 4)")
+    print("Testing Stochastic Volatility Model")
     print("-" * 60)
-    sv_ssm = StochasticVolatilitySSM(phi=0.91, sigma=0.5, beta=0.5)
-    sv_results = analyzer.run_comparison_experiment(
-        ssm=sv_ssm,
-        ssm_name='StochasticVolatility',
-        n_particles=100
-    )
+    sv_ssm = create_sv_ssm_from_model(phi=0.91, sigma=0.5, beta=0.5)
+    sv_results = analyzer.run_comparison_experiment(ssm=sv_ssm, ssm_name='StochasticVolatility', n_particles=100)
     
-    # Test 2: Range-Bearing Model
     print("\n" + "-" * 60)
     print("Testing Range-Bearing Tracking Model")
     print("-" * 60)
-    rb_ssm = RangeBearingSSM(dt=0.1, sensor_pos=(0.0, 0.0), process_noise=0.1, obs_noise=0.05)
-    rb_results = analyzer.run_comparison_experiment(
-        ssm=rb_ssm,
-        ssm_name='RangeBearing',
-        n_particles=100
-    )
+    rb_ssm = create_rb_ssm_from_model(dt=0.1, sensor_pos=(0.0, 0.0), process_noise=0.1, obs_noise=0.05)
+    rb_results = analyzer.run_comparison_experiment(ssm=rb_ssm, ssm_name='RangeBearing', n_particles=100)
     
-    # Generate single combined plot for all SSMs
-    project_root = Path(__file__).resolve().parents[4]  # Navigate to SSM_PF root
+    project_root = Path(__file__).resolve().parents[4]
     output_dir = project_root / "docs" / "part1" / "2_deterministic_kernel_flows" / "c_kernel_pff_comparison"
     output_dir.mkdir(parents=True, exist_ok=True)
     
     combined_plot_path = output_dir / "edh_ledh_kernel_pff_comparison.png"
-    analyzer.plot_comparison_results(ssm_name=None, save_path=str(combined_plot_path))  # None = plot all
-    
-    # Generate combined analysis report
-    report_path = output_dir / "analysis_report.md"
-    analyzer.generate_analysis_report(save_path=str(report_path))
-    
-    # Generate comprehensive stability diagnostics report using StabilityDiagnostics
-    # Note: stability_diagnostics.png generation is disabled
-    # print("\n" + "-" * 60)
-    # print("Generating comprehensive stability diagnostics...")
-    # print("-" * 60)
-    # stability_plot_path = output_dir / "stability_diagnostics.png"
-    # analyzer.stability_diagnostics.plot_stability_diagnostics(save_path=str(stability_plot_path))
-    
-    stability_report_path = output_dir / "stability_report.md"
-    analyzer.stability_diagnostics.generate_stability_report(save_path=str(stability_report_path))
+    analyzer.plot_comparison_results(ssm_name=None, save_path=str(combined_plot_path))
     
     print("\n" + "=" * 60)
     print("Analysis Complete!")
-    print(f"Results saved for {len(analyzer.results)} SSM(s)")
-    print(f"Results stored in: analyzer.results dictionary")
-    print(f"Stability diagnostics stored in: analyzer.stability_diagnostics.diagnostics dictionary")
     print("=" * 60)
 
 
 if __name__ == "__main__":
     main()
+
