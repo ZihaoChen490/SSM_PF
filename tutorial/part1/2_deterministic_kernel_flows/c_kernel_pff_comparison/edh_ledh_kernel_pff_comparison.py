@@ -19,41 +19,114 @@ from rb import range_bearing_model
 from pff_kernels import scalar_kernel_flow, diagonal_kernel_flow
 
 
-def create_sv_ssm_from_model(phi=0.91, sigma=0.5, beta=0.5, seed=42):
+def create_sv_ssm_from_model(phi=0.91, sigma=0.5, beta=0.5, n_assets=5, seed=42):
+    """
+    Create multi-dimensional Stochastic Volatility model (multi-asset volatility).
+    Increased complexity: n_assets-dimensional state space.
+    """
     _, _, sv_params = doucet09_sv_model(T=1, phi=phi, sigma=sigma, beta=beta, seed=seed)
     class SSMObject: pass
     ssm = SSMObject()
     ssm.phi, ssm.sigma, ssm.beta = sv_params['phi'], sv_params['sigma'], sv_params['beta']
-    ssm.dim_x, ssm.dim_y = 1, 1
-    ssm.Q, ssm.R = np.array([[sigma**2]]), np.array([[0.01]])
-    ssm.transition_model = lambda x: np.array([ssm.phi * x[0]])
-    ssm.observation_model = lambda x: np.array([ssm.beta * np.exp(x[0] / 2)])
-    ssm.transition_jacobian = lambda x: np.array([[ssm.phi]])
-    ssm.observation_jacobian = lambda x: np.array([[ssm.beta * 0.5 * np.exp(x[0] / 2)]])
+    ssm.n_assets = n_assets
+    ssm.dim_x, ssm.dim_y = n_assets, n_assets
+    
+    # Multi-dimensional transition: each asset has correlated volatility
+    # Transition matrix with coupling between assets
+    phi_matrix = np.eye(n_assets) * phi
+    # Add weak coupling between adjacent assets
+    for i in range(n_assets - 1):
+        phi_matrix[i, i+1] = 0.05
+        phi_matrix[i+1, i] = 0.05
+    
+    # Process noise covariance with correlation
+    Q_base = sigma**2 * np.eye(n_assets)
+    Q_corr = 0.1 * sigma**2 * (np.ones((n_assets, n_assets)) - np.eye(n_assets))
+    ssm.Q = Q_base + Q_corr
+    
+    # Observation noise covariance
+    ssm.R = 0.01 * np.eye(n_assets)
+    
+    # Transition model: correlated volatility evolution
+    ssm.transition_model = lambda x: phi_matrix @ x
+    
+    # Observation model: each asset has its own volatility observation
+    ssm.observation_model = lambda x: np.array([beta * np.exp(x[i] / 2) for i in range(n_assets)])
+    
+    # Transition Jacobian
+    ssm.transition_jacobian = lambda x: phi_matrix.copy()
+    
+    # Observation Jacobian: diagonal with exponential terms
+    def obs_jac(x):
+        H = np.zeros((n_assets, n_assets))
+        for i in range(n_assets):
+            H[i, i] = beta * 0.5 * np.exp(x[i] / 2)
+        return H
+    ssm.observation_jacobian = obs_jac
+    
     return ssm
 
 
-def create_rb_ssm_from_model(dt=0.1, sensor_pos=(0.0, 0.0), process_noise=0.1, obs_noise=0.05, seed=42):
+def create_rb_ssm_from_model(dt=0.1, sensor_pos=(0.0, 0.0), process_noise=0.1, obs_noise=0.05, include_acceleration=True, seed=42):
+    """
+    Create Range-Bearing tracking model with increased complexity.
+    If include_acceleration=True: 6D state (x, y, vx, vy, ax, ay) - constant acceleration model
+    If include_acceleration=False: 4D state (x, y, vx, vy) - constant velocity model
+    """
     rb_results = range_bearing_model(T=1, dt=dt, sensor_pos=sensor_pos, process_noise=process_noise, obs_noise=obs_noise, seed=seed)
     params = rb_results['params']
     class SSMObject: pass
     ssm = SSMObject()
     ssm.dt, ssm.sensor_pos, ssm.process_noise, ssm.obs_noise = params['dt'], np.array(params['sensor_pos']), params['process_noise'], params['obs_noise']
-    ssm.dim_x, ssm.dim_y = 4, 2
-    ssm.Q = process_noise**2 * np.array([[dt**4/4, 0, dt**3/2, 0], [0, dt**4/4, 0, dt**3/2], [dt**3/2, 0, dt**2, 0], [0, dt**3/2, 0, dt**2]])
-    ssm.R, ssm.F = np.eye(2) * obs_noise**2, np.array([[1, 0, dt, 0], [0, 1, 0, dt], [0, 0, 1, 0], [0, 0, 0, 1]])
+    ssm.include_acceleration = include_acceleration
+    
+    if include_acceleration:
+        # 6D state: [x, y, vx, vy, ax, ay] - constant acceleration model
+        ssm.dim_x, ssm.dim_y = 6, 2
+        
+        # Transition matrix for constant acceleration model
+        ssm.F = np.array([
+            [1, 0, dt, 0, dt**2/2, 0],
+            [0, 1, 0, dt, 0, dt**2/2],
+            [0, 0, 1, 0, dt, 0],
+            [0, 0, 0, 1, 0, dt],
+            [0, 0, 0, 0, 1, 0],
+            [0, 0, 0, 0, 0, 1]
+        ])
+        
+        # Process noise covariance for constant acceleration model
+        q = process_noise**2
+        ssm.Q = q * np.array([
+            [dt**6/36, 0, dt**5/12, 0, dt**4/6, 0],
+            [0, dt**6/36, 0, dt**5/12, 0, dt**4/6],
+            [dt**5/12, 0, dt**4/4, 0, dt**3/2, 0],
+            [0, dt**5/12, 0, dt**4/4, 0, dt**3/2],
+            [dt**4/6, 0, dt**3/2, 0, dt**2, 0],
+            [0, dt**4/6, 0, dt**3/2, 0, dt**2]
+        ])
+    else:
+        # 4D state: [x, y, vx, vy] - constant velocity model (original)
+        ssm.dim_x, ssm.dim_y = 4, 2
+        ssm.F = np.array([[1, 0, dt, 0], [0, 1, 0, dt], [0, 0, 1, 0], [0, 0, 0, 1]])
+        ssm.Q = process_noise**2 * np.array([[dt**4/4, 0, dt**3/2, 0], [0, dt**4/4, 0, dt**3/2], [dt**3/2, 0, dt**2, 0], [0, dt**3/2, 0, dt**2]])
+    
+    ssm.R = np.eye(2) * obs_noise**2
     F, sensor_pos_arr = ssm.F, ssm.sensor_pos
+    
     ssm.transition_model = lambda x: F @ x
     ssm.observation_model = lambda x: np.array([np.sqrt((x[0]-sensor_pos_arr[0])**2 + (x[1]-sensor_pos_arr[1])**2), np.arctan2(x[1]-sensor_pos_arr[1], x[0]-sensor_pos_arr[0])])
     ssm.transition_jacobian = lambda x: F.copy()
+    
     def obs_jac(x):
         dx, dy = x[0]-sensor_pos_arr[0], x[1]-sensor_pos_arr[1]
         r_sq = max(dx**2 + dy**2, 1e-20)
-        H = np.zeros((2, 4))
+        H = np.zeros((2, ssm.dim_x))
         H[0, 0], H[0, 1] = dx/np.sqrt(r_sq), dy/np.sqrt(r_sq)
         H[1, 0], H[1, 1] = -dy/r_sq, dx/r_sq
+        # Velocity and acceleration don't directly affect range/bearing measurements
         return H
     ssm.observation_jacobian = obs_jac
+    
     return ssm
 
 
@@ -276,10 +349,23 @@ class FlowComparisonAnalyzer:
         
         if ssm_name == 'StochasticVolatility':
             particles = np.random.randn(n_particles, ssm.dim_x) * 0.5
-            test_observations = [np.array([0.1]), np.array([0.5]), np.array([1.0]), np.array([-0.5])]
+            # Multi-dimensional observations
+            test_observations = [
+                np.array([0.1] * ssm.dim_y),
+                np.array([0.5] * ssm.dim_y),
+                np.array([1.0] * ssm.dim_y),
+                np.array([-0.5] * ssm.dim_y)
+            ]
         elif ssm_name == 'RangeBearing':
             particles = np.random.randn(n_particles, ssm.dim_x)
-            particles[:, 0] += 10.0; particles[:, 1] += 5.0; particles[:, 2] += 0.5; particles[:, 3] += 0.3
+            # Initialize based on state dimension
+            particles[:, 0] += 10.0  # x
+            particles[:, 1] += 5.0   # y
+            particles[:, 2] += 0.5   # vx
+            particles[:, 3] += 0.3   # vy
+            if ssm.dim_x >= 6:
+                particles[:, 4] += 0.1  # ax
+                particles[:, 5] += 0.05  # ay
             test_observations = [np.array([15.0, 0.5]), np.array([20.0, 1.0]), np.array([10.0, -0.5]), np.array([25.0, 1.5])]
         else:
             particles = np.random.randn(n_particles, ssm.dim_x) * 0.5
@@ -291,10 +377,16 @@ class FlowComparisonAnalyzer:
         for observation in test_conditions:
             observation = np.array(observation)
             if ssm_name == 'StochasticVolatility':
-                gt_state = np.array([np.log(np.abs(observation[0]) + 0.1)])
+                # Multi-dimensional ground truth
+                gt_state = np.array([np.log(np.abs(obs) + 0.1) for obs in observation])
             elif ssm_name == 'RangeBearing':
                 r, theta = observation[0], observation[1]
-                gt_state = np.array([r * np.cos(theta), r * np.sin(theta), 0.0, 0.0])
+                if ssm.dim_x >= 6:
+                    # 6D state with acceleration
+                    gt_state = np.array([r * np.cos(theta), r * np.sin(theta), 0.0, 0.0, 0.0, 0.0])
+                else:
+                    # 4D state
+                    gt_state = np.array([r * np.cos(theta), r * np.sin(theta), 0.0, 0.0])
             else:
                 gt_state = observation.copy() if observation.shape[0] == ssm.dim_x else np.mean(particles, axis=0)
             ground_truth_states.append(gt_state)
@@ -309,10 +401,18 @@ class FlowComparisonAnalyzer:
             for method_name, method in methods.items():
                 if method_name in ['kernel_scalar', 'kernel_diagonal']:
                     kernel_particles = np.random.randn(kernel_pff_n_particles, ssm.dim_x)
-                    if ssm_name == 'StochasticVolatility': kernel_particles = kernel_particles * 0.5
+                    if ssm_name == 'StochasticVolatility': 
+                        kernel_particles = kernel_particles * 0.5
                     elif ssm_name == 'RangeBearing':
-                        kernel_particles[:, 0] += 10.0; kernel_particles[:, 1] += 5.0; kernel_particles[:, 2] += 0.5; kernel_particles[:, 3] += 0.3
-                    else: kernel_particles = kernel_particles * 0.5
+                        kernel_particles[:, 0] += 10.0  # x
+                        kernel_particles[:, 1] += 5.0   # y
+                        kernel_particles[:, 2] += 0.5   # vx
+                        kernel_particles[:, 3] += 0.3   # vy
+                        if ssm.dim_x >= 6:
+                            kernel_particles[:, 4] += 0.1   # ax
+                            kernel_particles[:, 5] += 0.05  # ay
+                    else: 
+                        kernel_particles = kernel_particles * 0.5
                     method_particles = kernel_particles
                 else: method_particles = particles
                 
@@ -329,16 +429,22 @@ class FlowComparisonAnalyzer:
                 elif method_name == 'ledh':
                     flow_field = method.compute_flow(method_particles, observation, lambda_val, None, None)
                 else:
+                    # Kernel PFF: integrate flow from λ=0 to λ=1.0
                     x_current = method_particles.copy()
                     n_steps = 100
                     step_size = lambda_val / n_steps
+                    total_displacement = np.zeros_like(method_particles)
+                    
                     for step in range(n_steps):
-                        lambda_current = (step + 0.5) * step_size
+                        lambda_current = step * step_size  # Use step instead of (step + 0.5)
                         flow_step = method.compute_flow(x_current, observation, lambda_current, prior_mean, prior_cov)
                         flow_mag = np.mean(norm(flow_step, axis=1))
+                        # Adaptive step size to prevent instability
                         step_size_adaptive = step_size * min(1.0, 20.0 / max(flow_mag, 1e-6))
                         x_current = x_current + step_size_adaptive * flow_step
-                    flow_field = x_current - method_particles
+                        total_displacement += step_size_adaptive * flow_step
+                    
+                    flow_field = total_displacement  # Total displacement after integration
                 
                 flow_mag = np.mean(norm(flow_field, axis=1))
                 if method_name == 'edh':
@@ -348,7 +454,11 @@ class FlowComparisonAnalyzer:
                 else:
                     conditioning = method.compute_jacobian_conditioning(method_particles, observation, lambda_val, prior_mean, prior_cov)
                 
-                posterior_estimate = np.mean(method_particles + flow_field, axis=0)
+                # For Kernel PFF, use x_current directly (more accurate than method_particles + flow_field)
+                if method_name in ['kernel_scalar', 'kernel_diagonal']:
+                    posterior_estimate = np.mean(x_current, axis=0)
+                else:
+                    posterior_estimate = np.mean(method_particles + flow_field, axis=0)
                 if ground_truth.shape[0] != posterior_estimate.shape[0]:
                     min_dim = min(ground_truth.shape[0], posterior_estimate.shape[0])
                     ground_truth_eval, posterior_estimate_eval = ground_truth[:min_dim], posterior_estimate[:min_dim]
@@ -470,15 +580,19 @@ def main():
     analyzer = FlowComparisonAnalyzer()
     
     print("\n" + "-" * 60)
-    print("Testing Stochastic Volatility Model")
+    print("Testing Stochastic Volatility Model (Multi-Asset, Increased Complexity)")
     print("-" * 60)
-    sv_ssm = create_sv_ssm_from_model(phi=0.91, sigma=0.5, beta=0.5)
+    # Increased complexity: 5D multi-asset volatility model
+    sv_ssm = create_sv_ssm_from_model(phi=0.91, sigma=0.5, beta=0.5, n_assets=5)
+    print(f"SV Model: {sv_ssm.dim_x}D state space, {sv_ssm.dim_y}D observations")
     sv_results = analyzer.run_comparison_experiment(ssm=sv_ssm, ssm_name='StochasticVolatility', n_particles=100)
     
     print("\n" + "-" * 60)
-    print("Testing Range-Bearing Tracking Model")
+    print("Testing Range-Bearing Tracking Model (Constant Acceleration, Increased Complexity)")
     print("-" * 60)
-    rb_ssm = create_rb_ssm_from_model(dt=0.1, sensor_pos=(0.0, 0.0), process_noise=0.1, obs_noise=0.05)
+    # Increased complexity: 6D constant acceleration model
+    rb_ssm = create_rb_ssm_from_model(dt=0.1, sensor_pos=(0.0, 0.0), process_noise=0.1, obs_noise=0.05, include_acceleration=True)
+    print(f"RB Model: {rb_ssm.dim_x}D state space (x, y, vx, vy, ax, ay), {rb_ssm.dim_y}D observations")
     rb_results = analyzer.run_comparison_experiment(ssm=rb_ssm, ssm_name='RangeBearing', n_particles=100)
     
     project_root = Path(__file__).resolve().parents[4]

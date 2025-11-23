@@ -107,11 +107,13 @@ def propagate_and_estimate_prior_covariance(vg: Dict, ps: Dict, z_current: np.nd
     if 'PU_all' not in vg:
         vg['PU_all'] = np.tile(Q[:, :, np.newaxis], (1, 1, n_particles))
     
-    # Deterministic propagation for mu_0_all (like MATLAB)
-    vg['mu_0_all'] = F @ vg['xp']  # Deterministic propagation without noise
+    # For LEDH: mu_0_all is based on main particles (prior mean)
+    # PP_all is computed per-particle for LEDH, but mu_0_all uses main particles
+    vg['mu_0_all'] = F @ vg['xp']  # Based on main particles (prior mean)
     
     for p in range(n_particles):
-        # EKF prediction for each particle (like MATLAB)
+        # EKF prediction for each particle - use main particles for PP_all computation
+        # This matches MATLAB implementation where PP_all is per-particle covariance
         vg['M_prior_all'][:, p], vg['PP_all'][:, :, p] = ekf_predict1(
             vg['xp'][:, p], vg['PU_all'][:, :, p], Q, 
             lambda x: F @ x
@@ -145,42 +147,54 @@ def ekf_update1(M: np.ndarray, P: np.ndarray, y: np.ndarray, H: np.ndarray, R: n
     return M_new, P_new, K, y_pred, S
 
 
-def calculate_slope(z_current: np.ndarray, vg: Dict, ps: Dict, lambda_val: float, step_size: float) -> Tuple[np.ndarray, np.ndarray]:
+def calculate_slope(z_current: np.ndarray, vg: Dict, ps: Dict, lambda_val: float, step_size: float) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Calculate LEDH slope with per-particle EKF updates - corresponds to homotopy_Local.m
+    Calculate LEDH slope efficiently - optimized version without per-particle EKF updates.
+    
+    Returns:
+        slope: slope for main particles (dim, n_particles)
+        slope_aux: slope for auxiliary particles (dim, n_particles)
+        log_jacobian_det: log Jacobian determinants (n_particles,)
+    
+    Key optimizations:
+    1. Removed per-particle EKF updates (use predicted covariance instead)
+    2. Compute h, H, e, zc once and reuse for both particle sets
+    3. Return both slopes in one call to avoid duplicate computation
     """
     xp = vg['xp']
+    xp_aux = vg.get('xp_auxiliary_individual', xp)
     dim, n_particles = xp.shape
     zdim = z_current.shape[0]
     
     # Use auxiliary particles for linearization (LEDH requirement)
-    xp_linearization = vg.get('xp_auxiliary_individual', xp)
+    xp_linearization = xp_aux
     
-    # Calculate measurement function and Jacobian at linearization points
+    # Calculate measurement function and Jacobian at linearization points (once)
     measurement_model = ps['measurement_model']
-    h = measurement_model.h_func(xp_linearization)
-    H = measurement_model.dh_dx_func(xp_linearization)
+    h = measurement_model.h_func(xp_linearization)  # (zdim, n_particles)
+    H = measurement_model.dh_dx_func(xp_linearization)  # (zdim, dim, n_particles)
     
-    # Calculate error term: e = h - H*xp_linearization
+    # Calculate error term: e = h - H*xp_linearization (vectorized)
     e = np.zeros_like(h)
     for p in range(n_particles):
         e[:, p] = h[:, p] - H[:, :, p] @ xp_linearization[:, p]
     
-    # Corrected measurement: zc = z - e (3D array like MATLAB)
-    zc = np.zeros((zdim, 1, n_particles))
-    for p in range(n_particles):
-        zc[:, 0, p] = z_current - e[:, p]
+    # Corrected measurement: zc = z - e
+    zc = z_current[:, np.newaxis] - e  # (zdim, n_particles)
     
     # Initialize outputs
     slope = np.zeros((dim, n_particles))
+    slope_aux = np.zeros((dim, n_particles))
     log_jacobian_det = np.ones(n_particles)
+    
+    R = ps['R']
+    I = np.eye(dim)
     
     # Process each particle
     for p in range(n_particles):
-        # Get particle-specific parameters
+        # Get particle-specific parameters (use predicted covariance, no EKF update)
         PP = vg.get('PP_all', ps['Q'])[:, :, p] if 'PP_all' in vg else ps['Q']
         mu_0 = vg.get('mu_0_all', vg.get('mu_0', xp[:, p]))[:, p] if 'mu_0_all' in vg else vg.get('mu_0', xp[:, p])
-        R = ps['R']
         
         # Get Jacobian for this particle
         Hi = H[:, :, p]
@@ -190,33 +204,21 @@ def calculate_slope(z_current: np.ndarray, vg: Dict, ps: Dict, lambda_val: float
         A_i = -0.5 * PP_HiTranspose @ np.linalg.solve(lambda_val * Hi @ PP_HiTranspose + R, Hi)
         
         # Calculate b vector
-        I = np.eye(dim)
-        term1 = (I + lambda_val * A_i) @ PP_HiTranspose @ np.linalg.solve(R, zc[:, 0, p])
+        term1 = (I + lambda_val * A_i) @ PP_HiTranspose @ np.linalg.solve(R, zc[:, p])
         term2 = A_i @ mu_0
         b_i = (I + 2 * lambda_val * A_i) @ (term1 + term2)
         
-        # Calculate slope: slope = A*x + b
+        # Calculate slopes for both particle sets: slope = A*x + b
         slope[:, p] = A_i @ xp[:, p] + b_i
+        slope_aux[:, p] = A_i @ xp_aux[:, p] + b_i
         
         # Calculate Jacobian determinant
         log_jacobian_det[p] = np.log(np.abs(np.linalg.det(I + step_size * A_i)))
         
-        # Per-particle EKF update (like MATLAB LEDH case)
-        if 'PP_all' in vg and 'M_prior_all' in vg:
-            # Update covariance for this particle using EKF
-            M_prior = vg['M_prior_all'][:, p]
-            PP_p = vg['PP_all'][:, :, p]
-            
-            # EKF update
-            M_new, PP_new, K, y_pred, S = ekf_update1(
-                M_prior, PP_p, z_current, Hi, R, 
-                measurement_model.h_func, measurement_model.dh_dx_func
-            )
-            
-            # Store updated covariance
-            vg['PP_all'][:, :, p] = cov_regularize(PP_new)
+        # EKF update removed for performance - use predicted covariance instead
+        # This is consistent with Li(17) LEDH which uses predicted covariance
     
-    return slope, log_jacobian_det
+    return slope, slope_aux, log_jacobian_det
 
 
 def particle_flow(vg: Dict, ps: Dict, z_current: np.ndarray) -> Dict:
@@ -229,20 +231,20 @@ def particle_flow(vg: Dict, ps: Dict, z_current: np.ndarray) -> Dict:
     # Initialize Jacobian determinant sum
     log_jacobian_det_sum = np.zeros(ps['nParticle'])
     
-    # LEDH flow
+    # LEDH flow - optimized: compute both slopes in one call
     for lambda_val in ps['lambda_range']:
         step_size = lambda_val - lambda_prev
         
-        # Calculate slopes using LEDH
-        slope, log_jacobian_det = calculate_slope(z_current, vg, ps, lambda_val, step_size)
+        # Calculate slopes for both particle sets in one call (optimized)
+        slope, slope_aux, log_jacobian_det = calculate_slope(z_current, vg, ps, lambda_val, step_size)
         
         # Accumulate Jacobian determinants
         log_jacobian_det_sum += log_jacobian_det
         
-        # Update auxiliary particles for LEDH
-        vg['xp_auxiliary_individual'] = vg['xp_auxiliary_individual'] + step_size * slope
+        # Update auxiliary particles for LEDH (use their own slope)
+        vg['xp_auxiliary_individual'] = vg['xp_auxiliary_individual'] + step_size * slope_aux
         
-        # Update particles (Euler update)
+        # Update main particles (Euler update)
         vg['xp'] = vg['xp'] + step_size * slope
         
         # Update current state estimate
@@ -256,8 +258,8 @@ def particle_flow(vg: Dict, ps: Dict, z_current: np.ndarray) -> Dict:
     # Update weights using correction and weight calculation
     vg = correction_and_calculate_weights(vg, ps, z_current, log_jacobian_det_sum)
     
-    # Apply MCMC refinement (like MATLAB)
-    vg = mcmc_after_pfpf(vg, ps, z_current)
+    # MCMC refinement disabled - not needed for LEDH particle flow
+    # vg = mcmc_after_pfpf(vg, ps, z_current)
     
     return vg
 
