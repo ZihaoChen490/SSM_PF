@@ -112,7 +112,7 @@ results/
 # Spyder project settings
 .spyderproject
 .spyproject
-
+tf_env/*
 # Rope project settings
 .ropeproject
 
@@ -153,34 +153,3 @@ smux*
 */*/outputs
 
 temp/*
-!temp/scripts/
-!temp/scripts/table1/
-!temp/scripts/table1/ETTh1/
-!temp/scripts/table1/ETTh1/**
-temp/exp/TSdiff/logs/
-
-!temp/exp
-
-# D3VAE related
-!temp/exp/D3VAE/
-!temp/scripts/ours/D3VAE/**
-
-
-diffbyol/
-outputs/
-latent_exploration/
-latent_exploration*
-
-D-PAD/
-checkpints/
-
-DLinear/
-PatchTST/
-gift_compare/
-iTransformer/
-n-hits/
-speed_compare/
-xPatch/
-
-# Results and evaluation files
-POCO/
