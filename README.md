@@ -37,4 +37,15 @@ pip install jupyter tqdm ipython
 pip install absl-py dm-sonnet gast==0.3.3 graphs sonnet tensorflow_estimator
 ```
 
+## References
 
+
+**[Daum(10)]** Daum, Fred, Jim Huang, and Arjang Noushin. "Exact particle flow for nonlinear filters." Signal processing, sensor fusion, and target recognition XIX. Vol. 7697. SPIE, 2010.
+
+**[Daum(11)]** Daum, Fred, and Jim Huang. "Particle degeneracy: root cause and solution." Signal Processing, Sensor Fusion, and Target Recognition XX. Vol. 8050. SPIE, 2011.
+
+**[Li(17)]** Li, Yunpeng, and Mark Coates. "Particle filtering with invertible particle flow." IEEE Transactions on Signal Processing 65.15 (2017): 4102-4116.
+
+**[Hu(21)]** Hu, Chih‐Chi, and Peter Jan Van Leeuwen. "A particle flow filter for high‐dimensional system applications." Quarterly Journal of the Royal Meteorological Society 147.737 (2021): 2352-2374.
+
+**[Dai(21)]** Dai, Liyi, and Fred Daum. "A new parameterized family of stochastic particle flow filters." arXiv preprint arXiv:2103.09676 (2021).

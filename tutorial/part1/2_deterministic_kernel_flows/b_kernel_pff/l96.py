@@ -161,7 +161,6 @@ def main():
     plt.ylabel('Grid Point')
     
     plt.tight_layout()
-    plt.savefig('/vast/projects/dyer1/lab/user/zihao/SSM_PF/experiments/l96_test.png', dpi=150)
     plt.show()
     
     print("L96 model test completed!")

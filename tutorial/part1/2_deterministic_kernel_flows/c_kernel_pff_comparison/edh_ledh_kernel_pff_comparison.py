@@ -343,9 +343,21 @@ class KernelPFFFlow:
 class FlowComparisonAnalyzer:
     def __init__(self): self.results = {}
     
-    def run_comparison_experiment(self, ssm, ssm_name, n_particles=100, test_conditions=None, seed=42):
+    def run_comparison_experiment(self, ssm, ssm_name, n_particles=100, kernel_pff_multiplier=3, test_conditions=None, seed=42):
+        """
+        Run comparison experiment for different flow methods.
+        
+        Args:
+            ssm: State space model
+            ssm_name: Name of the SSM ('StochasticVolatility' or 'RangeBearing')
+            n_particles: Number of particles for EDH/LEDH methods
+            kernel_pff_multiplier: Multiplier for Kernel PFF particles (default: 3, meaning 3x more particles)
+            test_conditions: Optional test conditions (default: None, uses test_observations)
+            seed: Random seed
+        """
         np.random.seed(seed)
-        kernel_pff_n_particles = n_particles * 3
+        kernel_pff_n_particles = n_particles * kernel_pff_multiplier
+        print(f"  Using {n_particles} particles for EDH/LEDH, {kernel_pff_n_particles} particles for Kernel PFF (x{kernel_pff_multiplier})")
         
         if ssm_name == 'StochasticVolatility':
             particles = np.random.randn(n_particles, ssm.dim_x) * 0.5
@@ -424,6 +436,9 @@ class FlowComparisonAnalyzer:
                 
                 lambda_val = 1.0 if method_name in ['kernel_scalar', 'kernel_diagonal'] else 0.5
                 
+                # Initialize x_current for Kernel PFF (will be used later)
+                x_current = None
+                
                 if method_name == 'edh':
                     flow_field = method.compute_flow(method_particles, observation, lambda_val, prior_mean, prior_cov)
                 elif method_name == 'ledh':
@@ -492,10 +507,11 @@ class FlowComparisonAnalyzer:
         
         methods, method_labels = ['edh', 'ledh', 'kernel_scalar', 'kernel_diagonal'], ['EDH', 'LEDH', 'Kernel\nScalar', 'Kernel\nDiagonal']
         colors = ['#E74C3C', '#3498DB', '#2ECC71', '#F39C12']
-        fig, axes = plt.subplots(3, 4, figsize=(20, 12))
+        fig, axes = plt.subplots(2, 4, figsize=(20, 8))
         fig.suptitle('EDH, LEDH, and Kernel PFF Comparison', fontsize=16, fontweight='bold', y=1.02)
         x_pos, width = np.arange(len(method_labels)), 0.6
         
+        # Calculate averages across all conditions for each SSM
         all_avg_mae, all_avg_mse, all_avg_rmse, all_avg_r2 = [], [], [], []
         all_avg_flow_mag, all_avg_conditioning, all_avg_stability = [], [], []
         
@@ -509,6 +525,7 @@ class FlowComparisonAnalyzer:
             all_avg_conditioning.append([np.nanmean(results[m]['conditioning']) for m in methods])
             all_avg_stability.append([np.mean(results[m]['stability']) for m in methods])
         
+        # Final averages across all SSMs
         final_avg_mae = np.nanmean(all_avg_mae, axis=0) if len(ssm_names) > 1 else all_avg_mae[0]
         final_avg_mse = np.nanmean(all_avg_mse, axis=0) if len(ssm_names) > 1 else all_avg_mse[0]
         final_avg_rmse = np.nanmean(all_avg_rmse, axis=0) if len(ssm_names) > 1 else all_avg_rmse[0]
@@ -517,18 +534,15 @@ class FlowComparisonAnalyzer:
         final_avg_conditioning = np.nanmean(all_avg_conditioning, axis=0) if len(ssm_names) > 1 else all_avg_conditioning[0]
         final_avg_stability = np.mean(all_avg_stability, axis=0) if len(ssm_names) > 1 else all_avg_stability[0]
         
-        metrics = [
-            (final_avg_mse, 'Mean Squared Error (MSE)', 'MSE', axes[0, 0]),
-            (final_avg_mae, 'Mean Absolute Error (MAE)', 'MAE', axes[0, 1]),
-            (final_avg_rmse, 'Root Mean Squared Error (RMSE)', 'RMSE', axes[0, 2]),
-            (final_avg_r2, 'Coefficient of Determination (R²)', 'R²', axes[0, 3]),
-            (final_avg_flow_mag, 'Flow Magnitude', 'Magnitude', axes[1, 0]),
-            (final_avg_conditioning, 'Jacobian Conditioning', 'Condition Number', axes[1, 1]),
-            (final_avg_stability, 'Stability Score', 'Score (0-1)', axes[1, 2]),
-            (final_avg_r2 * final_avg_stability, 'Combined Score (R² × Stability)', 'Score', axes[1, 3]),
+        # First row: Average metrics across all conditions (MSE, MAE, RMSE, R²)
+        row1_metrics = [
+            (final_avg_mse, 'Mean Squared Error (MSE)\n(Average across Conditions)', 'MSE', axes[0, 0]),
+            (final_avg_mae, 'Mean Absolute Error (MAE)\n(Average across Conditions)', 'MAE', axes[0, 1]),
+            (final_avg_rmse, 'Root Mean Squared Error (RMSE)\n(Average across Conditions)', 'RMSE', axes[0, 2]),
+            (final_avg_r2, 'Coefficient of Determination (R²)\n(Average across Conditions)', 'R²', axes[0, 3]),
         ]
         
-        for idx, (values, title, ylabel, ax) in enumerate(metrics):
+        for idx, (values, title, ylabel, ax) in enumerate(row1_metrics):
             bars = ax.bar(x_pos, values, width, color=colors, alpha=0.8)
             ax.set_title(title, fontweight='bold', fontsize=13)
             ax.set_ylabel(ylabel, fontsize=12)
@@ -536,33 +550,35 @@ class FlowComparisonAnalyzer:
             ax.set_xticklabels(method_labels, fontsize=10, rotation=0, ha='center')
             ax.tick_params(axis='y', labelsize=10)
             ax.grid(axis='y', alpha=0.3, linestyle='--')
-            if idx == 3 or idx == 6 or idx == 7: ax.set_ylim([0, 1.1])
-            if idx == 5: ax.set_yscale('log')
+            if idx == 3: ax.set_ylim([0, 1.1])
+            if idx == 2: ax.set_yscale('log')
             for bar, value in zip(bars, values):
                 if not np.isnan(value):
-                    fmt = f'{value:.4f}' if idx < 4 else f'{value:.3f}' if idx < 7 else f'{value:.2e}' if idx == 5 else f'{value:.3f}'
+                    fmt = f'{value:.4f}' if idx < 3 else f'{value:.3f}'
                     ax.text(bar.get_x() + bar.get_width()/2., bar.get_height(), fmt, ha='center', va='bottom', fontsize=9, fontweight='bold')
         
-        for cond_idx in range(4):
-            ax = axes[2, cond_idx]
-            results = self.results[ssm_names[0]]
-            cond_mae = [results[m]['mae'][cond_idx] if cond_idx < len(results[m]['mae']) else np.nan for m in methods]
-            cond_stability = [results[m]['stability'][cond_idx] if cond_idx < len(results[m]['stability']) else 0.0 for m in methods]
-            max_mae = np.nanmax(cond_mae) if np.any(~np.isnan(cond_mae)) else 1.0
-            cond_mae_norm = np.array([m / max_mae if not np.isnan(m) else 0 for m in cond_mae])
-            x_pos_cond, width_group = np.arange(len(method_labels)), 0.35
-            bars1 = ax.bar(x_pos_cond - width_group/2, cond_mae_norm, width_group, label='MAE (norm)', color=colors, alpha=0.6)
-            bars2 = ax.bar(x_pos_cond + width_group/2, cond_stability, width_group, label='Stability', color=colors, alpha=0.8)
-            ax.set_title(f'Condition {cond_idx+1}', fontweight='bold', fontsize=13)
-            ax.set_ylabel('Normalized Score', fontsize=11)
-            ax.set_ylim([0, 1.1])
-            ax.set_xticks(x_pos_cond)
-            ax.set_xticklabels(method_labels, fontsize=9, rotation=0, ha='center')
-            ax.tick_params(axis='y', labelsize=9)
+        # Second row: Average flow properties
+        row2_metrics = [
+            (final_avg_flow_mag, 'Flow Magnitude\n(Average)', 'Magnitude', axes[1, 0]),
+            (final_avg_conditioning, 'Jacobian Conditioning\n(Average)', 'Condition Number', axes[1, 1]),
+            (final_avg_stability, 'Stability Score\n(Average)', 'Score (0-1)', axes[1, 2]),
+            (final_avg_r2 * final_avg_stability, 'Combined Score (R² × Stability)\n(Average)', 'Score', axes[1, 3]),
+        ]
+        
+        for idx, (values, title, ylabel, ax) in enumerate(row2_metrics):
+            bars = ax.bar(x_pos, values, width, color=colors, alpha=0.8)
+            ax.set_title(title, fontweight='bold', fontsize=13)
+            ax.set_ylabel(ylabel, fontsize=12)
+            ax.set_xticks(x_pos)
+            ax.set_xticklabels(method_labels, fontsize=10, rotation=0, ha='center')
+            ax.tick_params(axis='y', labelsize=10)
             ax.grid(axis='y', alpha=0.3, linestyle='--')
-            ax.legend(fontsize=8, loc='upper right')
-            for bar, value in zip(bars2, cond_stability):
-                ax.text(bar.get_x() + bar.get_width()/2., bar.get_height(), f'{value:.2f}', ha='center', va='bottom', fontsize=8, fontweight='bold')
+            if idx == 1: ax.set_yscale('log')
+            if idx == 2 or idx == 3: ax.set_ylim([0, 1.1])
+            for bar, value in zip(bars, values):
+                if not np.isnan(value):
+                    fmt = f'{value:.3f}' if idx != 1 else f'{value:.2e}'
+                    ax.text(bar.get_x() + bar.get_width()/2., bar.get_height(), fmt, ha='center', va='bottom', fontsize=9, fontweight='bold')
         
         plt.tight_layout()
         if save_path:
@@ -574,7 +590,8 @@ class FlowComparisonAnalyzer:
 def main():
     print("=" * 60)
     print("EDH, LEDH, and Kernel PFF Comparison Analysis")
-    print("Kernel PFF uses 3x particles and lambda=1.0 for full posterior")
+    print("Kernel PFF uses 5x particles (configurable via kernel_pff_multiplier)")
+    print("and lambda=1.0 for full posterior")
     print("=" * 60)
     
     analyzer = FlowComparisonAnalyzer()
@@ -585,7 +602,9 @@ def main():
     # Increased complexity: 5D multi-asset volatility model
     sv_ssm = create_sv_ssm_from_model(phi=0.91, sigma=0.5, beta=0.5, n_assets=5)
     print(f"SV Model: {sv_ssm.dim_x}D state space, {sv_ssm.dim_y}D observations")
-    sv_results = analyzer.run_comparison_experiment(ssm=sv_ssm, ssm_name='StochasticVolatility', n_particles=100)
+    # Use more particles for Kernel PFF: 5x multiplier (500 particles for Kernel PFF vs 100 for EDH/LEDH)
+    sv_results = analyzer.run_comparison_experiment(ssm=sv_ssm, ssm_name='StochasticVolatility', 
+                                                     n_particles=100, kernel_pff_multiplier=5)
     
     print("\n" + "-" * 60)
     print("Testing Range-Bearing Tracking Model (Constant Acceleration, Increased Complexity)")
@@ -593,7 +612,9 @@ def main():
     # Increased complexity: 6D constant acceleration model
     rb_ssm = create_rb_ssm_from_model(dt=0.1, sensor_pos=(0.0, 0.0), process_noise=0.1, obs_noise=0.05, include_acceleration=True)
     print(f"RB Model: {rb_ssm.dim_x}D state space (x, y, vx, vy, ax, ay), {rb_ssm.dim_y}D observations")
-    rb_results = analyzer.run_comparison_experiment(ssm=rb_ssm, ssm_name='RangeBearing', n_particles=100)
+    # Use more particles for Kernel PFF: 5x multiplier (500 particles for Kernel PFF vs 100 for EDH/LEDH)
+    rb_results = analyzer.run_comparison_experiment(ssm=rb_ssm, ssm_name='RangeBearing', 
+                                                     n_particles=100, kernel_pff_multiplier=5)
     
     project_root = Path(__file__).resolve().parents[4]
     output_dir = project_root / "docs" / "part1" / "2_deterministic_kernel_flows" / "c_kernel_pff_comparison"
