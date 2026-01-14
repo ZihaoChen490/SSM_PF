@@ -25,128 +25,101 @@ def set_seed(seed: int) -> None:
     tf.random.set_seed(seed)
 
 
-def soft_resample_tf(particles: tf.Tensor, log_weights: tf.Tensor, alpha: float) -> Tuple[tf.Tensor, tf.Tensor]:
+def _normalize_log_weights(log_weights: tf.Tensor) -> tf.Tensor:
+    return log_weights - tf.reduce_logsumexp(log_weights, axis=0)
+
+
+def _sample_soft_assignment(logits: tf.Tensor, temperature: float) -> tf.Tensor:
+    # Gumbel-Softmax relaxation for differentiable categorical sampling.
+    gumbel = -tf.math.log(-tf.math.log(tf.random.uniform(tf.shape(logits))))
+    return tf.nn.softmax((logits + gumbel) / temperature, axis=-1)
+
+
+def soft_resample_tf(particles: tf.Tensor,
+                     log_weights: tf.Tensor,
+                     alpha: float,
+                     temperature: float = 0.5,
+                     straight_through: bool = False) -> Tuple[tf.Tensor, tf.Tensor]:
     """
-    Soft resampling with uniform mixing.
-    
-    Args:
-        particles: Particles (N, d)
-        log_weights: Log weights (N,)
-        alpha: Mixing parameter (0 = no mixing, 1 = full mixing)
-        
-    Returns:
-        resampled_particles: Resampled particles (N, d)
-        new_log_weights: New log weights (N,)
+    Soft resampling with uniform mixing (Corenflos21).
+    Uses a Gumbel-Softmax relaxation to keep gradients through weights.
     """
     N = tf.shape(particles)[0]
-    
-    # Normalize weights
-    log_weights_norm = log_weights - tf.reduce_logsumexp(log_weights, axis=0)
+
+    log_weights_norm = _normalize_log_weights(log_weights)
     weights_norm = tf.exp(log_weights_norm)
-    
-    # Soft weights: mix with uniform distribution
-    soft_weights = (1 - alpha) * weights_norm + alpha / tf.cast(N, tf.float32)
-    
-    # Compute weighted mean
-    weighted_mean = tf.matmul(tf.expand_dims(soft_weights, 0), particles)  # (1, d)
-    
-    # Resample by tiling the weighted mean
-    resampled_particles = tf.tile(weighted_mean, [N, 1])  # (N, d)
-    
-    # Reset weights to uniform
+    q = (1.0 - alpha) * weights_norm + alpha / tf.cast(N, tf.float32)
+    q = q / tf.reduce_sum(q)
+
+    logits = tf.math.log(q + 1e-12)
+    assign = _sample_soft_assignment(
+        tf.tile(tf.expand_dims(logits, 0), [N, 1]), temperature
+    )
+
+    if straight_through:
+        hard_idx = tf.argmax(assign, axis=-1)
+        hard = tf.one_hot(hard_idx, depth=N, dtype=assign.dtype)
+        assign = tf.stop_gradient(hard - assign) + assign
+
+    resampled_particles = tf.matmul(assign, particles)
     new_log_weights = tf.fill([N], -tf.math.log(tf.cast(N, tf.float32)))
-    
     return resampled_particles, new_log_weights
 
 
-def sinkhorn_resample_tf(particles: tf.Tensor, log_weights: tf.Tensor, 
-                        epsilon: float, n_iterations: int) -> Tuple[tf.Tensor, tf.Tensor]:
+def sinkhorn_resample_tf(particles: tf.Tensor,
+                         log_weights: tf.Tensor,
+                         epsilon: float,
+                         n_iterations: int) -> Tuple[tf.Tensor, tf.Tensor]:
     """
-    Sinkhorn resampling for optimal transport.
-    
-    Args:
-        particles: Particles (N, d)
-        log_weights: Log weights (N,)
-        epsilon: Regularization parameter
-        n_iterations: Number of Sinkhorn iterations
-        
-    Returns:
-        resampled_particles: Resampled particles (N, d)
-        new_log_weights: New log weights (N,)
+    Entropy-regularized OT resampling (Corenflos21, Chen23).
     """
     N = tf.shape(particles)[0]
-    
-    # Normalize weights
-    log_weights_norm = log_weights - tf.reduce_logsumexp(log_weights, axis=0)
+
+    log_weights_norm = _normalize_log_weights(log_weights)
     weights_norm = tf.exp(log_weights_norm)
-    
-    # Compute cost matrix (squared distances)
-    particles_expanded = tf.expand_dims(particles, 1)  # (N, 1, d)
-    particles_transposed = tf.expand_dims(particles, 0)  # (1, N, d)
-    cost_matrix = tf.reduce_sum((particles_expanded - particles_transposed)**2, axis=2)  # (N, N)
-    
-    # Initialize dual variables
+
+    particles_expanded = tf.expand_dims(particles, 1)
+    particles_transposed = tf.expand_dims(particles, 0)
+    cost_matrix = tf.reduce_sum((particles_expanded - particles_transposed) ** 2, axis=2)
+
     log_u = tf.zeros([N], dtype=tf.float32)
     log_v = tf.zeros([N], dtype=tf.float32)
-    
-    # Sinkhorn iterations
+
     for _ in range(n_iterations):
-        # Update u (row constraints)
-        log_u = tf.math.log(weights_norm) - tf.reduce_logsumexp(
+        log_u = tf.math.log(weights_norm + 1e-12) - tf.reduce_logsumexp(
             -cost_matrix / epsilon + tf.expand_dims(log_v, 0), axis=1
         )
-        
-        # Update v (column constraints)
         log_v = -tf.math.log(tf.cast(N, tf.float32)) - tf.reduce_logsumexp(
             -cost_matrix / epsilon + tf.expand_dims(log_u, 1), axis=0
         )
-    
-    # Compute transport plan
-    log_transport_plan = -cost_matrix / epsilon + tf.expand_dims(log_u, 1) + tf.expand_dims(log_v, 0)
-    transport_plan = tf.exp(log_transport_plan)
-    
-    # Resample particles
-    resampled_particles = tf.matmul(transport_plan, particles)
-    
-    # Reset weights to uniform
+
+    log_transport = -cost_matrix / epsilon + tf.expand_dims(log_u, 1) + tf.expand_dims(log_v, 0)
+    transport = tf.exp(log_transport)
+
+    resampled_particles = tf.matmul(transport, particles)
     new_log_weights = tf.fill([N], -tf.math.log(tf.cast(N, tf.float32)))
-    
     return resampled_particles, new_log_weights
 
 
-def gumbel_softmax_resample_tf(particles: tf.Tensor, log_weights: tf.Tensor, 
-                              temperature: float) -> Tuple[tf.Tensor, tf.Tensor]:
+def gumbel_softmax_resample_tf(particles: tf.Tensor,
+                               log_weights: tf.Tensor,
+                               temperature: float,
+                               straight_through: bool = False) -> Tuple[tf.Tensor, tf.Tensor]:
     """
     Gumbel-Softmax resampling for differentiable discrete sampling.
-    
-    Args:
-        particles: Particles (N, d)
-        log_weights: Log weights (N,)
-        temperature: Gumbel-Softmax temperature
-        
-    Returns:
-        resampled_particles: Resampled particles (N, d)
-        new_log_weights: New log weights (N,)
     """
     N = tf.shape(particles)[0]
-    
-    # Normalize weights
-    log_weights_norm = log_weights - tf.reduce_logsumexp(log_weights, axis=0)
-    
-    # Generate Gumbel noise
-    gumbel_noise = -tf.math.log(-tf.math.log(tf.random.uniform([N], dtype=tf.float32)))
-    
-    # Gumbel-Softmax
-    logits = log_weights_norm + gumbel_noise
-    soft_weights = tf.nn.softmax(logits / temperature)
-    
-    # Resample particles
-    resampled_particles = tf.matmul(tf.expand_dims(soft_weights, 0), particles)
-    resampled_particles = tf.tile(resampled_particles, [N, 1])
-    
-    # Reset weights to uniform
+    log_weights_norm = _normalize_log_weights(log_weights)
+    logits = tf.tile(tf.expand_dims(log_weights_norm, 0), [N, 1])
+    assign = _sample_soft_assignment(logits, temperature)
+
+    if straight_through:
+        hard_idx = tf.argmax(assign, axis=-1)
+        hard = tf.one_hot(hard_idx, depth=N, dtype=assign.dtype)
+        assign = tf.stop_gradient(hard - assign) + assign
+
+    resampled_particles = tf.matmul(assign, particles)
     new_log_weights = tf.fill([N], -tf.math.log(tf.cast(N, tf.float32)))
-    
     return resampled_particles, new_log_weights
 
 

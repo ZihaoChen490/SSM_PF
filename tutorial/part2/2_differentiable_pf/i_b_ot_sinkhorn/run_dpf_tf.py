@@ -7,6 +7,11 @@ Part 2.2: Differentiable Particle Filter (TensorFlow)
 """
 import os
 import numpy as np
+import sys
+from pathlib import Path
+
+project_root = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(project_root / "tutorial" / "part2" / "2_differentiable_pf"))
 import tensorflow as tf
 import matplotlib.pyplot as plt
 from pathlib import Path

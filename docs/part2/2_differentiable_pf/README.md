@@ -12,6 +12,8 @@ This section documents a differentiable particle filter with soft-resampling and
   - `python run_dpf_soft.py`
 - OT-Sinkhorn experiments and sensitivity analysis:
   - `python run_dpf_ot.py`
+- Comparisons (soft / OT / Gumbel / ST-Gumbel):
+  - `python ii_other_comparisons/run_dpf_compare.py`
 
 Outputs (figures/tables) are saved under this directory's `figs/` and `tables/` subfolders.
 
