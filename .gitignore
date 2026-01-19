@@ -151,5 +151,8 @@ slurm*.txt
 smux*
 */*/logs
 */*/outputs
-
+tf_env_nightly/*
 temp/*
+tutorial/part2/bonus3/*
+docs/part2/bonus3/
+docs/part2/1_stochastic_particle_flow/b_pfpf_proposal_swap/fig1_and_metrics_composite.png
