@@ -229,14 +229,31 @@ def plot_metrics(metrics_ledh, metrics_dai, time_ledh, time_dai):
 
 
 def save_composite(fig1_path, metrics_path):
+    from matplotlib.gridspec import GridSpec
+    
     fig1_img = plt.imread(fig1_path)
     metrics_img = plt.imread(metrics_path)
-    fig, axes = plt.subplots(1, 2, figsize=(18, 7))
-    axes[0].imshow(fig1_img)
-    axes[0].axis("off")
-    axes[1].imshow(metrics_img)
-    axes[1].axis("off")
-    fig.tight_layout()
+    
+    # Get aspect ratios to determine width ratios
+    h1, w1 = fig1_img.shape[:2]
+    h2, w2 = metrics_img.shape[:2]
+    aspect1 = w1 / h1
+    aspect2 = w2 / h2
+
+    
+    # Simpler approach: use GridSpec with width_ratios to make right side larger
+    # Since metrics plot is 2x4 (taller), we can make it wider to compensate
+    fig = plt.figure(figsize=(20, 8))
+    gs = GridSpec(1, 2, figure=fig, width_ratios=[1, 1.2], wspace=0.1)
+    
+    ax0 = fig.add_subplot(gs[0])
+    ax1 = fig.add_subplot(gs[1])
+    
+    ax0.imshow(fig1_img)
+    ax0.axis("off")
+    ax1.imshow(metrics_img)
+    ax1.axis("off")
+    
     out_path = DOCS_DIR / "fig1_and_metrics_composite.png"
     fig.savefig(out_path, dpi=300, bbox_inches="tight")
     plt.close(fig)

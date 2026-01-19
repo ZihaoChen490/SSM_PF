@@ -1,4 +1,3 @@
-import argparse
 import time
 from pathlib import Path
 
@@ -286,40 +285,9 @@ def run_table1(
         f.write(
             f"average,{rmse_b_mean:.6f},{rmse_o_mean:.6f},{tr_P_b_mean:.6f},{tr_P_o_mean:.6f}\n"
         )
-    with open(output_dir / "table1_results.tex", "w") as f:
-        f.write(
-            "\\begin{table}[t]\n"
-            "    \\centering\n"
-            "    \\caption{Performance Comparison for Example~1}\n"
-            "    \\label{tab:example1_performance}\n"
-            "    \\begin{tabular}{ccccc}\n"
-            "        \\hline\\hline\n"
-            "        MC index & $\\text{RMSE}_{\\beta_l}$ & $\\text{RMSE}_{\\beta^*}$ &\n"
-            "        $\\operatorname{tr}(P_{\\beta_l})$ & $\\operatorname{tr}(P_{\\beta^*})$ \\\\\n"
-            "        \\hline\n"
-        )
-        for i in range(n_mc):
-            f.write(
-                f"         {i+1} & {results_b['rmse'][i]:.4f} & {results_o['rmse'][i]:.4f} & {results_b['tr_P'][i]:.4f} & {results_o['tr_P'][i]:.4f} \\\\\n"
-            )
-        f.write("        \\hline\n")
-        f.write(
-            f"        average & {rmse_b_mean:.4f} & {rmse_o_mean:.4f} & {tr_P_b_mean:.4f} & {tr_P_o_mean:.4f} \\\\\n"
-        )
-        f.write("        \\hline\\hline\n")
-        f.write("    \\end{tabular}\n")
-        f.write("\\end{table}\n")
-
-    with open(output_dir / "beta_curves.csv", "w") as f:
-        f.write("lambda,beta_star,beta_dot,beta_linear\n")
-        if beta_star_lam is not None:
-            lam_dense = beta_star_lam
-            beta_dense = beta_star
-            beta_dot_dense = beta_star_spline(lam_dense, 1)
-            for i in range(len(lam_dense)):
-                f.write(
-                    f"{lam_dense[i]:.6f},{beta_dense[i]:.6f},{beta_dot_dense[i]:.6f},{lam_dense[i]:.6f}\n"
-                )
+    
+    # Return time data for Fig3
+    return results_b["time"], results_o["time"]
 
 
 def rstiff_from_beta(beta_arr):
@@ -403,14 +371,99 @@ def make_fig3(output_dir):
     plt.close()
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--table1", action="store_true")
-    parser.add_argument("--beta-check", action="store_true")
-    parser.add_argument("--fig2", action="store_true")
-    parser.add_argument("--fig3", action="store_true")
-    args = parser.parse_args()
+def make_fig2_and_fig3_combined(output_dir, lam, beta_star, beta_dot, baseline_time, optimal_time):
+    """
+    Combine Fig2 (left, 2x2 subplots) and Fig3 (right, 1x1 subplot) into one figure.
+    Fig2 shows optimal homotopy analysis, Fig3 shows computing time comparison.
+    """
+    from matplotlib.gridspec import GridSpec
+    
+    # Prepare Fig2 data
+    beta_lin = lam.copy()
+    e_curve = beta_star - beta_lin
+    u_star = beta_dot
+    rstiff = rstiff_from_beta(beta_star)
+    rstiff_lin = rstiff_from_beta(beta_lin)
+    
+    # Prepare Fig3 data
+    baseline_time = np.array(baseline_time)
+    optimal_time = np.array(optimal_time)
+    time_b_mean = np.mean(baseline_time)
+    time_o_mean = np.mean(optimal_time)
+    mc_idx = np.arange(1, len(baseline_time) + 1)
+    
+    plt.rcParams.update({"font.size": 13})
+    
+    # Create figure: left side 2x2 for Fig2, right side 1x1 for Fig3
+    fig = plt.figure(figsize=(16, 8))
+    gs = GridSpec(2, 3, figure=fig, width_ratios=[1, 1, 1.2], hspace=0.35, wspace=0.4, left=0.06, right=0.98, top=0.95, bottom=0.1)
+    
+    # Fig2 subplots (left side, 2x2)
+    ax2a = fig.add_subplot(gs[0, 0])
+    ax2b = fig.add_subplot(gs[0, 1])
+    ax2c = fig.add_subplot(gs[1, 0])
+    ax2d = fig.add_subplot(gs[1, 1])
+    
+    # Fig3 subplot (right side, spans both rows)
+    ax3 = fig.add_subplot(gs[:, 2])
+    
+    # Plot Fig2 (a): beta(λ) with legend - use default colors (same as original)
+    ax2a.plot(lam, beta_star, linewidth=2.0, label="β*(λ)")
+    ax2a.plot(lam, beta_lin, linestyle="--", linewidth=2.0, label="β(λ) = λ")
+    ax2a.set_xlabel("λ", fontsize=12)
+    ax2a.set_ylabel("β(λ)", fontsize=12)
+    ax2a.set_title("(a)", fontsize=13)
+    ax2a.grid(False)
+    ax2a.legend(loc="best", fontsize=10, framealpha=0.9)
+    
+    # Plot Fig2 (b): e(λ) - use default color (same as original)
+    ax2b.plot(lam, e_curve, linewidth=2.0)
+    ax2b.set_xlabel("λ", fontsize=12)
+    ax2b.set_ylabel("e(λ)", fontsize=12)
+    ax2b.set_title("(b)", fontsize=13)
+    ax2b.grid(False)
+    
+    # Plot Fig2 (c): u*(λ) - use default color (same as original)
+    ax2c.plot(lam, u_star, linewidth=2.0)
+    ax2c.set_xlabel("λ", fontsize=12)
+    ax2c.set_ylabel("u*(λ)", fontsize=12)
+    ax2c.set_title("(c)", fontsize=13)
+    ax2c.grid(False)
+    
+    # Plot Fig2 (d): R_stiff(λ) with legend - use default colors (same as original)
+    ax2d.semilogy(lam, rstiff, linewidth=2.0, label="R_stiff(β*)")
+    ax2d.semilogy(lam, rstiff_lin, linestyle="--", linewidth=2.0, label="R_stiff(β=λ)")
+    ax2d.set_xlabel("λ", fontsize=12)
+    ax2d.set_ylabel("R_stiff(λ)", fontsize=12)
+    ax2d.set_title("(d)", fontsize=13)
+    ax2d.grid(False)
+    ax2d.legend(loc="best", fontsize=10, framealpha=0.9)
+    
+    # Plot Fig3: Computing time with legend - use red and black (same as original)
+    ax3.plot(mc_idx, optimal_time, color="red", linewidth=2.0, label="Optimal β*")
+    ax3.plot(mc_idx, baseline_time, color="black", linewidth=2.0, label="Baseline β=λ")
+    ax3.hlines(
+        time_o_mean, mc_idx[0], mc_idx[-1], colors="red", linestyles="--", 
+        linewidth=2.0, label=f"Mean (β*): {time_o_mean:.4f}s"
+    )
+    ax3.hlines(
+        time_b_mean, mc_idx[0], mc_idx[-1], colors="black", linestyles="--", 
+        linewidth=2.0, label=f"Mean (β=λ): {time_b_mean:.4f}s"
+    )
+    ax3.set_xlabel("Monte Carlo run index", fontsize=12)
+    ax3.set_ylabel("Computing time (seconds)", fontsize=12)
+    ax3.set_title("(e)", fontsize=13)
+    ax3.set_xlim([mc_idx[0], mc_idx[-1]])
+    ax3.grid(False)
+    ax3.legend(loc="best", fontsize=10, framealpha=0.9)
+    
+    output_dir.mkdir(parents=True, exist_ok=True)
+    plt.savefig(output_dir / "fig2and3.png", dpi=200, bbox_inches="tight")
+    plt.close()
+    print(f"Combined figure saved to: {output_dir / 'fig2and3.png'}")
 
+
+def main():
     output_dir = (
         Path(__file__).resolve().parents[4]
         / "docs"
@@ -419,32 +472,24 @@ def main():
         / "a_main_results_dai22"
     )
 
+    # Solve for optimal beta*
     lam, beta_star, beta_dot, s_star = solve_beta_star_via_shooting()
 
-    if args.beta_check:
-        print(f"[beta* check] beta(0)= {beta_star[0]}")
-        print(f"[beta* check] beta(1)= {beta_star[-1]}")
-        print(f"[beta* check] beta_min= {beta_star.min()}")
-        print(f"[beta* check] beta_max= {beta_star.max()}")
-        print(f"[beta* check] beta_dot_min= {beta_dot.min()}")
-        print(f"[beta* check] beta_dot_max= {beta_dot.max()}")
-
-    run_all = not (args.table1 or args.beta_check or args.fig2 or args.fig3)
-    if args.fig2 or run_all:
-        make_fig2(output_dir, lam, beta_star, beta_dot)
-    if args.table1 or run_all:
-        run_table1(
-            output_dir,
-            n_mc=20,
-            n_particles=50,
-            n_steps=20,
-            Q=Q,
-            Q_diffusion=Q,
-            beta_star_lam=lam,
-            beta_star=beta_star,
-        )
-    if args.fig3 or run_all:
-        make_fig3(output_dir)
+    # Generate table1 data (required for Fig3 and CSV output)
+    print("Generating table1 data...")
+    baseline_time, optimal_time = run_table1(
+        output_dir,
+        n_mc=20,
+        n_particles=50,
+        n_steps=20,
+        Q=Q,
+        Q_diffusion=Q,
+        beta_star_lam=lam,
+        beta_star=beta_star,
+    )
+    
+    # Generate combined figure
+    make_fig2_and_fig3_combined(output_dir, lam, beta_star, beta_dot, baseline_time, optimal_time)
 
 
 if __name__ == "__main__":

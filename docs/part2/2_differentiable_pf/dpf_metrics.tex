@@ -1,0 +1,16 @@
+\begin{table}[t]
+    \centering
+    \caption{DPF Resampling Methods Comparison}
+    \label{tab:dpf_comparison}
+    \begin{tabular}{lcccccc}
+        \hline\hline
+        Method & RMSE & MAE & ESS & Entropy & Grad-norm & Runtime (s) \\
+        \hline
+        soft & 2.2387 & 1.9126 & 54.47 & 3.96 & 1.4325 & 0.2878 \\
+        ot & 0.7179 & 0.5773 & 124.47 & 4.77 & 0.4055 & 2.1736 \\
+        gumbel & 0.6998 & 0.5612 & 127.03 & 4.78 & 0.2731 & 0.1974 \\
+        st_gumbel & 0.7089 & 0.5748 & 124.62 & 4.78 & 0.1637 & 0.2078 \\
+        transformer & 1.4369 & 1.1813 & 107.72 & 4.56 & 1.7749 & 1.3336 \\
+        \hline\hline
+    \end{tabular}
+\end{table}
